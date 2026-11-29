@@ -12,7 +12,6 @@ import { FaceRecognitionService } from '../src/services/faceRecognitionService';
 import { StorageService } from '../src/services/storageService';
 import { CloudinaryService } from '../src/services/cloudinaryService';
 import { AttendanceService } from '../src/services/attendanceService';
-import { DeviceBindingService } from '../src/services/deviceBindingService';
 import { User, ShopConfig, AttendanceRecord } from '../src/types';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 

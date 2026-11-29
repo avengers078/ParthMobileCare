@@ -11,7 +11,6 @@ import { StorageService } from './storageService';
 import { FaceRecognitionService } from './faceRecognitionService';
 import { LocationService } from './locationService';
 import { DeviceBindingService } from './deviceBindingService';
-import { PermissionsAndroid, Platform } from 'react-native';
 
 export interface PunchResult {
   success: boolean;

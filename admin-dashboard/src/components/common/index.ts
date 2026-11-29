@@ -10,4 +10,5 @@ export * from './EmptyState';
 export * from './ExportDropdown';
 export * from './TablePagination';
 export * from './ActionButton';
+export * from './RefreshButton';
 

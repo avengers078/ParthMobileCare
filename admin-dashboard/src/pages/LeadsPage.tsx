@@ -19,6 +19,7 @@ import {
   Camera,
 } from 'lucide-react';
 import { ApiService } from '../services/api';
+import { getISTDateString } from '../utils/dateUtils';
 import { CloudinaryService } from '../services/cloudinaryService';
 import { useToast } from '../context/ToastContext';
 import {
@@ -33,10 +34,12 @@ import {
   Card,
   ExportDropdown,
   TablePagination,
+  RefreshButton,
 } from '../components/common';
 import { useAuth } from '../context/AuthContext';
 import { CustomerLead, LeadStatus, User } from '../types';
 import { NavigationParams } from '../utils/notificationRouter';
+import { getFriendlyAdminErrorMessage } from '../utils/errorHandler';
 
 interface LeadsPageProps {
   initialParams?: NavigationParams | null;
@@ -49,6 +52,7 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({ initialParams, onClearPara
   const [leads, setLeads] = useState<CustomerLead[]>([]);
   const [users, setUsers] = useState<User[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
 
   // Filters & Search
   const [search, setSearch] = useState('');
@@ -84,19 +88,29 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({ initialParams, onClearPara
   const [formSubmitting, setFormSubmitting] = useState(false);
   const [formError, setFormError] = useState('');
 
-  const loadLeads = async () => {
-    setLoading(true);
+  const loadLeads = async (isManual = false) => {
+    if (isManual && refreshing) return;
+    if (isManual) {
+      setRefreshing(true);
+    } else {
+      setLoading(true);
+    }
     try {
       const [l, u] = await Promise.all([
-        ApiService.getLeads(),
-        ApiService.getUsers(),
+        ApiService.getLeads(isManual),
+        ApiService.getUsers(isManual),
       ]);
       setLeads(l);
       setUsers(u);
+      if (isManual) {
+        showSuccess('Customer leads refreshed successfully.');
+      }
     } catch (err) {
       console.warn('Leads load error:', err);
+      showError(err, 'We could not load customer leads. Please try again.');
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
   };
 
@@ -141,14 +155,17 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({ initialParams, onClearPara
       if (target) {
         handleOpenEdit(target);
         onClearParams?.();
-      } else if (leads.length > 0) {
-        showError(new Error('Record unavailable'), 'This record is no longer available.');
+      } else {
+        showError(
+          new Error('Record unavailable'),
+          'This customer lead is no longer available or has been deleted.'
+        );
         onClearParams?.();
       }
     }
   }, [initialParams, leads, loading]);
 
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = getISTDateString();
 
   const handleOpenAdd = () => {
     setFormData({
@@ -224,8 +241,12 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({ initialParams, onClearPara
       setAddModalOpen(false);
       await loadLeads();
     } catch (err: any) {
-      setFormError(err?.message || 'Failed to save lead.');
-      showError(err, 'Failed to save lead.');
+      const friendly = getFriendlyAdminErrorMessage(err, 'We could not save this customer lead. Please try again.', {
+        module: 'LeadsPage',
+        action: 'createLead',
+      });
+      setFormError(friendly);
+      showError(err, friendly);
     } finally {
       setFormSubmitting(false);
     }
@@ -311,8 +332,12 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({ initialParams, onClearPara
       setEditModalOpen(false);
       await loadLeads();
     } catch (err: any) {
-      setFormError(err?.message || 'Failed to update lead.');
-      showError(err, 'Failed to update lead.');
+      const friendly = getFriendlyAdminErrorMessage(err, 'We could not update this customer lead. Please try again.', {
+        module: 'LeadsPage',
+        action: 'updateLead',
+      });
+      setFormError(friendly);
+      showError(err, friendly);
     } finally {
       setFormSubmitting(false);
     }
@@ -498,7 +523,7 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({ initialParams, onClearPara
             </div>
 
             {/* Action Cluster */}
-            <div className="flex items-center gap-2.5 shrink-0 self-start sm:self-auto">
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0 self-start sm:self-auto">
               <ExportDropdown
                 data={exportData}
                 filename="ParthMobileCare_Leads"
@@ -515,14 +540,10 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({ initialParams, onClearPara
                 Add New Lead
               </Button>
 
-              <Button
-                variant="outline"
-                size="sm"
-                icon={RotateCcw}
-                onClick={loadLeads}
-                loading={loading}
+              <RefreshButton
+                refreshing={refreshing}
+                onRefresh={() => loadLeads(true)}
                 title="Refresh Leads"
-                className="h-8 w-8 p-0 flex items-center justify-center shrink-0"
               />
             </div>
           </div>

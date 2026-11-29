@@ -1,5 +1,5 @@
-import React, { createContext, useContext, useState, useCallback, useRef, useMemo } from 'react';
-import { AppAlert, AppAlertOptions, AlertType } from '../components/common/AppAlert';
+import React, { createContext, useContext, useState, useCallback, useMemo } from 'react';
+import { AppAlert, AppAlertOptions } from '../components/common/AppAlert';
 import { getFriendlyErrorMessage } from '../utils/errorHandler';
 
 export interface AlertContextType {

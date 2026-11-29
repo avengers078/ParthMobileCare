@@ -39,7 +39,7 @@ const CustomBottomTabBar: React.FC<BottomTabBarProps> = React.memo(({
   descriptors,
   navigation,
 }) => {
-  const { colors, isDark } = useTheme();
+  const { colors } = useTheme();
   const insets = useSafeAreaInsets();
   // Safe bottom spacing for Android system navigation pill and iOS home indicator
   const bottomInset = Math.max(insets.bottom, Platform.OS === 'ios' ? 20 : 12);

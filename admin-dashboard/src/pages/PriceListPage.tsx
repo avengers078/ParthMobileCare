@@ -29,10 +29,12 @@ import {
   Card,
   ExportDropdown,
   TablePagination,
+  RefreshButton,
 } from '../components/common';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { exportToExcel, parseExcelFile } from '../utils/exportUtils';
+import { getFriendlyAdminErrorMessage } from '../utils/errorHandler';
 import { MobilePriceItem } from '../types';
 
 export const PriceListPage: React.FC = () => {
@@ -40,6 +42,7 @@ export const PriceListPage: React.FC = () => {
   const { showSuccess, showError } = useToast();
   const [prices, setPrices] = useState<MobilePriceItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
 
   // Filters & Search
   const [search, setSearch] = useState('');
@@ -78,15 +81,25 @@ export const PriceListPage: React.FC = () => {
 
   const BRANDS = ['all', 'Vivo', 'Oppo', 'Samsung', 'Apple', 'OnePlus', 'Xiaomi', 'Realme', 'Motorola'];
 
-  const loadPrices = async () => {
-    setLoading(true);
+  const loadPrices = async (isManual = false) => {
+    if (isManual && refreshing) return;
+    if (isManual) {
+      setRefreshing(true);
+    } else {
+      setLoading(true);
+    }
     try {
-      const data = await ApiService.getMobilePrices();
+      const data = await ApiService.getMobilePrices(isManual);
       setPrices(data);
+      if (isManual) {
+        showSuccess('Mobile price catalog refreshed successfully.');
+      }
     } catch (err) {
       console.warn('Price list load error:', err);
+      showError(err, "We couldn't refresh the price catalog. Please try again.");
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
   };
 
@@ -159,8 +172,12 @@ export const PriceListPage: React.FC = () => {
       setAddModalOpen(false);
       await loadPrices();
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Failed to save price item.');
-      showError(err, 'Failed to save price item.');
+      const friendly = getFriendlyAdminErrorMessage(err, 'We could not save the price item. Please try again.', {
+        module: 'PriceListPage',
+        action: 'addPrice',
+      });
+      setErrorMsg(friendly);
+      showError(err, friendly);
     } finally {
       setSubmitting(false);
     }
@@ -220,8 +237,12 @@ export const PriceListPage: React.FC = () => {
       setEditModalOpen(false);
       await loadPrices();
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Failed to update price item.');
-      showError(err, 'Failed to update price item.');
+      const friendly = getFriendlyAdminErrorMessage(err, 'We could not update the price item. Please try again.', {
+        module: 'PriceListPage',
+        action: 'updatePrice',
+      });
+      setErrorMsg(friendly);
+      showError(err, friendly);
     } finally {
       setSubmitting(false);
     }
@@ -305,7 +326,13 @@ export const PriceListPage: React.FC = () => {
 
       setImportRows(parsed);
     } catch (err: any) {
-      setImportError('Failed to parse spreadsheet: ' + (err?.message || 'Invalid format'));
+      setImportError(
+        getFriendlyAdminErrorMessage(
+          err,
+          'We could not read this spreadsheet. Please check that it is a valid Excel or CSV file.',
+          { module: 'PriceListPage', action: 'parseImportFile' }
+        )
+      );
     }
   };
 
@@ -314,23 +341,23 @@ export const PriceListPage: React.FC = () => {
     setImportLoading(true);
     setImportError('');
     try {
-      for (const item of importRows) {
-        await ApiService.saveMobilePrice(item);
-      }
-      await ApiService.logAdminAction({
-        adminId: currentUser?.id || 'admin',
-        adminName: currentUser?.name || 'Administrator',
-        actionType: 'price_bulk_imported',
-        targetRecordId: 'catalog',
-        targetRecordTitle: `Imported ${importRows.length} models`,
-        details: `Imported from ${importFileName}`,
-      });
+      const adminContext = currentUser
+        ? { id: currentUser.id, name: currentUser.name }
+        : undefined;
+      const importedCount = await ApiService.saveBulkMobilePrices(importRows, adminContext);
+      showSuccess(`Successfully imported ${importedCount} price catalog items.`);
       setImportModalOpen(false);
       setImportRows([]);
       setImportFileName('');
       await loadPrices();
     } catch (err: any) {
-      setImportError('Import failed: ' + (err?.message || 'Error saving items'));
+      const friendly = getFriendlyAdminErrorMessage(
+        err,
+        'We could not import these prices. Please check the file and try again.',
+        { module: 'PriceListPage', action: 'executeImport' }
+      );
+      setImportError(friendly);
+      showError(err, friendly);
     } finally {
       setImportLoading(false);
     }
@@ -490,14 +517,10 @@ export const PriceListPage: React.FC = () => {
               Add Device Price
             </Button>
 
-            <Button
-              variant="outline"
-              size="sm"
-              icon={RotateCcw}
-              onClick={loadPrices}
-              loading={loading}
+            <RefreshButton
+              refreshing={refreshing}
+              onRefresh={() => loadPrices(true)}
               title="Refresh Prices"
-              className="h-8 w-8 p-0 flex items-center justify-center shrink-0"
             />
           </div>
         </div>

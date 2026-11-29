@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   View,
   Text,
@@ -17,9 +17,6 @@ import {
   AppHeader,
   AppCard,
   StatusBadge,
-  Button,
-  PrimaryButton,
-  FilterChip,
   SectionHeader,
   AppIcon,
   EmptyState,
@@ -31,15 +28,15 @@ import { StorageService } from '../services/storageService';
 import { AttendanceService } from '../services/attendanceService';
 import { FaceRecognitionService } from '../services/faceRecognitionService';
 import { DeviceBindingService, DeviceBindingCheckResult } from '../services/deviceBindingService';
-import { LocationService, LocationStatus } from '../services/locationService';
+import { LocationService } from '../services/locationService';
 import { calculateDistanceMeters, checkBusinessHours } from '../utils/geo';
+import { formatDateIST } from '../utils/format';
 import { AttendanceRecord, GeoPoint, FaceVerificationToken } from '../types';
 import { formatDate, formatTime, getTodayDateString } from '../utils/format';
 import { RADIUS, SPACING, TYPOGRAPHY, SHADOWS } from '../theme';
 import {
   ShieldCheck,
   Clock,
-  AlertTriangle,
   Download,
   MapPin,
   CheckCircle2,
@@ -68,7 +65,7 @@ export const AttendanceScreen: React.FC<{ navigation?: any }> = ({ navigation })
   );
   const [gpsError, setGpsError] = useState<string | null>(null);
   const [isLocating, setIsLocating] = useState<boolean>(!initialKnownPos);
-  const [lastLocationUpdateTime, setLastLocationUpdateTime] = useState<number | null>(null);
+  const [, setLastLocationUpdateTime] = useState<number | null>(null);
   const [showDiagnostics, setShowDiagnostics] = useState<boolean>(false);
   const gpsRequestIdRef = useRef<number>(0);
   const [isPunching, setIsPunching] = useState<boolean>(false);
@@ -107,11 +104,6 @@ export const AttendanceScreen: React.FC<{ navigation?: any }> = ({ navigation })
     gpsError,
     60
   ), [currentCoords, shopCoords, config.allowedRadiusMeters, isLocating, gpsError]);
-
-  const businessHours = useMemo(
-    () => checkBusinessHours(config.openingTime, config.closingTime),
-    [config.openingTime, config.closingTime]
-  );
 
   const fetchLiveLocation = async (isManualRefresh: boolean = false): Promise<GeoPoint | null> => {
     const reqId = ++gpsRequestIdRef.current;
@@ -162,7 +154,7 @@ export const AttendanceScreen: React.FC<{ navigation?: any }> = ({ navigation })
     } else if (selectedPeriod === 'weekly') {
       const d = new Date();
       d.setDate(d.getDate() - 7);
-      const weekAgo = d.toISOString().split('T')[0];
+      const weekAgo = formatDateIST(d);
       filtered = allRecords.filter(r => r.date >= weekAgo);
     } else {
       filtered = allRecords.filter(r => r.date.startsWith(currentMonth));
@@ -190,13 +182,13 @@ export const AttendanceScreen: React.FC<{ navigation?: any }> = ({ navigation })
       try {
         const dCheck = await DeviceBindingService.checkDeviceStatus(currentUser);
         setDeviceStatus(dCheck);
-      } catch (dErr) {
+      } catch {
         // ignore
       }
       try {
         const bCheck = await FaceRecognitionService.getBiometricEnrollmentStatus(currentUser);
         setBioEnrollmentStatus(bCheck);
-      } catch (bErr) {
+      } catch {
         // ignore
       }
     }
@@ -207,8 +199,6 @@ export const AttendanceScreen: React.FC<{ navigation?: any }> = ({ navigation })
     loadAttendance();
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [config.latitude, config.longitude, config.allowedRadiusMeters, selectedPeriod, currentUser?.id]);
-
-  const isInsideRadius = locationState.isInside;
 
   const handlePunchIn = async () => {
     if (!currentUser || isPunching || isPunchingRef.current) return;

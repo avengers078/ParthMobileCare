@@ -25,7 +25,7 @@ import { MobilePriceItem } from '../types';
 import { StorageService } from '../services/storageService';
 import { formatCurrency, formatDate } from '../utils/format';
 import { BRANDS } from '../constants';
-import { RADIUS, SPACING, TYPOGRAPHY, SHADOWS } from '../theme';
+import { RADIUS, SPACING, TYPOGRAPHY } from '../theme';
 
 export const PriceListScreen: React.FC<{ navigation?: any }> = ({ navigation }) => {
   const { colors, isDark } = useTheme();

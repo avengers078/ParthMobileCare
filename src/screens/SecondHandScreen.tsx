@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   View,
   Text,
@@ -9,7 +9,6 @@ import {
   ScrollView,
   Share,
   Image,
-  ActivityIndicator,
 } from 'react-native';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
@@ -32,7 +31,6 @@ import {
   SectionHeader,
   AppIcon,
 } from '../components';
-import { CheckCircle2, Check, AlertTriangle, ShieldCheck, Plus, Tag, FileText, Share2, Camera, X } from 'lucide-react-native';
 import { SecondHandPurchase, SecondHandSale } from '../types';
 import { StorageService } from '../services/storageService';
 import { SecondHandService } from '../services/secondHandService';
@@ -42,7 +40,6 @@ import { sendWhatsAppMessage, MESSAGE_TEMPLATES } from '../utils/whatsapp';
 import { BRANDS } from '../constants';
 import { RADIUS, SPACING, TYPOGRAPHY, SHADOWS } from '../theme';
 import {
-  MOBILE_NUMBER_ERROR_MESSAGE,
   getMobileNumberError,
   sanitizeMobileNumber,
   validateMobileNumber,
@@ -197,8 +194,8 @@ export const SecondHandScreen: React.FC<{ navigation?: any }> = ({ navigation })
       // 1. Upload Aadhaar Front & Back Photos to Cloudinary KYC storage
       let finalAadhaarFrontUri = aadhaarFrontUri;
       let finalAadhaarBackUri = aadhaarBackUri;
-      let finalAadhaarFrontPublicId: string | undefined = undefined;
-      let finalAadhaarBackPublicId: string | undefined = undefined;
+      let finalAadhaarFrontPublicId: string | undefined;
+      let finalAadhaarBackPublicId: string | undefined;
 
       if (CloudinaryService.isConfigured()) {
         if (aadhaarFrontUri && !CloudinaryService.isCloudinaryUrl(aadhaarFrontUri)) {
@@ -232,7 +229,7 @@ export const SecondHandScreen: React.FC<{ navigation?: any }> = ({ navigation })
       }
 
       // 2. If bill was uploaded, ensure it is stored on Cloudinary if configured
-      let finalBillUri: string | undefined = undefined;
+      let finalBillUri: string | undefined;
       if (purBillUri) {
         if (CloudinaryService.isCloudinaryUrl(purBillUri)) {
           finalBillUri = purBillUri;
@@ -331,7 +328,7 @@ export const SecondHandScreen: React.FC<{ navigation?: any }> = ({ navigation })
 
       // Cloudinary upload for Buyer Aadhaar Photo if captured
       let finalBuyerAadhaarPhotoUri = buyerAadhaarPhotoUri;
-      let finalBuyerAadhaarPublicId: string | undefined = undefined;
+      let finalBuyerAadhaarPublicId: string | undefined;
       if (buyerAadhaarPhotoUri && CloudinaryService.isConfigured() && !CloudinaryService.isCloudinaryUrl(buyerAadhaarPhotoUri)) {
         try {
           const buyerUpload = await CloudinaryService.uploadKycDocument(buyerAadhaarPhotoUri, {

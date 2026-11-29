@@ -140,7 +140,7 @@ const ActionRow: React.FC<ActionRowProps> = ({
 };
 
 export const ProfileScreen: React.FC<{ navigation?: any }> = () => {
-  const { currentUser, role, logout, sendPasswordReset, updateUserProfile } = useAuth();
+  const { currentUser, logout, sendPasswordReset, updateUserProfile } = useAuth();
   const { colors, isDark, toggleTheme } = useTheme();
   const { showSuccess, showError, showConfirm } = useAlert();
   const { config } = useShopConfig();

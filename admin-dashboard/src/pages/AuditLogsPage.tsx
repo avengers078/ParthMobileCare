@@ -23,9 +23,11 @@ import { Select } from '../components/common/Select';
 import { EmptyState } from '../components/common/EmptyState';
 import { ExportDropdown } from '../components/common/ExportDropdown';
 import { TablePagination } from '../components/common/TablePagination';
+import { useToast } from '../context/ToastContext';
 import { AdminAuditEntry } from '../types';
 
 export const AuditLogsPage: React.FC = () => {
+  const { showError } = useToast();
   const [logs, setLogs] = useState<AdminAuditEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
@@ -44,6 +46,7 @@ export const AuditLogsPage: React.FC = () => {
       setLogs(data);
     } catch (err) {
       console.warn('Audit logs load error:', err);
+      showError(err, 'Unable to load security audit logs. Please try again.');
     } finally {
       setLoading(false);
     }

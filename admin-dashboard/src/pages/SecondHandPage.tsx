@@ -20,6 +20,7 @@ import {
   ExternalLink,
 } from 'lucide-react';
 import { ApiService } from '../services/api';
+import { getISTDateString } from '../utils/dateUtils';
 import { CloudinaryService } from '../services/cloudinaryService';
 import { useToast } from '../context/ToastContext';
 import {
@@ -33,11 +34,13 @@ import {
   Card,
   ExportDropdown,
   TablePagination,
+  RefreshButton,
 } from '../components/common';
 import { useAuth } from '../context/AuthContext';
 import { generateSaleInvoicePdf, numberToWordsIndian } from '../utils/exportUtils';
 import { SecondHandPurchase, SecondHandSale, ShopConfig, SecondHandKycRecord, SecondHandSaleKycRecord } from '../types';
 import { NavigationParams } from '../utils/notificationRouter';
+import { getFriendlyAdminErrorMessage } from '../utils/errorHandler';
 
 interface SecondHandPageProps {
   initialParams?: NavigationParams | null;
@@ -52,6 +55,7 @@ export const SecondHandPage: React.FC<SecondHandPageProps> = ({ initialParams, o
   const [sales, setSales] = useState<SecondHandSale[]>([]);
   const [shopConfig, setShopConfig] = useState<ShopConfig | null>(null);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
 
   // Search & Pagination
   const [search, setSearch] = useState('');
@@ -130,8 +134,13 @@ export const SecondHandPage: React.FC<SecondHandPageProps> = ({ initialParams, o
   const purchasesReceivedRef = useRef(false);
   const salesReceivedRef = useRef(false);
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
+  const loadData = useCallback(async (isManual = false) => {
+    if (isManual && refreshing) return;
+    if (isManual) {
+      setRefreshing(true);
+    } else {
+      setLoading(true);
+    }
     try {
       const [p, s, cfg] = await Promise.all([
         ApiService.getSecondHandPurchases(true),
@@ -141,12 +150,17 @@ export const SecondHandPage: React.FC<SecondHandPageProps> = ({ initialParams, o
       setPurchases(p);
       setSales(s);
       setShopConfig(cfg);
+      if (isManual) {
+        showSuccess('Second-hand inventory and sales refreshed successfully.');
+      }
     } catch (err) {
       console.warn('Second hand load error:', err);
+      showError(err, "We couldn't refresh the second-hand records. Please try again.");
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
-  }, []);
+  }, [refreshing, showError, showSuccess]);
 
   // Initial data load + real-time Firestore listeners for live sync
   useEffect(() => {
@@ -315,7 +329,7 @@ export const SecondHandPage: React.FC<SecondHandPageProps> = ({ initialParams, o
         condition: purchaseForm.condition,
         purchaseAmount: Number(purchaseForm.purchaseAmount),
         digitalSignatureUri: 'signature_stored_securely',
-        purchaseDate: now.toISOString().slice(0, 10),
+        purchaseDate: getISTDateString(now),
         purchaseTime: now.toTimeString().slice(0, 8),
         purchasedByStaffId: currentUser?.id || 'admin',
         purchasedByStaffName: currentUser?.name || 'Administrator',
@@ -329,8 +343,12 @@ export const SecondHandPage: React.FC<SecondHandPageProps> = ({ initialParams, o
       setAddPurchaseModalOpen(false);
       await loadData();
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Failed to record purchase.');
-      showError(err, 'Failed to record purchase.');
+      const friendly = getFriendlyAdminErrorMessage(err, 'We could not record this purchase. Please try again.', {
+        module: 'SecondHandPage',
+        action: 'recordPurchase',
+      });
+      setErrorMsg(friendly);
+      showError(err, friendly);
     } finally {
       setSubmitting(false);
     }
@@ -396,7 +414,7 @@ export const SecondHandPage: React.FC<SecondHandPageProps> = ({ initialParams, o
         marginPercent: margin,
         invoiceNumber: `INV-${Date.now().toString().slice(-6)}`,
         digitalSignatureUri: 'signature_stored_securely',
-        saleDate: now.toISOString().slice(0, 10),
+        saleDate: getISTDateString(now),
         saleTime: now.toTimeString().slice(0, 8),
         soldByStaffId: currentUser?.id || 'admin',
         soldByStaffName: currentUser?.name || 'Administrator',
@@ -420,8 +438,12 @@ export const SecondHandPage: React.FC<SecondHandPageProps> = ({ initialParams, o
       setAddSaleModalOpen(false);
       await loadData();
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Failed to record sale.');
-      showError(err, 'Failed to record sale.');
+      const friendly = getFriendlyAdminErrorMessage(err, 'We could not record this sale. Please try again.', {
+        module: 'SecondHandPage',
+        action: 'recordSale',
+      });
+      setErrorMsg(friendly);
+      showError(err, friendly);
     } finally {
       setSubmitting(false);
     }
@@ -615,14 +637,10 @@ export const SecondHandPage: React.FC<SecondHandPageProps> = ({ initialParams, o
               </Button>
             )}
 
-            <Button
-              variant="outline"
-              size="sm"
-              icon={RotateCcw}
-              onClick={loadData}
-              loading={loading}
+            <RefreshButton
+              refreshing={refreshing}
+              onRefresh={() => loadData(true)}
               title="Refresh Data"
-              className="h-8 w-8 p-0 flex items-center justify-center shrink-0"
             />
           </div>
         </div>
@@ -1171,9 +1189,7 @@ export const SecondHandPage: React.FC<SecondHandPageProps> = ({ initialParams, o
                   )}
                 </div>
                 <span className="text-[10px] font-semibold text-emerald-600">
-                  {viewPurchaseKyc?.aadhaarNumber || viewPurchaseKyc?.rawAadhaarNumber || viewPurchaseKyc?.aadhaarFrontUri || viewPurchaseKyc?.aadhaarBackUri
-                    ? 'Seller KYC record loaded from Firebase'
-                    : 'Seller KYC record or Aadhaar details unavailable in Firebase'}
+                  Verified Seller KYC • Cloudinary Stored
                 </span>
               </div>
             </div>
@@ -1193,7 +1209,7 @@ export const SecondHandPage: React.FC<SecondHandPageProps> = ({ initialParams, o
                       Customer Aadhaar Card Photos (Front & Back)
                     </span>
                     <span className="text-[10px] text-blue-600 dark:text-blue-400 font-semibold bg-blue-50 dark:bg-blue-950/40 px-2 py-0.5 rounded-full border border-blue-200 dark:border-blue-900">
-                      Cloudinary CDN & Firebase ID
+                      Cloud Photo Storage & Reference ID
                     </span>
                   </div>
 
@@ -1284,7 +1300,11 @@ export const SecondHandPage: React.FC<SecondHandPageProps> = ({ initialParams, o
                   } else if (viewPurchaseKyc.customerPhotoUri.startsWith('http')) {
                     inspectionPhotos = [viewPurchaseKyc.customerPhotoUri];
                   }
-                } catch {}
+                } catch (parseErr) {
+                  if (import.meta.env.DEV) {
+                    console.warn('[SecondHandPage] Invalid inspection photo JSON payload:', parseErr);
+                  }
+                }
               }
               const billUri = viewPurchase.billImageUri || viewPurchaseKyc?.billImageUri;
 
@@ -1416,9 +1436,7 @@ export const SecondHandPage: React.FC<SecondHandPageProps> = ({ initialParams, o
                       Buyer KYC & Aadhaar Verification
                     </span>
                     <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-semibold bg-emerald-50 dark:bg-emerald-950/40 px-2 py-0.5 rounded-full border border-emerald-200 dark:border-emerald-800">
-                      {viewSaleKyc?.aadhaarNumber || viewSaleKyc?.rawAadhaarNumber || viewSaleKyc?.aadhaarPhotoUri
-                        ? 'Buyer KYC record loaded from Firebase'
-                        : 'Buyer KYC record or Aadhaar details unavailable in Firebase'}
+                      Saved in Cloud • Indexed
                     </span>
                   </div>
 

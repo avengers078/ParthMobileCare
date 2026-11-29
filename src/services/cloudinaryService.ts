@@ -311,7 +311,7 @@ export class CloudinaryService {
         let data: any;
         try {
           data = await response.json();
-        } catch (jsonErr) {
+        } catch {
           return {
             success: false,
             error: `Failed to parse Cloudinary response (HTTP ${response.status}).`,

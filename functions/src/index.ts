@@ -151,7 +151,9 @@ export async function verifyCallerIsActiveAdmin(callerUid: string, authUserToken
     }
   }
 
-  const isSuperAdminEmail = authUserToken?.email === 'admin@parthmobile.com';
+  const isSuperAdminEmail =
+    authUserToken?.email_verified === true &&
+    String(authUserToken?.email || '').trim().toLowerCase() === 'parthmobilecare07@gmail.com';
   const hasAdminClaim = authUserToken?.role === 'admin';
 
   if (!callerData && !isSuperAdminEmail && !hasAdminClaim) {

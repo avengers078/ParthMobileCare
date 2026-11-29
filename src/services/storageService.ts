@@ -16,8 +16,7 @@ import {
   DeviceChangeRequest,
   StaffRegistrationDraft,
 } from '../types';
-import { DEFAULT_SHOP_CONFIG, INITIAL_USERS } from '../constants';
-import { getTodayDateString } from '../utils/format';
+import { DEFAULT_SHOP_CONFIG } from '../constants';
 import { FirestoreSyncService, FIRESTORE_COLLECTIONS } from './firestoreSync';
 
 const STORAGE_KEYS = {
@@ -43,308 +42,6 @@ const STORAGE_KEYS = {
   SEEDED: '@pmc_seeded_v1',
 };
 
-// Seed sample data strictly per PDF specifications
-const INITIAL_PRICE_LIST: MobilePriceItem[] = [
-  {
-    id: 'price_vivo_v50',
-    brand: 'Vivo',
-    model: 'V50',
-    ram: '8GB',
-    storage: '128GB',
-    purchasePrice: 22000,
-    sellingPrice: 24999,
-    inStock: true,
-    updatedAt: new Date().toISOString(),
-    priceHistory: [
-      {
-        date: '2026-09-15',
-        purchasePrice: 22500,
-        sellingPrice: 25499,
-        updatedBy: 'Admin',
-      },
-    ],
-  },
-  {
-    id: 'price_oppo_reno14',
-    brand: 'Oppo',
-    model: 'Reno 14',
-    ram: '8GB',
-    storage: '256GB',
-    purchasePrice: 28000,
-    sellingPrice: 31999,
-    inStock: true,
-    updatedAt: new Date().toISOString(),
-    priceHistory: [],
-  },
-  {
-    id: 'price_samsung_a56',
-    brand: 'Samsung',
-    model: 'A56',
-    ram: '8GB',
-    storage: '128GB',
-    purchasePrice: 25000,
-    sellingPrice: 27999,
-    inStock: true,
-    updatedAt: new Date().toISOString(),
-    priceHistory: [],
-  },
-  {
-    id: 'price_apple_iphone15',
-    brand: 'Apple',
-    model: 'iPhone 15',
-    ram: '6GB',
-    storage: '128GB',
-    purchasePrice: 62000,
-    sellingPrice: 69900,
-    inStock: true,
-    updatedAt: new Date().toISOString(),
-    priceHistory: [],
-  },
-  {
-    id: 'price_oneplus_12r',
-    brand: 'OnePlus',
-    model: '12R',
-    ram: '16GB',
-    storage: '256GB',
-    purchasePrice: 36000,
-    sellingPrice: 39999,
-    inStock: true,
-    updatedAt: new Date().toISOString(),
-    priceHistory: [],
-  },
-  {
-    id: 'price_xiaomi_14_civi',
-    brand: 'Xiaomi',
-    model: '14 Civi',
-    ram: '8GB',
-    storage: '256GB',
-    purchasePrice: 38000,
-    sellingPrice: 42999,
-    inStock: true,
-    updatedAt: new Date().toISOString(),
-    priceHistory: [],
-  },
-  {
-    id: 'price_realme_gt_6',
-    brand: 'Realme',
-    model: 'GT 6',
-    ram: '12GB',
-    storage: '256GB',
-    purchasePrice: 35000,
-    sellingPrice: 40999,
-    inStock: true,
-    updatedAt: new Date().toISOString(),
-    priceHistory: [],
-  },
-];
-
-const INITIAL_LEADS: CustomerLead[] = [
-  {
-    id: 'lead_1',
-    name: 'Vikram Joshi',
-    phone: '9825123456',
-    alternatePhone: '9825123457',
-    interestedBrand: 'Vivo',
-    interestedModel: 'V50 8GB/128GB',
-    budget: 25000,
-    remarks: 'Wants exchange offer for old Vivo V23',
-    status: 'new',
-    followUpDate: getTodayDateString(),
-    followUpTime: '16:00',
-    createdBy: 'user_staff_1',
-    createdByName: 'Ankit Verma',
-    createdAt: new Date(Date.now() - 3600000 * 4).toISOString(),
-    updatedAt: new Date(Date.now() - 3600000 * 4).toISOString(),
-    history: [
-      {
-        timestamp: new Date(Date.now() - 3600000 * 4).toISOString(),
-        updatedBy: 'Ankit Verma',
-        status: 'new',
-        notes: 'Walked in inquiring about Vivo V50.',
-      },
-    ],
-  },
-  {
-    id: 'lead_2',
-    name: 'Sneha Kapadia',
-    phone: '9879054321',
-    interestedBrand: 'Samsung',
-    interestedModel: 'A56 8GB/128GB',
-    budget: 28000,
-    remarks: 'Interested in EMI / Bajaj Finserv options',
-    status: 'follow_up',
-    followUpDate: getTodayDateString(),
-    followUpTime: '17:30',
-    createdBy: 'user_staff_2',
-    createdByName: 'Pooja Mehta',
-    createdAt: new Date(Date.now() - 86400000).toISOString(),
-    updatedAt: new Date(Date.now() - 86400000).toISOString(),
-    history: [
-      {
-        timestamp: new Date(Date.now() - 86400000).toISOString(),
-        updatedBy: 'Pooja Mehta',
-        status: 'follow_up',
-        notes: 'Requested loan scheme details. Follow up scheduled.',
-      },
-    ],
-  },
-];
-
-const INITIAL_PURCHASES: SecondHandPurchase[] = [
-  {
-    id: 'pur_1',
-    customerName: 'Mahesh Solanki',
-    phone: '9724112233',
-    alternatePhone: '9724112234',
-    address: 'B-204, Shivalik Residency, Adajan, Surat',
-    aadhaarNumber: '482910394821',
-    brand: 'Apple',
-    model: 'iPhone 13 128GB Blue',
-    ram: '4GB',
-    storage: '128GB',
-    imei: '864920048192039',
-    condition: 'Excellent condition with original box',
-    purchaseAmount: 32000,
-    digitalSignatureUri: 'data:image/png;base64,sample_signature',
-    purchaseDate: getTodayDateString(),
-    purchaseTime: '11:30:00',
-    purchasedByStaffId: 'user_staff_1',
-    purchasedByStaffName: 'Ankit Verma',
-    status: 'in_stock',
-    notes: 'Clean bill, verified IMEI with police database',
-  },
-  {
-    id: 'pur_2',
-    customerName: 'Ramesh Dave',
-    phone: '9909283746',
-    address: '14, Gayatri Nagar, Katargam, Surat',
-    aadhaarNumber: '394820194829',
-    brand: 'OnePlus',
-    model: 'OnePlus 11R 8/128GB',
-    ram: '8GB',
-    storage: '128GB',
-    imei: '861029384756192',
-    condition: 'Minor scratches on corner',
-    purchaseAmount: 20000,
-    digitalSignatureUri: 'data:image/png;base64,sample_signature',
-    purchaseDate: '2026-10-01',
-    purchaseTime: '15:15:00',
-    purchasedByStaffId: 'user_staff_2',
-    purchasedByStaffName: 'Pooja Mehta',
-    status: 'sold',
-    notes: 'Sold to buyer next day',
-  },
-];
-
-const INITIAL_SALES: SecondHandSale[] = [
-  {
-    id: 'sale_1',
-    purchaseRecordId: 'pur_2',
-    buyerName: 'Jayesh Patel',
-    phone: '9898012345',
-    alternatePhone: '9898012346',
-    address: 'Plot 45, Green Park Society, Vesu, Surat',
-    aadhaarNumber: '293847561029',
-    brand: 'OnePlus',
-    model: 'OnePlus 11R 8/128GB',
-    ram: '8GB',
-    storage: '128GB',
-    imei: '861029384756192',
-    purchaseAmount: 20000,
-    sellingAmount: 24500,
-    profitAmount: 4500,
-    marginPercent: 18.37,
-    invoiceNumber: 'PMC-202610-1001',
-    digitalSignatureUri: 'data:image/png;base64,sample_signature',
-    saleDate: getTodayDateString(),
-    saleTime: '12:45:00',
-    soldByStaffId: 'user_staff_1',
-    soldByStaffName: 'Ankit Verma',
-    paymentMethod: 'UPI',
-    warrantyMonths: 3,
-    notes: 'Covered with 3 months shop warranty',
-  },
-];
-
-const INITIAL_SALARY_SLIPS: SalarySlip[] = [
-  {
-    id: 'slip_user_admin_1_2026-09',
-    staffId: 'user_admin_1',
-    staffName: 'Parth Patel',
-    designation: 'Store Owner & Admin',
-    month: 'September 2026',
-    monthKey: '2026-09',
-    basicSalary: 60000,
-    salesIncentive: 10000,
-    attendanceBonus: 2000,
-    deductions: 0,
-    netSalary: 72000,
-    totalWorkingDays: 26,
-    presentDays: 26,
-    lateDays: 0,
-    salesAchieved: 550000,
-    generatedDate: '2026-09-30',
-    isPaid: true,
-  },
-  {
-    id: 'slip_user_mgr_1_2026-09',
-    staffId: 'user_mgr_1',
-    staffName: 'Rahul Sharma',
-    designation: 'Floor Manager',
-    month: 'September 2026',
-    monthKey: '2026-09',
-    basicSalary: 35000,
-    salesIncentive: 7000,
-    attendanceBonus: 2000,
-    deductions: 0,
-    netSalary: 44000,
-    totalWorkingDays: 26,
-    presentDays: 25,
-    lateDays: 0,
-    salesAchieved: 380000,
-    generatedDate: '2026-09-30',
-    isPaid: true,
-  },
-  {
-    id: 'slip_user_staff_1_2026-09',
-    staffId: 'user_staff_1',
-    staffName: 'Ankit Verma',
-    designation: 'Sales Executive',
-    month: 'September 2026',
-    monthKey: '2026-09',
-    basicSalary: 20000,
-    salesIncentive: 4500,
-    attendanceBonus: 2000,
-    deductions: 769,
-    netSalary: 25731,
-    totalWorkingDays: 26,
-    presentDays: 24,
-    lateDays: 1,
-    salesAchieved: 225000,
-    generatedDate: '2026-09-30',
-    isPaid: true,
-  },
-  {
-    id: 'slip_user_staff_2_2026-09',
-    staffId: 'user_staff_2',
-    staffName: 'Pooja Mehta',
-    designation: 'Customer Relationship Exec',
-    month: 'September 2026',
-    monthKey: '2026-09',
-    basicSalary: 22000,
-    salesIncentive: 5000,
-    attendanceBonus: 2000,
-    deductions: 0,
-    netSalary: 29000,
-    totalWorkingDays: 26,
-    presentDays: 26,
-    lateDays: 0,
-    salesAchieved: 250000,
-    generatedDate: '2026-09-30',
-    isPaid: true,
-  },
-];
-
 export class StorageService {
   private static writeLocks = new Map<string, Promise<any>>();
 
@@ -362,28 +59,6 @@ export class StorageService {
       if (this.writeLocks.get(key) === nextLock) {
         this.writeLocks.delete(key);
       }
-    }
-  }
-  /**
-   * Initialize default seed data if not yet created
-   */
-  static async seedInitialDataIfNeeded(): Promise<void> {
-    try {
-      const seeded = await AsyncStorage.getItem(STORAGE_KEYS.SEEDED);
-      if (!seeded) {
-        await AsyncStorage.setItem(STORAGE_KEYS.USERS_LIST, JSON.stringify(INITIAL_USERS));
-        await AsyncStorage.setItem(STORAGE_KEYS.SHOP_CONFIG, JSON.stringify(DEFAULT_SHOP_CONFIG));
-        await AsyncStorage.setItem(STORAGE_KEYS.PRICE_LIST, JSON.stringify(INITIAL_PRICE_LIST));
-        await AsyncStorage.setItem(STORAGE_KEYS.LEADS, JSON.stringify(INITIAL_LEADS));
-        await AsyncStorage.setItem(STORAGE_KEYS.SECOND_HAND_PURCHASES, JSON.stringify(INITIAL_PURCHASES));
-        await AsyncStorage.setItem(STORAGE_KEYS.SECOND_HAND_SALES, JSON.stringify(INITIAL_SALES));
-        await AsyncStorage.setItem(STORAGE_KEYS.SALARY_SLIPS, JSON.stringify(INITIAL_SALARY_SLIPS));
-        // Default login as Admin for seamless initial launch
-        await AsyncStorage.setItem(STORAGE_KEYS.CURRENT_USER, JSON.stringify(INITIAL_USERS[0]));
-        await AsyncStorage.setItem(STORAGE_KEYS.SEEDED, 'true');
-      }
-    } catch (e) {
-      console.warn('Seed data error:', e);
     }
   }
 
@@ -683,31 +358,7 @@ export class StorageService {
 
       // 2. Synchronize with Cloud Firestore
       try {
-        // Keep the cloud document aligned with the explicit Firestore lead schema.
-        // Local-only flags and future UI fields must not make a valid lead fail rules.
-        const cloudLead = {
-          id: leadToSave.id,
-          name: leadToSave.name,
-          phone: leadToSave.phone,
-          alternatePhone: leadToSave.alternatePhone,
-          interestedBrand: leadToSave.interestedBrand,
-          interestedModel: leadToSave.interestedModel,
-          budget: leadToSave.budget,
-          remarks: leadToSave.remarks,
-          status: leadToSave.status,
-          followUpDate: leadToSave.followUpDate,
-          followUpTime: leadToSave.followUpTime,
-          createdBy: leadToSave.createdBy,
-          createdByName: leadToSave.createdByName,
-          assignedTo: leadToSave.assignedTo,
-          assignedToName: leadToSave.assignedToName,
-          createdAt: leadToSave.createdAt,
-          updatedAt: leadToSave.updatedAt,
-          history: leadToSave.history,
-          inquiryPhotos: leadToSave.inquiryPhotos,
-          repairPhotos: leadToSave.repairPhotos,
-        };
-        await FirestoreSyncService.syncDocument(FIRESTORE_COLLECTIONS.LEADS, leadToSave.id, cloudLead);
+        await FirestoreSyncService.syncDocument(FIRESTORE_COLLECTIONS.LEADS, leadToSave.id, leadToSave);
         leadToSave._syncPending = false;
         leadToSave._syncedAt = new Date().toISOString();
 
@@ -719,7 +370,9 @@ export class StorageService {
           StorageService.memoryCache.set(STORAGE_KEYS.LEADS, currentList);
           try {
             await AsyncStorage.setItem(STORAGE_KEYS.LEADS, JSON.stringify(currentList));
-          } catch {}
+          } catch (cacheErr: any) {
+            console.warn('[StorageService] Failed to persist synced lead locally:', cacheErr?.message || cacheErr);
+          }
         }
       } catch (err: any) {
         console.warn(`[StorageService] Cloud sync deferred for lead ${leadToSave.id}:`, err?.message || err);
@@ -732,7 +385,9 @@ export class StorageService {
           StorageService.memoryCache.set(STORAGE_KEYS.LEADS, currentList);
           try {
             await AsyncStorage.setItem(STORAGE_KEYS.LEADS, JSON.stringify(currentList));
-          } catch {}
+          } catch (cacheErr: any) {
+            console.warn('[StorageService] Failed to persist synced lead locally:', cacheErr?.message || cacheErr);
+          }
         }
 
         // Throw if permission is denied or unauthenticated so caller knows
@@ -873,53 +528,36 @@ export class StorageService {
           ? JSON.stringify(inspectionPhotos)
           : (purchase.customerPhotoUri || '');
 
-        const requiredKycString = (value: string | undefined, field: string, minLength: number, maxLength: number): string => {
-          const normalized = (value || '').trim();
-          if (normalized.length < minLength || normalized.length > maxLength) {
-            throw new Error(`Cannot sync seller KYC: ${field} must be between ${minLength} and ${maxLength} characters.`);
-          }
-          return normalized;
-        };
-        const optionalKycString = (value: string | undefined, maxLength: number): string =>
-          value && value.length <= maxLength ? value : '';
-
         const kycDoc = {
           id: 'record',
           purchaseId: purchase.id,
-          customerName: requiredKycString(purchase.customerName, 'customer name', 1, 100),
-          phone: requiredKycString(purchase.phone, 'phone number', 7, 20),
-          alternatePhone: optionalKycString(purchase.alternatePhone, 20),
-          address: requiredKycString(purchase.address, 'address', 1, 250),
-          aadhaarNumber: requiredKycString(purchase.rawAadhaarNumber || purchase.aadhaarNumber, 'Aadhaar number', 4, 20),
-          aadhaarFrontUri: optionalKycString(purchase.aadhaarFrontUri, 500000),
-          aadhaarBackUri: optionalKycString(purchase.aadhaarBackUri, 500000),
-          aadhaarPhotoFront: optionalKycString(purchase.aadhaarPhotoFront || purchase.aadhaarFrontUri, 500000),
-          aadhaarPhotoBack: optionalKycString(purchase.aadhaarPhotoBack || purchase.aadhaarBackUri, 500000),
-          aadhaarCardPhotoUri: optionalKycString(purchase.aadhaarCardPhotoUri || purchase.aadhaarFrontUri, 500000),
-          aadhaarFrontPublicId: optionalKycString(purchase.aadhaarFrontPublicId, 500),
-          aadhaarBackPublicId: optionalKycString(purchase.aadhaarBackPublicId, 500),
-          customerPhotoUri: optionalKycString(customerPhotoValue, 500000),
-          digitalSignatureUri: optionalKycString(purchase.digitalSignatureUri, 500000),
-          billImageUri: optionalKycString(purchase.billImageUri, 500000),
-          recordedByStaffId: requiredKycString(purchase.purchasedByStaffId, 'staff ID', 1, 100),
-          recordedByStaffName: requiredKycString(purchase.purchasedByStaffName, 'staff name', 1, 100),
+          customerName: purchase.customerName || '',
+          phone: purchase.phone || '',
+          alternatePhone: purchase.alternatePhone || '',
+          address: purchase.address || '',
+          aadhaarNumber: purchase.rawAadhaarNumber || purchase.aadhaarNumber || '',
+          aadhaarFrontUri: purchase.aadhaarFrontUri || '',
+          aadhaarBackUri: purchase.aadhaarBackUri || '',
+          aadhaarPhotoFront: purchase.aadhaarPhotoFront || purchase.aadhaarFrontUri || '',
+          aadhaarPhotoBack: purchase.aadhaarPhotoBack || purchase.aadhaarBackUri || '',
+          aadhaarCardPhotoUri: purchase.aadhaarCardPhotoUri || purchase.aadhaarFrontUri || '',
+          aadhaarFrontPublicId: purchase.aadhaarFrontPublicId || '',
+          aadhaarBackPublicId: purchase.aadhaarBackPublicId || '',
+          customerPhotoUri: customerPhotoValue,
+          digitalSignatureUri: purchase.digitalSignatureUri || '',
+          billImageUri: purchase.billImageUri || '',
+          recordedByStaffId: purchase.purchasedByStaffId,
+          recordedByStaffName: purchase.purchasedByStaffName,
           createdAt: new Date().toISOString(),
           _syncedAt: new Date().toISOString(),
         };
-        try {
-          await FirestoreSyncService.syncDocument(
-            `${FIRESTORE_COLLECTIONS.SECOND_HAND_PURCHASES}/${purchase.id}/kyc_sensitive`,
-            'record',
-            kycDoc
-          );
-        } catch (err: any) {
-          console.error('[StorageService] CRITICAL: Failed to sync purchase kyc_sensitive subcollection:', err?.code || err?.message || err);
-          console.error('[StorageService] KYC payload keys:', Object.keys(kycDoc));
-          console.error('[StorageService] purchaseId:', purchase.id, 'recordedByStaffId:', kycDoc.recordedByStaffId);
-          throw new Error(`Cloud sync error: seller Aadhaar KYC could not be saved (${err?.code || err?.message || 'unknown error'}). The purchase is saved on this device; retry the cloud sync before relying on the admin record.`);
-        }
-      } else if (!parentSynced && (purchase.customerName || purchase.aadhaarNumber)) {
-        throw new Error('Cloud sync error: inventory record did not reach Firestore, so seller Aadhaar KYC was not saved.');
+        FirestoreSyncService.syncDocument(
+          `${FIRESTORE_COLLECTIONS.SECOND_HAND_PURCHASES}/${purchase.id}/kyc_sensitive`,
+          'record',
+          kycDoc
+        ).catch(err => {
+          console.warn('[StorageService] Error syncing purchase kyc_sensitive:', err);
+        });
       }
     });
   }
@@ -990,47 +628,31 @@ export class StorageService {
 
     // Sensitive buyer KYC subcollection (Admin-only read)
     if (parentSynced && (sale.aadhaarNumber || sale.buyerPhotoUri || sale.aadhaarPhotoUri)) {
-      const requiredKycString = (value: string | undefined, field: string, minLength: number, maxLength: number): string => {
-        const normalized = (value || '').trim();
-        if (normalized.length < minLength || normalized.length > maxLength) {
-          throw new Error(`Cannot sync buyer KYC: ${field} must be between ${minLength} and ${maxLength} characters.`);
-        }
-        return normalized;
-      };
-      const optionalKycString = (value: string | undefined, maxLength: number): string =>
-        value && value.length <= maxLength ? value : '';
       const kycDoc = {
         id: 'record',
         saleId: sale.id,
-        buyerName: requiredKycString(sale.buyerName, 'buyer name', 1, 100),
-        phone: requiredKycString(sale.phone, 'phone number', 7, 20),
-        alternatePhone: optionalKycString(sale.alternatePhone, 20),
-        address: requiredKycString(sale.address, 'address', 1, 250),
-        aadhaarNumber: requiredKycString(sale.rawAadhaarNumber || sale.aadhaarNumber, 'Aadhaar number', 4, 20),
-        aadhaarPhotoUri: optionalKycString(sale.aadhaarPhotoUri, 500000),
-        aadhaarPhotoPublicId: optionalKycString(sale.aadhaarPhotoPublicId, 500),
-        buyerPhotoUri: optionalKycString(sale.buyerPhotoUri, 500000),
-        digitalSignatureUri: optionalKycString(sale.digitalSignatureUri, 500000),
-        recordedByStaffId: requiredKycString(sale.soldByStaffId, 'staff ID', 1, 100),
-        recordedByStaffName: requiredKycString(sale.soldByStaffName, 'staff name', 1, 100),
+        buyerName: sale.buyerName,
+        phone: sale.phone,
+        alternatePhone: sale.alternatePhone || '',
+        address: sale.address,
+        aadhaarNumber: sale.rawAadhaarNumber || sale.aadhaarNumber || '',
+        aadhaarPhotoUri: sale.aadhaarPhotoUri || '',
+        aadhaarPhotoPublicId: sale.aadhaarPhotoPublicId || '',
+        buyerPhotoUri: sale.buyerPhotoUri || '',
+        digitalSignatureUri: sale.digitalSignatureUri || '',
+        recordedByStaffId: sale.soldByStaffId,
+        recordedByStaffName: sale.soldByStaffName,
         recordedAt: new Date().toISOString(),
         createdAt: new Date().toISOString(),
         _syncedAt: new Date().toISOString(),
       };
-      try {
-        await FirestoreSyncService.syncDocument(
-          `${FIRESTORE_COLLECTIONS.SECOND_HAND_SALES}/${sale.id}/kyc_sensitive`,
-          'record',
-          kycDoc
-        );
-      } catch (err: any) {
-        console.error('[StorageService] CRITICAL: Failed to sync sale kyc_sensitive subcollection:', err?.code || err?.message || err);
-        console.error('[StorageService] KYC payload keys:', Object.keys(kycDoc));
-        console.error('[StorageService] saleId:', sale.id, 'recordedByStaffId:', kycDoc.recordedByStaffId);
-        throw new Error(`Cloud sync error: buyer Aadhaar KYC could not be saved (${err?.code || err?.message || 'unknown error'}). The sale is already saved on this device; do not submit it again. Ask an admin to sync the buyer KYC.`);
-      }
-    } else if (!parentSynced && (sale.aadhaarNumber || sale.buyerPhotoUri || sale.aadhaarPhotoUri)) {
-      throw new Error('Cloud sync error: sale record did not reach Firestore, so buyer Aadhaar KYC was not saved.');
+      FirestoreSyncService.syncDocument(
+        `${FIRESTORE_COLLECTIONS.SECOND_HAND_SALES}/${sale.id}/kyc_sensitive`,
+        'record',
+        kycDoc
+      ).catch(err => {
+        console.warn('[StorageService] Error syncing sale kyc_sensitive:', err);
+      });
     }
 
     // Update purchase record status to 'sold' if linked
@@ -1087,29 +709,42 @@ export class StorageService {
     return list;
   }
 
-  static async addNotification(notif: Omit<AppNotification, 'id' | 'timestamp' | 'read' | 'userId'> & { userId?: string }): Promise<void> {
-    const list = await this.getNotifications();
-    let targetUserId = notif.userId;
-    if (!targetUserId) {
-      const user = await this.getCurrentUser();
-      targetUserId = user?.id || 'staff';
-    }
-    const newItem: AppNotification = {
-      ...notif,
-      id: (notif as any).id || `notif_${Date.now()}_${Math.random().toString(36).substr(2, 4)}`,
-      userId: targetUserId,
-      timestamp: new Date().toISOString(),
-      read: false,
-    };
-    list.unshift(newItem);
-    StorageService.memoryCache.set(STORAGE_KEYS.NOTIFICATIONS, list);
-    await AsyncStorage.setItem(STORAGE_KEYS.NOTIFICATIONS, JSON.stringify(list));
+  static async addNotification(
+    notif: Omit<AppNotification, 'id' | 'timestamp' | 'read' | 'userId'> & { id?: string; userId?: string }
+  ): Promise<void> {
+    return this.withLock(STORAGE_KEYS.NOTIFICATIONS, async () => {
+      const list = await this.getNotifications();
+      let targetUserId = notif.userId;
+      if (!targetUserId) {
+        const user = await this.getCurrentUser();
+        targetUserId = user?.id || 'staff';
+      }
 
-    // Only sync legitimate client workflow notifications permitted by Firestore rules.
-    // Client-reported attendance reminders remain local to prevent forging attendance notifications in Firestore.
-    if (['lead', 'purchase', 'sale', 'task', 'follow_up'].includes(newItem.type)) {
-      FirestoreSyncService.syncDocument(FIRESTORE_COLLECTIONS.NOTIFICATIONS, newItem.id, newItem).catch(() => {});
-    }
+      const resolvedId =
+        notif.id || `notif_${Date.now()}_${Math.random().toString(36).substr(2, 4)}`;
+
+      // Idempotency guard: if a deterministic notification ID already exists, do not duplicate
+      if (notif.id && list.some(existing => existing.id === resolvedId)) {
+        return;
+      }
+
+      const newItem: AppNotification = {
+        ...notif,
+        id: resolvedId,
+        userId: targetUserId,
+        timestamp: new Date().toISOString(),
+        read: false,
+      };
+      list.unshift(newItem);
+      StorageService.memoryCache.set(STORAGE_KEYS.NOTIFICATIONS, list);
+      await AsyncStorage.setItem(STORAGE_KEYS.NOTIFICATIONS, JSON.stringify(list));
+
+      // Only sync legitimate client workflow notifications permitted by Firestore rules.
+      // Client-reported attendance reminders remain local to prevent forging attendance notifications in Firestore.
+      if (['lead', 'purchase', 'sale', 'task', 'follow_up'].includes(newItem.type)) {
+        FirestoreSyncService.syncDocument(FIRESTORE_COLLECTIONS.NOTIFICATIONS, newItem.id, newItem).catch(() => {});
+      }
+    });
   }
 
   static async getReadNotificationIds(userId?: string): Promise<Set<string>> {

@@ -4,40 +4,28 @@ import {
   Text,
   StyleSheet,
   TouchableOpacity,
-  ScrollView,
-  KeyboardAvoidingView,
   Platform,
   Image,
   ActivityIndicator,
   Keyboard,
-  BackHandler,
-  TouchableWithoutFeedback,
   AppState,
   AppStateStatus,
 } from 'react-native';
 import {
   Eye,
   EyeOff,
-  User as UserIcon,
   Mail,
-  Phone,
-  Briefcase,
-  Lock,
   CheckCircle,
-  ScanFace,
   ShieldCheck,
   ArrowRight,
-  ArrowLeft,
   RotateCcw,
   Camera,
   Image as ImageIcon,
-  UploadCloud,
 } from 'lucide-react-native';
 import {
   createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
   sendEmailVerification,
-  signOut,
   type User as FirebaseUser,
 } from 'firebase/auth';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
@@ -49,7 +37,6 @@ import { useAlert } from '../context/AlertContext';
 import { useAuth } from '../context/AuthContext';
 import {
   ScreenContainer,
-  AppCard,
   PrimaryButton,
   OutlineButton,
   Input,
@@ -113,7 +100,6 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({ navigation }) =>
   const [loading, setLoading] = useState(false);
 
   // Keyboard awareness and scrolling refs
-  const scrollViewRef = useRef<any>(null);
   const nameInputRef = useRef<any>(null);
   const emailInputRef = useRef<any>(null);
   const phoneInputRef = useRef<any>(null);
@@ -122,7 +108,7 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({ navigation }) =>
   const confirmPasswordInputRef = useRef<any>(null);
 
   const [keyboardVisible, setKeyboardVisible] = useState(false);
-  const [keyboardHeight, setKeyboardHeight] = useState(0);
+  const [, setKeyboardHeight] = useState(0);
 
   // Email verification state
   const [checkingVerification, setCheckingVerification] = useState(false);
@@ -162,6 +148,7 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({ navigation }) =>
     } else if (authStatus === 'authenticated_unverified' || registrationDraft?.step === 'verify_email') {
       setStep('verify_email');
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authStatus, registrationDraft]);
 
   // 2. Automatically detect email verification when app resumes from background (e.g. Gmail / Browser)
@@ -175,13 +162,17 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({ navigation }) =>
             setStep('face_enrollment');
             showSuccess('Email Verified!', 'Your email confirmation was detected. Please complete face enrollment.');
           }
-        } catch (_) {}
+        } catch (err: any) {
+          if (__DEV__) {
+            console.warn('[RegisterScreen] Background verification check failed:', err?.code || err?.message);
+          }
+        }
       }
     };
 
     const sub = AppState.addEventListener('change', handleAppStateChange);
     return () => sub.remove();
-  }, [step]);
+  }, [step, checkEmailVerification, saveRegistrationProgress, showSuccess]);
 
   // Validation for Step 1
   const validateForm = (): boolean => {

@@ -1,6 +1,7 @@
 import * as XLSX from 'xlsx';
 import { jsPDF } from 'jspdf';
 import { SecondHandSale, SecondHandPurchase, ShopConfig } from '../types';
+import { getISTDateString } from './dateUtils';
 
 export function exportToExcel(data: Record<string, any>[], filename: string, sheetName = 'Data') {
   if (!data || data.length === 0) {
@@ -10,7 +11,7 @@ export function exportToExcel(data: Record<string, any>[], filename: string, she
   const ws = XLSX.utils.json_to_sheet(data);
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, sheetName);
-  XLSX.writeFile(wb, `${filename}_${new Date().toISOString().slice(0, 10)}.xlsx`);
+  XLSX.writeFile(wb, `${filename}_${getISTDateString()}.xlsx`);
 }
 
 export function exportToCsv(data: Record<string, any>[], filename: string) {
@@ -25,7 +26,7 @@ export function exportToCsv(data: Record<string, any>[], filename: string) {
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.setAttribute('href', url);
-    link.setAttribute('download', `${filename}_${new Date().toISOString().slice(0, 10)}.csv`);
+    link.setAttribute('download', `${filename}_${getISTDateString()}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);

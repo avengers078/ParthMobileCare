@@ -52,7 +52,7 @@ import { DeviceSecurityService } from '../src/services/deviceSecurityService';
 import { DeviceBindingService } from '../src/services/deviceBindingService';
 import { AttendanceService } from '../src/services/attendanceService';
 import { StorageService } from '../src/services/storageService';
-import { User, ShopConfig, DeviceChangeRequest, FaceVerificationToken } from '../src/types';
+import { User, ShopConfig, FaceVerificationToken } from '../src/types';
 
 describe('Phase 1: Secure Device Registration & Binding', () => {
   const mockShopConfig: ShopConfig = {
@@ -245,7 +245,6 @@ describe('Phase 1: Secure Device Registration & Binding', () => {
       });
 
       // Provide shop coordinates within 10m
-      const validCoords = { latitude: 21.1702, longitude: 72.8311, accuracy: 5 };
       const status = await DeviceBindingService.checkDeviceStatus(staff);
       expect(status.canPunch).toBe(true);
       expect(status.status).toBe('APPROVED');

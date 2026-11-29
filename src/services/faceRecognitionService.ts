@@ -5,7 +5,6 @@ import {
   FaceDeviceInfo,
   User,
   BiometricStatusResult,
-  BiometricEnrollmentState,
 } from '../types';
 import { sha256, hmacSha256, constantTimeEquals } from '../utils/crypto';
 import { StorageService } from './storageService';

@@ -48,9 +48,8 @@ describe('AuthContext & RootNavigator Auth State Hardening', () => {
       return null;
     };
 
-    let renderer: any;
     await ReactTestRenderer.act(async () => {
-      renderer = ReactTestRenderer.create(
+      ReactTestRenderer.create(
         <AuthProvider>
           <TestConsumer />
         </AuthProvider>

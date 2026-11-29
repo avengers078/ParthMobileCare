@@ -15,6 +15,7 @@ import {
 import * as XLSX from 'xlsx';
 import { jsPDF } from 'jspdf';
 import { ApiService } from '../services/api';
+import { useToast } from '../context/ToastContext';
 import {
   Card,
   Button,
@@ -22,6 +23,7 @@ import {
   StatCard,
   Select,
   ExportDropdown,
+  RefreshButton,
 } from '../components/common';
 import {
   SecondHandSale,
@@ -33,6 +35,7 @@ import {
 } from '../types';
 
 export const ReportsPage: React.FC = () => {
+  const { showSuccess, showError } = useToast();
   const [sales, setSales] = useState<SecondHandSale[]>([]);
   const [purchases, setPurchases] = useState<SecondHandPurchase[]>([]);
   const [leads, setLeads] = useState<CustomerLead[]>([]);
@@ -40,25 +43,32 @@ export const ReportsPage: React.FC = () => {
   const [users, setUsers] = useState<User[]>([]);
   const [targets, setTargets] = useState<SalesTarget[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
 
   // Active Report Category Tab
   const [activeTab, setActiveTab] = useState<'sales' | 'leads' | 'attendance' | 'performance'>('sales');
 
-  // Date Scope Filters
-  const currentMonth = new Date().toISOString().slice(0, 7);
+  // Date Scope Filters (local month)
+  const nowDate = new Date();
+  const currentMonth = `${nowDate.getFullYear()}-${String(nowDate.getMonth() + 1).padStart(2, '0')}`;
   const [scope, setScope] = useState<'month' | 'all'>('month');
   const [selectedMonth, setSelectedMonth] = useState<string>(currentMonth);
 
-  const loadData = async () => {
-    setLoading(true);
+  const loadData = async (isManual = false) => {
+    if (isManual && refreshing) return;
+    if (isManual) {
+      setRefreshing(true);
+    } else {
+      setLoading(true);
+    }
     try {
       const [s, p, l, a, u, t] = await Promise.all([
-        ApiService.getSecondHandSales(),
-        ApiService.getSecondHandPurchases(),
-        ApiService.getLeads(),
-        ApiService.getAttendanceRecords(300),
-        ApiService.getUsers(),
-        ApiService.getSalesTargets(),
+        ApiService.getSecondHandSales(isManual),
+        ApiService.getSecondHandPurchases(isManual),
+        ApiService.getLeads(isManual),
+        ApiService.getAttendanceRecords(300, isManual),
+        ApiService.getUsers(isManual),
+        ApiService.getSalesTargets(undefined, isManual),
       ]);
       setSales(s);
       setPurchases(p);
@@ -66,10 +76,15 @@ export const ReportsPage: React.FC = () => {
       setAttendance(a);
       setUsers(u.filter(user => user.isActive !== false && user.role === 'staff'));
       setTargets(t);
+      if (isManual) {
+        showSuccess('Reports and analytics refreshed successfully.');
+      }
     } catch (err) {
       console.warn('Reports load error:', err);
+      showError(err, "We couldn't load the reports. Please try again.");
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
   };
 
@@ -207,7 +222,12 @@ export const ReportsPage: React.FC = () => {
     doc.text(`Total Working Hours: ${totalHoursWorked} hrs`, 14, 166);
 
     const fileSuffix = scope === 'month' ? selectedMonth : 'AllTime';
-    doc.save(`ParthMobileCare_StoreReport_${fileSuffix}.pdf`);
+    try {
+      doc.save(`ParthMobileCare_StoreReport_${fileSuffix}.pdf`);
+      showSuccess('Report downloaded successfully.');
+    } catch (err) {
+      showError(err, "The report couldn't be downloaded. Please try again.");
+    }
   };
 
   return (
@@ -241,14 +261,10 @@ export const ReportsPage: React.FC = () => {
               Export PDF
             </Button>
 
-            <Button
-              variant="outline"
-              size="sm"
-              icon={RotateCcw}
-              onClick={loadData}
-              loading={loading}
+            <RefreshButton
+              refreshing={refreshing}
+              onRefresh={() => loadData(true)}
               title="Refresh Analytics"
-              className="h-8 w-8 p-0 flex items-center justify-center shrink-0"
             />
           </div>
         </div>
@@ -260,24 +276,28 @@ export const ReportsPage: React.FC = () => {
             <span className="font-bold text-slate-700 dark:text-slate-300">Reporting Horizon:</span>
           </div>
 
-          <div className="flex items-center space-x-2">
-            <div className="flex items-center space-x-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center space-x-1 bg-slate-100 dark:bg-[#0D1729] p-1 rounded-xl border border-transparent dark:border-[#24344D]">
               <button
+                type="button"
+                aria-pressed={scope === 'month'}
                 onClick={() => setScope('month')}
-                className={`px-3 py-1 rounded-lg font-semibold transition-all ${
+                className={`px-3 py-1 rounded-lg font-semibold whitespace-nowrap transition-all ${
                   scope === 'month'
-                    ? 'bg-white dark:bg-slate-700 text-brand-600 dark:text-blue-400 shadow-sm'
-                    : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
+                    ? 'bg-brand-500 text-white shadow-sm'
+                    : 'text-slate-600 hover:bg-white hover:text-slate-900 dark:text-[#94A3B8] dark:hover:bg-[#1C2A42] dark:hover:text-white'
                 }`}
               >
                 Specific Month
               </button>
               <button
+                type="button"
+                aria-pressed={scope === 'all'}
                 onClick={() => setScope('all')}
-                className={`px-3 py-1 rounded-lg font-semibold transition-all ${
+                className={`px-3 py-1 rounded-lg font-semibold whitespace-nowrap transition-all ${
                   scope === 'all'
-                    ? 'bg-white dark:bg-slate-700 text-brand-600 dark:text-blue-400 shadow-sm'
-                    : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
+                    ? 'bg-brand-500 text-white shadow-sm'
+                    : 'text-slate-600 hover:bg-white hover:text-slate-900 dark:text-[#94A3B8] dark:hover:bg-[#1C2A42] dark:hover:text-white'
                 }`}
               >
                 All Time

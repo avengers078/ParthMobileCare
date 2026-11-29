@@ -10,9 +10,8 @@ import {
   Image,
   ActivityIndicator,
 } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
-import { Plus, Check, ArrowUpRight, Pencil, Trash2, Camera, X } from 'lucide-react-native';
+import { Plus, Check, ArrowUpRight, Pencil, Trash2, X } from 'lucide-react-native';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import { useAlert } from '../context/AlertContext';
@@ -96,7 +95,7 @@ const getStatusVariant = (s: LeadStatus): 'primary' | 'warning' | 'info' | 'succ
 
 export const LeadListScreen: React.FC = () => {
   const navigation = useNavigation<any>();
-  const { currentUser, isAdmin } = useAuth();
+  const { currentUser } = useAuth();
   const { colors, isDark } = useTheme();
   const { showSuccess, showError, showWarning, showConfirm } = useAlert();
   // Since LeadListScreen is rendered inside Tab.Navigator, the screen ends right at the top
@@ -219,7 +218,7 @@ export const LeadListScreen: React.FC = () => {
     }
     setAltPhoneError('');
 
-    let finalStorageDate: string | undefined = undefined;
+    let finalStorageDate: string | undefined;
     if (followUpDate.trim()) {
       if (!/^\d{2}-\d{2}-\d{4}$/.test(followUpDate.trim())) {
         setFollowUpDateError('Enter date in DD-MM-YYYY format (e.g. 09-10-2026).');
@@ -345,7 +344,7 @@ export const LeadListScreen: React.FC = () => {
     }
     setEditAltPhoneError('');
 
-    let finalStorageDate: string | undefined = undefined;
+    let finalStorageDate: string | undefined;
     if (editFollowUpDate.trim()) {
       if (!/^\d{2}-\d{2}-\d{4}$/.test(editFollowUpDate.trim())) {
         setEditFollowUpDateError('Enter date in DD-MM-YYYY format (e.g. 09-10-2026).');
@@ -900,27 +899,6 @@ export const LeadListScreen: React.FC = () => {
                   ? "Uploads repair photo to secure Cloud CDN"
                   : "Cloud photo upload is paused until storage is connected"
               }
-              maxSelection={3 - inquiryPhotos.length}
-              onCaptureMany={async (uris) => {
-                if (!CloudinaryService.isConfigured()) return;
-                setIsUploadingInquiryPhoto(true);
-                try {
-                  const uploaded: string[] = [];
-                  for (const uri of uris.slice(0, 3 - inquiryPhotos.length)) {
-                    const result = await CloudinaryService.uploadImage(uri, {
-                      folder: 'leads',
-                      tags: ['repair_inquiry', selectedBrand],
-                    });
-                    if (result.success && result.secureUrl) uploaded.push(result.secureUrl);
-                    else showError('Upload Failed', result.error || 'Could not upload one of the selected photos.');
-                  }
-                  setInquiryPhotos(prev => [...prev, ...uploaded].slice(0, 3));
-                } catch (err: any) {
-                  showError('Upload Error', err?.message || 'Network error.');
-                } finally {
-                  setIsUploadingInquiryPhoto(false);
-                }
-              }}
               onCapture={async (uri) => {
                 if (!uri) return;
                 if (!CloudinaryService.isConfigured()) {
@@ -1370,27 +1348,6 @@ export const LeadListScreen: React.FC = () => {
                   ? "Uploads repair photo to secure Cloud CDN"
                   : "Cloud photo upload is paused until storage is connected"
               }
-              maxSelection={3 - editInquiryPhotos.length}
-              onCaptureMany={async (uris) => {
-                if (!CloudinaryService.isConfigured()) return;
-                setIsUploadingEditInquiryPhoto(true);
-                try {
-                  const uploaded: string[] = [];
-                  for (const uri of uris.slice(0, 3 - editInquiryPhotos.length)) {
-                    const result = await CloudinaryService.uploadImage(uri, {
-                      folder: 'leads',
-                      tags: ['repair_inquiry', editBrand],
-                    });
-                    if (result.success && result.secureUrl) uploaded.push(result.secureUrl);
-                    else showError('Upload Failed', result.error || 'Could not upload one of the selected photos.');
-                  }
-                  setEditInquiryPhotos(prev => [...prev, ...uploaded].slice(0, 3));
-                } catch (err: any) {
-                  showError('Upload Error', err?.message || 'Network error.');
-                } finally {
-                  setIsUploadingEditInquiryPhoto(false);
-                }
-              }}
               onCapture={async (uri) => {
                 if (!uri) return;
                 if (!CloudinaryService.isConfigured()) {

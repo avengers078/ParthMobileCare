@@ -22,6 +22,7 @@ import { Button } from '../components/common/Button';
 import { Input } from '../components/common/Input';
 import { Badge } from '../components/common/Badge';
 import { ShopConfig } from '../types';
+import { getFriendlyAdminErrorMessage } from '../utils/errorHandler';
 
 export const SettingsPage: React.FC = () => {
   const { currentUser } = useAuth();
@@ -59,6 +60,7 @@ export const SettingsPage: React.FC = () => {
       }
     } catch (err) {
       console.warn('Shop config load error:', err);
+      showError(err, 'We could not load shop settings. Please try again.');
     } finally {
       setLoading(false);
     }
@@ -130,12 +132,17 @@ export const SettingsPage: React.FC = () => {
       });
       initialConfigRef.current = JSON.stringify(payload);
       clearUnsavedChanges();
-      showSuccess('Shop settings and geofencing configuration updated successfully.');
-      setSuccessMsg('Shop settings and geofencing configuration updated successfully in Firestore.');
+      showSuccess('Shop settings and store location updated successfully.');
+      setSuccessMsg('Shop settings and store location updated successfully.');
       setTimeout(() => setSuccessMsg(''), 5000);
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Failed to save shop settings.');
-      showError(err, 'Failed to save shop settings.');
+      const friendly = getFriendlyAdminErrorMessage(
+        err,
+        'We could not save your shop settings. Please try again.',
+        { module: 'SettingsPage', action: 'saveShopConfig' }
+      );
+      setErrorMsg(friendly);
+      showError(err, friendly);
     } finally {
       setSaving(false);
     }

@@ -23,7 +23,6 @@
  */
 
 import { describe, it, before, after, beforeEach } from 'node:test';
-import assert from 'node:assert';
 import {
   initializeTestEnvironment,
   assertFails,
@@ -38,10 +37,6 @@ import {
   setDoc,
   updateDoc,
   deleteDoc,
-  collection,
-  query,
-  where,
-  getDocs,
 } from 'firebase/firestore';
 
 const __filename = fileURLToPath(import.meta.url);

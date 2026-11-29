@@ -1,7 +1,6 @@
 import React from 'react';
 import ReactTestRenderer from 'react-test-renderer';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { Appearance } from 'react-native';
 import { ThemeProvider, useTheme } from '../src/context/ThemeContext';
 import { Header } from '../src/components/Header';
 import { THEME_COLORS } from '../src/constants';
@@ -38,9 +37,8 @@ describe('Theme Architecture & Mode Selection', () => {
       return null;
     };
 
-    let renderer: any;
     await ReactTestRenderer.act(async () => {
-      renderer = ReactTestRenderer.create(
+      ReactTestRenderer.create(
         <ThemeProvider>
           <TestComponent />
         </ThemeProvider>

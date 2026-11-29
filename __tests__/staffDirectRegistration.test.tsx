@@ -1,11 +1,6 @@
-import React from 'react';
-import ReactTestRenderer from 'react-test-renderer';
-import { View, Text, TouchableOpacity, TextInput } from 'react-native';
-import { User, RegistrationStatus } from '../src/types';
+import { User } from '../src/types';
 
 // Mock Firebase for testing
-const mockFirestoreData: Record<string, any> = {};
-
 jest.mock('../src/services/firebase', () => ({
   __esModule: true,
   default: {

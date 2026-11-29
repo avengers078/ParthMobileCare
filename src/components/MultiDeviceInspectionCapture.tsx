@@ -16,7 +16,7 @@ import {
   CameraOptions,
   ImageLibraryOptions,
 } from 'react-native-image-picker';
-import { Camera, Image as ImageIcon, X, RefreshCw, Plus, CheckCircle2 } from 'lucide-react-native';
+import { Camera, Image as ImageIcon, X, RefreshCw, Plus } from 'lucide-react-native';
 import { useTheme } from '../context/ThemeContext';
 import { CloudinaryService } from '../services/cloudinaryService';
 import { RADIUS, SPACING } from '../theme';
@@ -39,7 +39,7 @@ export const MultiDeviceInspectionCapture: React.FC<MultiDeviceInspectionCapture
 }) => {
   const { colors, isDark } = useTheme();
   const [uploadingIndex, setUploadingIndex] = useState<number | null>(null);
-  const [replacingIndex, setReplacingIndex] = useState<number | null>(null);
+  const [, setReplacingIndex] = useState<number | null>(null);
 
   const requestCameraPermission = async (): Promise<boolean> => {
     if (Platform.OS !== 'android') return true;

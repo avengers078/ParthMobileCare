@@ -79,7 +79,7 @@ export const ShopConfigProvider: React.FC<{ children: React.ReactNode }> = ({ ch
             await applyValidatedConfig(snapMain.data());
             return;
           }
-        } catch (fetchErr) {
+        } catch {
           // Unauthenticated or offline; retained cached config
         }
       }

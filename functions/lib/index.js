@@ -145,7 +145,8 @@ async function verifyCallerIsActiveAdmin(callerUid, authUserToken) {
             callerData = emailQuery.docs[0].data();
         }
     }
-    const isSuperAdminEmail = authUserToken?.email === 'admin@parthmobile.com';
+    const isSuperAdminEmail = authUserToken?.email_verified === true &&
+        String(authUserToken?.email || '').trim().toLowerCase() === 'parthmobilecare07@gmail.com';
     const hasAdminClaim = authUserToken?.role === 'admin';
     if (!callerData && !isSuperAdminEmail && !hasAdminClaim) {
         throw new https_1.HttpsError('permission-denied', 'Caller profile does not exist in store records. Action forbidden.');

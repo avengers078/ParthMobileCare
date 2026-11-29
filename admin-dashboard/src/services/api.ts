@@ -525,77 +525,28 @@ export class ApiService {
   }
 
   // --- Second Hand Purchases ---
+  private static mapPurchaseListDoc(id: string, data: Record<string, any>): SecondHandPurchase {
+    const customerName = data.customerName || data.sellerName || data.customer || '';
+    const phone = data.phone || data.sellerPhone || data.contact || '';
+    const deviceInspectionPhotos: string[] = data.deviceInspectionPhotos || data.devicePhotos || [];
+    const billImageUri: string = data.billImageUri || '';
+
+    return {
+      ...data,
+      id,
+      customerName: customerName || (data.hasSensitiveKyc ? 'Verified Seller (KYC)' : 'Name unavailable'),
+      phone: phone || '—',
+      deviceInspectionPhotos,
+      devicePhotos: deviceInspectionPhotos,
+      billImageUri,
+    } as SecondHandPurchase;
+  }
+
   static async getSecondHandPurchases(forceRefresh = false): Promise<SecondHandPurchase[]> {
     return this.cachedFetch('purchases', 30000, forceRefresh, async () => {
       const q = query(collection(db, FIRESTORE_COLLECTIONS.SECOND_HAND_PURCHASES), orderBy('purchaseDate', 'desc'));
       const snap = await getDocs(q);
-      const purchases = await Promise.all(
-        snap.docs.map(async d => {
-          const data = d.data();
-          let customerName = data.customerName || (data as any).sellerName || (data as any).customer || '';
-          let phone = data.phone || (data as any).sellerPhone || (data as any).contact || '';
-          let deviceInspectionPhotos: string[] = data.deviceInspectionPhotos || data.devicePhotos || [];
-          let billImageUri: string = data.billImageUri || '';
-
-          // If customer name, bill or inspection photos are stored in KYC subcollection, resolve them
-          if (!customerName || !billImageUri || deviceInspectionPhotos.length === 0 || data.hasSensitiveKyc) {
-            try {
-              const kycSnap = await getDoc(doc(db, FIRESTORE_COLLECTIONS.SECOND_HAND_PURCHASES, d.id, 'kyc_sensitive', 'record'));
-              if (kycSnap.exists()) {
-                const kycData = kycSnap.data();
-                if (!customerName) customerName = kycData.customerName || kycData.sellerName || '';
-                if (!phone) phone = kycData.phone || '';
-                if (!billImageUri) billImageUri = kycData.billImageUri || '';
-                if (deviceInspectionPhotos.length === 0 && kycData.customerPhotoUri) {
-                  try {
-                    if (kycData.customerPhotoUri.startsWith('[')) {
-                      deviceInspectionPhotos = JSON.parse(kycData.customerPhotoUri);
-                    } else if (kycData.customerPhotoUri.startsWith('http')) {
-                      deviceInspectionPhotos = [kycData.customerPhotoUri];
-                    }
-                  } catch {
-                    // Ignore JSON parse error
-                  }
-                }
-
-                // Merge ALL KYC fields into the purchase object so detail modals have them
-                return {
-                  ...data,
-                  id: d.id,
-                  customerName: customerName || (data.hasSensitiveKyc ? 'Verified Seller (KYC)' : 'Name unavailable'),
-                  phone: phone || '—',
-                  deviceInspectionPhotos,
-                  devicePhotos: deviceInspectionPhotos,
-                  billImageUri,
-                  // KYC fields for detail modals
-                  aadhaarNumber: kycData.aadhaarNumber || data.aadhaarNumber,
-                  rawAadhaarNumber: kycData.rawAadhaarNumber || kycData.aadhaarNumber || data.rawAadhaarNumber,
-                  aadhaarFrontUri: kycData.aadhaarFrontUri || kycData.aadhaarPhotoFront || kycData.aadhaarCardPhotoUri || data.aadhaarFrontUri,
-                  aadhaarBackUri: kycData.aadhaarBackUri || kycData.aadhaarPhotoBack || data.aadhaarBackUri,
-                  aadhaarFrontPublicId: kycData.aadhaarFrontPublicId || data.aadhaarFrontPublicId,
-                  aadhaarBackPublicId: kycData.aadhaarBackPublicId || data.aadhaarBackPublicId,
-                  address: kycData.address || data.address,
-                  alternatePhone: kycData.alternatePhone || data.alternatePhone,
-                  kyc: kycData as SecondHandKycRecord,
-                } as SecondHandPurchase;
-              }
-            } catch (kycErr: any) {
-              console.error('[AdminApi] Failed to fetch purchase KYC for', d.id, ':', kycErr?.code || kycErr?.message || kycErr);
-            }
-          }
-
-          return {
-            ...data,
-            id: d.id,
-            customerName: customerName || (data.hasSensitiveKyc ? 'Verified Seller (KYC)' : 'Name unavailable'),
-            phone: phone || '—',
-            deviceInspectionPhotos,
-            devicePhotos: deviceInspectionPhotos,
-            billImageUri,
-          } as SecondHandPurchase;
-        })
-      );
-      return purchases;
+      return snap.docs.map(d => this.mapPurchaseListDoc(d.id, d.data()));
     });
   }
 
@@ -603,19 +554,11 @@ export class ApiService {
     try {
       const snap = await getDoc(doc(db, FIRESTORE_COLLECTIONS.SECOND_HAND_PURCHASES, purchaseId, 'kyc_sensitive', 'record'));
       if (snap.exists()) {
-        const data = snap.data();
-        return {
-          ...data,
-          aadhaarNumber: data.aadhaarNumber || data.rawAadhaarNumber || data.sellerAadhaarNumber || data.aadhaarNo || '',
-          rawAadhaarNumber: data.rawAadhaarNumber || data.aadhaarNumber || data.sellerAadhaarNumber || data.aadhaarNo || '',
-          aadhaarFrontUri: data.aadhaarFrontUri || data.aadhaarPhotoFront || data.aadhaarCardPhotoUri || data.aadhaarFrontImageUrl || '',
-          aadhaarBackUri: data.aadhaarBackUri || data.aadhaarPhotoBack || data.aadhaarBackImageUrl || '',
-        } as SecondHandKycRecord;
+        return snap.data() as SecondHandKycRecord;
       }
-      console.warn('[AdminApi] KYC subcollection document does not exist for purchase:', purchaseId);
       return null;
-    } catch (e: any) {
-      console.error('[AdminApi] FAILED to fetch KYC record for purchase:', purchaseId, '- Error:', e?.code || e?.message || e);
+    } catch (e) {
+      console.warn('[AdminApi] Failed to fetch KYC record:', e);
       return null;
     }
   }
@@ -722,37 +665,7 @@ export class ApiService {
     return this.cachedFetch('sales', 30000, forceRefresh, async () => {
       const q = query(collection(db, FIRESTORE_COLLECTIONS.SECOND_HAND_SALES), orderBy('saleDate', 'desc'));
       const snap = await getDocs(q);
-      const sales = await Promise.all(
-        snap.docs.map(async d => {
-          const data = d.data();
-
-          // If this sale has sensitive KYC, resolve it into the sale object
-          if (data.hasSensitiveKyc) {
-            try {
-              const kycSnap = await getDoc(doc(db, FIRESTORE_COLLECTIONS.SECOND_HAND_SALES, d.id, 'kyc_sensitive', 'record'));
-              if (kycSnap.exists()) {
-                const kycData = kycSnap.data();
-                return {
-                  ...data,
-                  id: d.id,
-                  aadhaarNumber: kycData.aadhaarNumber || data.aadhaarNumber,
-                  rawAadhaarNumber: kycData.rawAadhaarNumber || kycData.aadhaarNumber || data.rawAadhaarNumber,
-                  aadhaarPhotoUri: kycData.aadhaarPhotoUri || data.aadhaarPhotoUri,
-                  aadhaarPhotoPublicId: kycData.aadhaarPhotoPublicId || data.aadhaarPhotoPublicId,
-                  buyerPhotoUri: kycData.buyerPhotoUri || data.buyerPhotoUri,
-                  alternatePhone: kycData.alternatePhone || data.alternatePhone,
-                  kyc: kycData as SecondHandSaleKycRecord,
-                } as SecondHandSale;
-              }
-            } catch (kycErr: any) {
-              console.error('[AdminApi] Failed to fetch sale KYC for', d.id, ':', kycErr?.code || kycErr?.message || kycErr);
-            }
-          }
-
-          return { ...data, id: d.id } as SecondHandSale;
-        })
-      );
-      return sales;
+      return snap.docs.map(d => ({ ...d.data(), id: d.id } as SecondHandSale));
     });
   }
 
@@ -760,19 +673,11 @@ export class ApiService {
     try {
       const snap = await getDoc(doc(db, FIRESTORE_COLLECTIONS.SECOND_HAND_SALES, saleId, 'kyc_sensitive', 'record'));
       if (snap.exists()) {
-        const data = snap.data();
-        return {
-          ...data,
-          aadhaarNumber: data.aadhaarNumber || data.rawAadhaarNumber || data.buyerAadhaarNumber || data.aadhaarNo || '',
-          rawAadhaarNumber: data.rawAadhaarNumber || data.aadhaarNumber || data.buyerAadhaarNumber || data.aadhaarNo || '',
-          aadhaarPhotoUri: data.aadhaarPhotoUri || data.buyerAadhaarPhotoUri || data.aadhaarFrontUri || data.aadhaarPhotoFront || '',
-          aadhaarPhotoPublicId: data.aadhaarPhotoPublicId || data.aadhaarFrontPublicId || '',
-        } as SecondHandSaleKycRecord;
+        return snap.data() as SecondHandSaleKycRecord;
       }
-      console.warn('[AdminApi] KYC subcollection document does not exist for sale:', saleId);
       return null;
-    } catch (e: any) {
-      console.error('[AdminApi] FAILED to fetch KYC record for sale:', saleId, '- Error:', e?.code || e?.message || e);
+    } catch (e) {
+      console.warn('[AdminApi] Failed to fetch Sale KYC record:', e);
       return null;
     }
   }
@@ -786,60 +691,9 @@ export class ApiService {
     onError?: (error: any) => void
   ): () => void {
     const q = query(collection(db, FIRESTORE_COLLECTIONS.SECOND_HAND_PURCHASES), orderBy('purchaseDate', 'desc'));
-    return onSnapshot(q, async (snap) => {
+    return onSnapshot(q, (snap) => {
       try {
-        const purchases = await Promise.all(
-          snap.docs.map(async d => {
-            const data = d.data();
-            let customerName = data.customerName || (data as any).sellerName || (data as any).customer || '';
-            let phone = data.phone || (data as any).sellerPhone || (data as any).contact || '';
-            let deviceInspectionPhotos: string[] = data.deviceInspectionPhotos || data.devicePhotos || [];
-            let billImageUri: string = data.billImageUri || '';
-
-            let kycData: Record<string, any> | null = null;
-            if (!customerName || !billImageUri || deviceInspectionPhotos.length === 0 || data.hasSensitiveKyc) {
-              try {
-                const kycSnap = await getDoc(doc(db, FIRESTORE_COLLECTIONS.SECOND_HAND_PURCHASES, d.id, 'kyc_sensitive', 'record'));
-                if (kycSnap.exists()) {
-                  kycData = kycSnap.data();
-                  if (!customerName) customerName = kycData.customerName || kycData.sellerName || '';
-                  if (!phone) phone = kycData.phone || '';
-                  if (!billImageUri) billImageUri = kycData.billImageUri || '';
-                  if (deviceInspectionPhotos.length === 0 && kycData.customerPhotoUri) {
-                    try {
-                      if (kycData.customerPhotoUri.startsWith('[')) {
-                        deviceInspectionPhotos = JSON.parse(kycData.customerPhotoUri);
-                      } else if (kycData.customerPhotoUri.startsWith('http')) {
-                        deviceInspectionPhotos = [kycData.customerPhotoUri];
-                      }
-                    } catch { /* ignore */ }
-                  }
-                }
-              } catch { /* ignore subcollection read error */ }
-            }
-
-            return {
-              ...data,
-              id: d.id,
-              customerName: customerName || (data.hasSensitiveKyc ? 'Verified Seller (KYC)' : 'Name unavailable'),
-              phone: phone || '—',
-              deviceInspectionPhotos,
-              devicePhotos: deviceInspectionPhotos,
-              billImageUri,
-              ...(kycData ? {
-                aadhaarNumber: kycData.aadhaarNumber || kycData.rawAadhaarNumber || kycData.sellerAadhaarNumber || kycData.aadhaarNo || data.aadhaarNumber,
-                rawAadhaarNumber: kycData.rawAadhaarNumber || kycData.aadhaarNumber || kycData.sellerAadhaarNumber || kycData.aadhaarNo || data.rawAadhaarNumber,
-                aadhaarFrontUri: kycData.aadhaarFrontUri || kycData.aadhaarPhotoFront || kycData.aadhaarCardPhotoUri || kycData.aadhaarFrontImageUrl || data.aadhaarFrontUri,
-                aadhaarBackUri: kycData.aadhaarBackUri || kycData.aadhaarPhotoBack || kycData.aadhaarBackImageUrl || data.aadhaarBackUri,
-                aadhaarFrontPublicId: kycData.aadhaarFrontPublicId || data.aadhaarFrontPublicId,
-                aadhaarBackPublicId: kycData.aadhaarBackPublicId || data.aadhaarBackPublicId,
-                address: kycData.address || data.address,
-                alternatePhone: kycData.alternatePhone || data.alternatePhone,
-                kyc: kycData as SecondHandKycRecord,
-              } : {}),
-            } as SecondHandPurchase;
-          })
-        );
+        const purchases = snap.docs.map(d => this.mapPurchaseListDoc(d.id, d.data()));
         this.invalidateCache('purchases');
         onUpdate(purchases);
       } catch (err) {
@@ -1053,9 +907,17 @@ export class ApiService {
   }
 
   // --- Notifications & Announcements ---
+  private static getLocalTodayDateString(): string {
+    const now = new Date();
+    const yyyy = now.getFullYear();
+    const mm = String(now.getMonth() + 1).padStart(2, '0');
+    const dd = String(now.getDate()).padStart(2, '0');
+    return `${yyyy}-${mm}-${dd}`;
+  }
+
   static async getNotifications(forceRefresh = false): Promise<AppNotification[]> {
     return this.cachedFetch('notifications', 20000, forceRefresh, async () => {
-      const q = query(collection(db, FIRESTORE_COLLECTIONS.NOTIFICATIONS), orderBy('timestamp', 'desc'), limit(50));
+      const q = query(collection(db, FIRESTORE_COLLECTIONS.NOTIFICATIONS), orderBy('timestamp', 'desc'), limit(100));
       const snap = await getDocs(q);
       return snap.docs.map(d => ({ ...d.data(), id: d.id } as AppNotification));
     });
@@ -1068,7 +930,7 @@ export class ApiService {
     onUpdate: (notifications: AppNotification[]) => void,
     onError?: (error: any) => void
   ): () => void {
-    const q = query(collection(db, FIRESTORE_COLLECTIONS.NOTIFICATIONS), orderBy('timestamp', 'desc'), limit(50));
+    const q = query(collection(db, FIRESTORE_COLLECTIONS.NOTIFICATIONS), orderBy('timestamp', 'desc'), limit(100));
     return onSnapshot(q, (snap) => {
       this.invalidateCache('notifications');
       const notifs = snap.docs.map(d => ({ ...d.data(), id: d.id } as AppNotification));
@@ -1094,10 +956,11 @@ export class ApiService {
   ): Promise<AppNotification> {
     const notifId = 'notif_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6);
     const nowIso = new Date().toISOString();
+    const todayLocal = this.getLocalTodayDateString();
     
-    // Determine schedule status if startDate is in the future
+    // Determine schedule status if startDate is strictly in the future (local date)
     let finalStatus = announcement.status || 'published';
-    if (announcement.startDate && new Date(announcement.startDate).getTime() > Date.now() && finalStatus === 'published') {
+    if (announcement.startDate && announcement.startDate > todayLocal && finalStatus === 'published') {
       finalStatus = 'scheduled';
     }
 
@@ -1132,7 +995,7 @@ export class ApiService {
       status: finalStatus,
       targetAudience: targetAudience,
       targetStaffIds: targetStaffIds,
-      startDate: announcement.startDate || nowIso.split('T')[0],
+      startDate: announcement.startDate || todayLocal,
       expiryDate: announcement.expiryDate || '',
       authorName: adminUser.name,
       createdBy: adminUser.id,
@@ -1150,8 +1013,8 @@ export class ApiService {
       adminName: adminUser.name,
       actionType: 'announcement_broadcast',
       targetRecordId: notifId,
-      targetRecordTitle: announcement.title,
-      details: `${announcement.body.substring(0, 100)} | Priority: ${notification.priority} | Status: ${notification.status} | Audience: ${notification.targetAudience}`,
+      targetRecordTitle: notification.title,
+      details: `${notification.body.substring(0, 100)} | Priority: ${notification.priority} | Status: ${notification.status} | Audience: ${notification.targetAudience}`,
     });
 
     return notification;
@@ -1162,25 +1025,50 @@ export class ApiService {
     updates: Partial<AppNotification>,
     adminUser: { id: string; name: string }
   ): Promise<void> {
+    if (!id) {
+      throw new Error('Announcement ID is required for update.');
+    }
+
     const nowIso = new Date().toISOString();
+    const todayLocal = this.getLocalTodayDateString();
     const updatePayload: Record<string, any> = {
-      ...updates,
       _syncedAt: nowIso,
     };
-    if (updates.title) updatePayload.title = updates.title.trim();
-    if (updates.body) updatePayload.body = updates.body.trim();
+
+    // Copy only defined fields so Firestore setDoc never rejects `undefined`
+    for (const [key, value] of Object.entries(updates)) {
+      if (value !== undefined) {
+        updatePayload[key] = value;
+      }
+    }
+
+    if (typeof updates.title === 'string') updatePayload.title = updates.title.trim();
+    if (typeof updates.body === 'string') updatePayload.body = updates.body.trim();
+
+    if (
+      typeof updatePayload.startDate === 'string' &&
+      updatePayload.startDate > todayLocal &&
+      updatePayload.status === 'published'
+    ) {
+      updatePayload.status = 'scheduled';
+    }
 
     // Recompute userId if audience, staff targets, or status change
-    if (updates.status === 'draft') {
+    if (updatePayload.status === 'draft') {
       updatePayload.userId = adminUser.id;
-    } else if (updates.targetAudience === 'specific_staff' || (updates.targetStaffIds && updates.targetStaffIds.length > 0)) {
-      const staffIds = updates.targetStaffIds || [];
-      if (staffIds.length === 0 && updates.targetAudience === 'specific_staff') {
+    } else if (
+      updatePayload.targetAudience === 'specific_staff' ||
+      (Array.isArray(updatePayload.targetStaffIds) && updatePayload.targetStaffIds.length > 0)
+    ) {
+      const staffIds: string[] = Array.isArray(updatePayload.targetStaffIds)
+        ? updatePayload.targetStaffIds
+        : [];
+      if (staffIds.length === 0 && updatePayload.targetAudience === 'specific_staff') {
         throw new Error('At least one staff member must be selected for targeted announcements.');
       }
       updatePayload.userId = staffIds.length === 1 ? staffIds[0] : 'targeted';
       updatePayload.targetAudience = 'specific_staff';
-    } else if (updates.targetAudience === 'all') {
+    } else if (updatePayload.targetAudience === 'all') {
       updatePayload.userId = 'all';
       updatePayload.targetStaffIds = [];
     }
@@ -1193,8 +1081,8 @@ export class ApiService {
       adminName: adminUser.name,
       actionType: 'announcement_updated' as any,
       targetRecordId: id,
-      targetRecordTitle: updates.title || 'Announcement Updated',
-      details: `Updated announcement fields: ${Object.keys(updates).join(', ')}`,
+      targetRecordTitle: updatePayload.title || 'Announcement Updated',
+      details: `Updated announcement fields: ${Object.keys(updates).filter(k => (updates as any)[k] !== undefined).join(', ')}`,
     });
   }
 
@@ -1203,6 +1091,10 @@ export class ApiService {
     title: string,
     adminUser: { id: string; name: string }
   ): Promise<void> {
+    if (!id) {
+      throw new Error('Announcement ID is required for deletion.');
+    }
+
     await deleteDoc(doc(db, FIRESTORE_COLLECTIONS.NOTIFICATIONS, id));
     this.invalidateCache('notifications');
 
@@ -1217,6 +1109,7 @@ export class ApiService {
   }
 
   static async markNotificationRead(id: string): Promise<void> {
+    if (!id) return;
     await setDoc(
       doc(db, FIRESTORE_COLLECTIONS.NOTIFICATIONS, id),
       { read: true, _syncedAt: new Date().toISOString() },
@@ -1225,7 +1118,18 @@ export class ApiService {
     this.invalidateCache('notifications');
   }
 
+  static async markNotificationUnread(id: string): Promise<void> {
+    if (!id) return;
+    await setDoc(
+      doc(db, FIRESTORE_COLLECTIONS.NOTIFICATIONS, id),
+      { read: false, _syncedAt: new Date().toISOString() },
+      { merge: true }
+    );
+    this.invalidateCache('notifications');
+  }
+
   static async markAllNotificationsRead(ids: string[]): Promise<void> {
+    if (!ids || ids.length === 0) return;
     const nowIso = new Date().toISOString();
     await Promise.all(
       ids.map(id =>
@@ -1294,33 +1198,28 @@ export class ApiService {
   }): Promise<AdminAuditEntry> {
     try {
       const logId = 'audit_' + Date.now() + '_' + Math.random().toString(36).substring(2, 8);
-      const auditDoc: AdminAuditEntry = {
+      const auditDoc = cleanPayload({
         ...entry,
         id: logId,
         timestamp: new Date().toISOString(),
-      };
+      }) as AdminAuditEntry;
       await setDoc(doc(db, 'audit_logs', logId), auditDoc);
       return auditDoc;
     } catch (e) {
       console.warn('Could not record audit entry:', e);
-      return {
+      return cleanPayload({
         ...entry,
         id: 'local_' + Date.now(),
         timestamp: new Date().toISOString(),
-      };
+      }) as AdminAuditEntry;
     }
   }
 
   static async getAdminAuditLogs(limitCount = 200, forceRefresh = false): Promise<AdminAuditEntry[]> {
     return this.cachedFetch(`audit_logs_${limitCount}`, 20000, forceRefresh, async () => {
-      try {
-        const q = query(collection(db, 'audit_logs'), orderBy('timestamp', 'desc'), limit(limitCount));
-        const snap = await getDocs(q);
-        return snap.docs.map(d => ({ ...d.data(), id: d.id } as AdminAuditEntry));
-      } catch (e) {
-        console.warn('Could not fetch audit logs:', e);
-        return [];
-      }
+      const q = query(collection(db, 'audit_logs'), orderBy('timestamp', 'desc'), limit(limitCount));
+      const snap = await getDocs(q);
+      return snap.docs.map(d => ({ ...d.data(), id: d.id } as AdminAuditEntry));
     });
   }
 
@@ -1328,17 +1227,12 @@ export class ApiService {
 
   static async getDeviceChangeRequests(forceRefresh = false): Promise<DeviceChangeRequest[]> {
     return this.cachedFetch('device_requests', 20000, forceRefresh, async () => {
-      try {
-        const q = query(
-          collection(db, FIRESTORE_COLLECTIONS.DEVICE_CHANGE_REQUESTS),
-          orderBy('createdAt', 'desc')
-        );
-        const snap = await getDocs(q);
-        return snap.docs.map(d => ({ ...d.data(), id: d.id } as DeviceChangeRequest));
-      } catch (e) {
-        console.warn('Could not fetch device change requests:', e);
-        return [];
-      }
+      const q = query(
+        collection(db, FIRESTORE_COLLECTIONS.DEVICE_CHANGE_REQUESTS),
+        orderBy('createdAt', 'desc')
+      );
+      const snap = await getDocs(q);
+      return snap.docs.map(d => ({ ...d.data(), id: d.id } as DeviceChangeRequest));
     });
   }
 

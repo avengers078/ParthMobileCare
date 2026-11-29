@@ -28,10 +28,70 @@ import {
   Card,
   ExportDropdown,
   TablePagination,
+  RefreshButton,
 } from '../components/common';
 import { useAuth } from '../context/AuthContext';
 import { AttendanceRecord, User, AttendanceStatus } from '../types';
 import { NavigationParams } from '../utils/notificationRouter';
+import { getFriendlyAdminErrorMessage } from '../utils/errorHandler';
+import { getISTDateString } from '../utils/dateUtils';
+
+export function formatLocalDate(date: Date = new Date()): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+export function getAttendanceQuickPresetRange(
+  type: 'all' | 'today' | 'yesterday' | 'week' | 'month',
+  referenceDate: Date = new Date()
+): { dateMode: 'single' | 'range' | 'all'; selectedDate?: string; startDate?: string; endDate?: string } {
+  const todayStr = formatLocalDate(referenceDate);
+  if (type === 'all') {
+    return { dateMode: 'all' };
+  }
+  if (type === 'today') {
+    return { dateMode: 'single', selectedDate: todayStr };
+  }
+  if (type === 'yesterday') {
+    const yesterday = new Date(referenceDate.getFullYear(), referenceDate.getMonth(), referenceDate.getDate() - 1);
+    return { dateMode: 'single', selectedDate: formatLocalDate(yesterday) };
+  }
+  if (type === 'week') {
+    const dayOfWeek = referenceDate.getDay();
+    const diffToMonday = referenceDate.getDate() - dayOfWeek + (dayOfWeek === 0 ? -6 : 1);
+    const monday = new Date(referenceDate.getFullYear(), referenceDate.getMonth(), diffToMonday);
+    return { dateMode: 'range', startDate: formatLocalDate(monday), endDate: todayStr };
+  }
+  const firstDay = new Date(referenceDate.getFullYear(), referenceDate.getMonth(), 1);
+  return { dateMode: 'range', startDate: formatLocalDate(firstDay), endDate: todayStr };
+}
+
+export function resolveActiveAttendancePreset(params: {
+  dateMode: 'single' | 'range' | 'all';
+  selectedDate: string;
+  startDate: string;
+  endDate: string;
+  referenceDate?: Date;
+}): 'all' | 'today' | 'yesterday' | 'week' | 'month' | 'custom' {
+  const ref = params.referenceDate || new Date();
+  if (params.dateMode === 'all') return 'all';
+
+  if (params.dateMode === 'single') {
+    if (params.selectedDate === getAttendanceQuickPresetRange('today', ref).selectedDate) return 'today';
+    if (params.selectedDate === getAttendanceQuickPresetRange('yesterday', ref).selectedDate) return 'yesterday';
+    return 'custom';
+  }
+
+  const weekRange = getAttendanceQuickPresetRange('week', ref);
+  if (params.startDate === weekRange.startDate && params.endDate === weekRange.endDate) return 'week';
+
+  const monthRange = getAttendanceQuickPresetRange('month', ref);
+  if (params.startDate === monthRange.startDate && params.endDate === monthRange.endDate) return 'month';
+
+  return 'custom';
+}
 
 interface AttendancePageProps {
   initialParams?: NavigationParams | null;
@@ -44,14 +104,9 @@ export const AttendancePage: React.FC<AttendancePageProps> = ({ initialParams, o
   const [records, setRecords] = useState<AttendanceRecord[]>([]);
   const [users, setUsers] = useState<User[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
 
-  const getLocalDateString = () => {
-    const d = new Date();
-    const year = d.getFullYear();
-    const month = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    return `${year}-${month}-${day}`;
-  };
+  const getLocalDateString = () => formatLocalDate(new Date());
 
   // Filters: Default to 'all' so all attendance records are immediately visible
   const [dateMode, setDateMode] = useState<'single' | 'range' | 'all'>('all');
@@ -77,7 +132,10 @@ export const AttendancePage: React.FC<AttendancePageProps> = ({ initialParams, o
   const [correctionError, setCorrectionError] = useState('');
 
   const loadData = async (forceRefresh = false) => {
-    if (records.length === 0) {
+    if (forceRefresh && refreshing) return;
+    if (forceRefresh) {
+      setRefreshing(true);
+    } else if (records.length === 0) {
       setLoading(true);
     }
     try {
@@ -87,10 +145,15 @@ export const AttendancePage: React.FC<AttendancePageProps> = ({ initialParams, o
       ]);
       setRecords(r);
       setUsers(u);
+      if (forceRefresh) {
+        showSuccess('Attendance records updated successfully.');
+      }
     } catch (err) {
       console.warn('Attendance load error:', err);
+      showError(err, "We couldn't refresh the attendance records. Please try again.");
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
   };
 
@@ -148,33 +211,20 @@ export const AttendancePage: React.FC<AttendancePageProps> = ({ initialParams, o
 
   // Quick Date Shortcut Helpers
   const setQuickDate = (type: 'all' | 'today' | 'yesterday' | 'week' | 'month') => {
-    const now = new Date();
-    if (type === 'all') {
-      setDateMode('all');
-    } else if (type === 'today') {
-      setDateMode('single');
-      setSelectedDate(getLocalDateString());
-    } else if (type === 'yesterday') {
-      setDateMode('single');
-      const y = new Date(now.getTime() - 86400000);
-      const year = y.getFullYear();
-      const month = String(y.getMonth() + 1).padStart(2, '0');
-      const day = String(y.getDate()).padStart(2, '0');
-      setSelectedDate(`${year}-${month}-${day}`);
-    } else if (type === 'week') {
-      setDateMode('range');
-      const day = now.getDay();
-      const diffToMonday = now.getDate() - day + (day === 0 ? -6 : 1);
-      const monday = new Date(now.setDate(diffToMonday));
-      setStartDate(monday.toISOString().slice(0, 10));
-      setEndDate(getLocalDateString());
-    } else if (type === 'month') {
-      setDateMode('range');
-      const firstDay = new Date(now.getFullYear(), now.getMonth(), 1);
-      setStartDate(firstDay.toISOString().slice(0, 10));
-      setEndDate(getLocalDateString());
-    }
+    const range = getAttendanceQuickPresetRange(type);
+    setDateMode(range.dateMode);
+    if (range.selectedDate !== undefined) setSelectedDate(range.selectedDate);
+    if (range.startDate !== undefined) setStartDate(range.startDate);
+    if (range.endDate !== undefined) setEndDate(range.endDate);
+    setCurrentPage(1);
   };
+
+  const activePreset = resolveActiveAttendancePreset({
+    dateMode,
+    selectedDate,
+    startDate,
+    endDate,
+  });
 
   const handleOpenCorrection = (record: AttendanceRecord) => {
     setSelectedRecord(record);
@@ -211,8 +261,13 @@ export const AttendancePage: React.FC<AttendancePageProps> = ({ initialParams, o
       setCorrectionModalOpen(false);
       await loadData();
     } catch (err: any) {
-      setCorrectionError(err?.message || 'Failed to submit attendance correction.');
-      showError(err, 'Failed to submit attendance correction.');
+      const friendly = getFriendlyAdminErrorMessage(
+        err,
+        'We could not save the attendance correction. Please try again.',
+        { module: 'AttendancePage', action: 'correctAttendance' }
+      );
+      setCorrectionError(friendly);
+      showError(err, friendly);
     } finally {
       setCorrectionLoading(false);
     }
@@ -326,69 +381,50 @@ export const AttendancePage: React.FC<AttendancePageProps> = ({ initialParams, o
             </div>
 
             {/* Quick Date Presets and Export */}
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="flex items-center space-x-1 bg-slate-100 dark:bg-[#0D1729] p-1 rounded-xl border border-transparent dark:border-[#24344D]">
-                <button
-                  type="button"
-                  onClick={() => setQuickDate('all')}
-                  className={`px-2.5 py-1 text-xs font-semibold rounded-lg transition-colors ${
-                    dateMode === 'all'
-                      ? 'bg-brand-600 text-white shadow-xs'
-                      : 'hover:bg-white dark:hover:bg-[#1C2A42] text-slate-600 dark:text-[#94A3B8]'
-                  }`}
-                >
-                  All Records
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setQuickDate('today')}
-                  className={`px-2.5 py-1 text-xs font-semibold rounded-lg transition-colors ${
-                    dateMode === 'single' && selectedDate === getLocalDateString()
-                      ? 'bg-brand-600 text-white shadow-xs'
-                      : 'hover:bg-white dark:hover:bg-[#1C2A42] text-slate-600 dark:text-[#94A3B8]'
-                  }`}
-                >
-                  Today
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setQuickDate('yesterday')}
-                  className="px-2.5 py-1 text-xs font-semibold rounded-lg hover:bg-white dark:hover:bg-[#1C2A42] text-slate-600 dark:text-[#94A3B8] transition-colors"
-                >
-                  Yesterday
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setQuickDate('week')}
-                  className="px-2.5 py-1 text-xs font-semibold rounded-lg hover:bg-white dark:hover:bg-[#1C2A42] text-slate-600 dark:text-[#94A3B8] transition-colors"
-                >
-                  This Week
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setQuickDate('month')}
-                  className="px-2.5 py-1 text-xs font-semibold rounded-lg hover:bg-white dark:hover:bg-[#1C2A42] text-slate-600 dark:text-[#94A3B8] transition-colors"
-                >
-                  This Month
-                </button>
+            <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 min-w-0">
+              <div className="flex items-center space-x-1 bg-slate-100 dark:bg-[#0D1729] p-1 rounded-xl border border-transparent dark:border-[#24344D] overflow-x-auto scrollbar-none max-w-full">
+                {(
+                  [
+                    { id: 'all', label: 'All Records' },
+                    { id: 'today', label: 'Today' },
+                    { id: 'yesterday', label: 'Yesterday' },
+                    { id: 'week', label: 'This Week' },
+                    { id: 'month', label: 'This Month' },
+                  ] as const
+                ).map(preset => {
+                  const isActive = activePreset === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      aria-pressed={isActive}
+                      onClick={() => setQuickDate(preset.id)}
+                      className={`px-2.5 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap shrink-0 transition-all ${
+                        isActive
+                          ? 'bg-brand-500 text-white shadow-sm'
+                          : 'text-slate-600 dark:text-[#94A3B8] hover:bg-white dark:hover:bg-[#1C2A42] hover:text-slate-900 dark:hover:text-white'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
               </div>
 
-              <ExportDropdown
-                data={exportData}
-                filename={`Attendance_${dateLabel}`}
-                sheetName="Attendance"
-                disabled={filtered.length === 0}
-              />
+              <div className="flex items-center gap-2 self-start sm:self-auto">
+                <ExportDropdown
+                  data={exportData}
+                  filename={`Attendance_${dateLabel}`}
+                  sheetName="Attendance"
+                  disabled={filtered.length === 0}
+                />
 
-              <Button
-                variant="outline"
-                size="sm"
-                icon={RotateCcw}
-                onClick={() => loadData(true)}
-                loading={loading}
-                title="Reload Attendance Records"
-                className="h-8 w-8 p-0 flex items-center justify-center shrink-0"
-              />
+                <RefreshButton
+                  refreshing={refreshing}
+                  onRefresh={() => loadData(true)}
+                  title="Reload Attendance Records"
+                />
+              </div>
             </div>
           </div>
 
@@ -494,8 +530,8 @@ export const AttendancePage: React.FC<AttendancePageProps> = ({ initialParams, o
                 size="md"
                 className="w-full h-10"
                 onClick={() => {
-                  setDateMode('single');
-                  setSelectedDate(new Date().toISOString().slice(0, 10));
+                  setDateMode('all');
+                  setSelectedDate(getLocalDateString());
                   setStartDate('');
                   setEndDate('');
                   setSelectedStaffId('all');
@@ -524,7 +560,7 @@ export const AttendancePage: React.FC<AttendancePageProps> = ({ initialParams, o
               description="No attendance events match your active filters or date criteria."
               actionText="Reset Filters"
               onAction={() => {
-                setSelectedDate(new Date().toISOString().slice(0, 10));
+                setSelectedDate(getISTDateString());
                 setSelectedStaffId('all');
                 setSelectedStatus('all');
                 setSearch('');

@@ -17,7 +17,6 @@ import {
   StatusBadge,
   Input,
   PrimaryButton,
-  Button,
   ModalCard,
   SectionHeader,
   EmptyState,
@@ -30,7 +29,7 @@ import { StorageService } from '../services/storageService';
 import { PdfService } from '../services/pdfService';
 import { DEFAULT_SHOP_CONFIG } from '../constants';
 import { formatCurrency, getTodayDateString } from '../utils/format';
-import { RADIUS, SPACING, TYPOGRAPHY } from '../theme';
+import { RADIUS, SPACING } from '../theme';
 
 interface PayrollScreenProps {
   navigation: any;
@@ -93,12 +92,13 @@ export const PayrollScreen: React.FC<PayrollScreenProps> = ({ navigation }) => {
 
   useEffect(() => {
     loadPayroll();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedMonthKey]);
 
   const handlePrevMonth = () => {
     const [year, month] = selectedMonthKey.split('-').map(Number);
     const date = new Date(year, month - 2, 1);
-    const newKey = date.toISOString().substring(0, 7);
+    const newKey = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
     setSelectedMonthKey(newKey);
   };
 

@@ -15,7 +15,8 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { ApiService } from '../services/api';
-import { StatCard, Badge, Button, Card } from '../components/common';
+import { StatCard, Badge, Button, Card, RefreshButton } from '../components/common';
+import { useToast } from '../context/ToastContext';
 import { NavTab } from '../layouts/DashboardLayout';
 import {
   User,
@@ -30,7 +31,9 @@ interface OverviewPageProps {
 }
 
 export const OverviewPage: React.FC<OverviewPageProps> = ({ onNavigate }) => {
+  const { showSuccess, showError } = useToast();
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [users, setUsers] = useState<User[]>([]);
   const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
   const [leads, setLeads] = useState<CustomerLead[]>([]);
@@ -38,25 +41,38 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ onNavigate }) => {
   const [purchases, setPurchases] = useState<SecondHandPurchase[]>([]);
   const [period, setPeriod] = useState<'today' | 'month' | 'all'>('month');
 
-  const loadAllData = async () => {
-    setLoading(true);
+  const loadAllData = async (isManual = false) => {
+    if (isManual && refreshing) return;
+    if (isManual) {
+      setRefreshing(true);
+    } else {
+      setLoading(true);
+    }
+
     try {
       const [u, a, l, s, p] = await Promise.all([
-        ApiService.getUsers().catch(() => []),
-        ApiService.getAttendanceRecords(100).catch(() => []),
-        ApiService.getLeads().catch(() => []),
-        ApiService.getSecondHandSales().catch(() => []),
-        ApiService.getSecondHandPurchases().catch(() => []),
+        ApiService.getUsers(isManual),
+        ApiService.getAttendanceRecords(100, isManual),
+        ApiService.getLeads(isManual),
+        ApiService.getSecondHandSales(isManual),
+        ApiService.getSecondHandPurchases(isManual),
       ]);
       setUsers(u);
       setAttendance(a);
       setLeads(l);
       setSales(s);
       setPurchases(p);
+      if (isManual) {
+        showSuccess('Dashboard data refreshed successfully.');
+      }
     } catch (err) {
       console.warn('Overview load error:', err);
+      if (isManual) {
+        showError(err, "We couldn't refresh the dashboard data. Please try again.");
+      }
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
   };
 
@@ -183,12 +199,11 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ onNavigate }) => {
           >
             Leads
           </Button>
-          <Button
+          <RefreshButton
             variant="secondary"
             size="sm"
-            icon={RefreshCw}
-            onClick={loadAllData}
-            loading={loading}
+            refreshing={refreshing}
+            onRefresh={() => loadAllData(true)}
             title="Refresh All Data"
           />
         </div>
@@ -199,20 +214,25 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ onNavigate }) => {
         <span className="text-xs font-bold text-slate-700 dark:text-[#E8EEF8]">
           Performance Window:
         </span>
-        <div className="flex items-center gap-1 bg-slate-100 dark:bg-[#0D1729] p-1 rounded-xl border border-transparent dark:border-[#24344D] self-start sm:self-auto">
-          {(['today', 'month', 'all'] as const).map(p => (
-            <button
-              key={p}
-              onClick={() => setPeriod(p)}
-              className={`px-3 py-1 text-xs font-semibold rounded-lg transition-all ${
-                period === p
-                  ? 'bg-white dark:bg-[#194D9C] text-brand-600 dark:text-white shadow-sm'
-                  : 'text-slate-500 hover:text-slate-900 dark:text-[#94A3B8] dark:hover:text-[#E8EEF8]'
-              }`}
-            >
-              {p === 'today' ? 'Today' : p === 'month' ? 'This Month' : 'All Time'}
-            </button>
-          ))}
+        <div className="flex items-center gap-1 bg-slate-100 dark:bg-[#0D1729] p-1 rounded-xl border border-transparent dark:border-[#24344D] self-start sm:self-auto overflow-x-auto scrollbar-none max-w-full">
+          {(['today', 'month', 'all'] as const).map(p => {
+            const isActive = period === p;
+            return (
+              <button
+                key={p}
+                type="button"
+                aria-pressed={isActive}
+                onClick={() => setPeriod(p)}
+                className={`px-3 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap shrink-0 transition-all ${
+                  isActive
+                    ? 'bg-brand-500 text-white shadow-sm'
+                    : 'text-slate-600 hover:bg-white hover:text-slate-900 dark:text-[#94A3B8] dark:hover:bg-[#1C2A42] dark:hover:text-[#E8EEF8]'
+                }`}
+              >
+                {p === 'today' ? 'Today' : p === 'month' ? 'This Month' : 'All Time'}
+              </button>
+            );
+          })}
         </div>
       </div>
 

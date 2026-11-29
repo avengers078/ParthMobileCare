@@ -20,12 +20,14 @@ import {
   ShieldAlert,
   ChevronLeft,
   ChevronRight,
+  ChevronDown,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import { useToast } from '../context/ToastContext';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
 import { ApiService } from '../services/api';
+import { getFriendlyAdminErrorMessage } from '../utils/errorHandler';
 
 export type NavTab =
   | 'overview'
@@ -85,7 +87,10 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
       setIsLogoutModalOpen(false);
       showToast('success', 'Logged out successfully');
     } catch (err: any) {
-      showToast('error', err?.message || 'Failed to logout. Please try again.');
+      showToast('error', getFriendlyAdminErrorMessage(err, 'Unable to sign out right now. Please try again.', {
+        module: 'DashboardLayout',
+        action: 'logout',
+      }));
     } finally {
       setLogoutLoading(false);
     }
@@ -106,9 +111,17 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
         setProfileDropdownOpen(false);
       }
     };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setProfileDropdownOpen(false);
+        setSidebarOpen(false);
+      }
+    };
     document.addEventListener('mousedown', handleClickOutside);
+    window.addEventListener('keydown', handleKeyDown);
     return () => {
       document.removeEventListener('mousedown', handleClickOutside);
+      window.removeEventListener('keydown', handleKeyDown);
     };
   }, [profileDropdownOpen]);
 
@@ -120,6 +133,17 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
         setUnreadNotifications(unread);
       })
       .catch(() => {});
+
+    const handleUnreadUpdate = (event: Event) => {
+      const customEvent = event as CustomEvent<{ unreadCount?: number }>;
+      if (typeof customEvent.detail?.unreadCount === 'number') {
+        setUnreadNotifications(customEvent.detail.unreadCount);
+      }
+    };
+    window.addEventListener('pmc-notifications-updated', handleUnreadUpdate);
+    return () => {
+      window.removeEventListener('pmc-notifications-updated', handleUnreadUpdate);
+    };
   }, [currentTab]);
 
   const navGroups: NavGroup[] = [
@@ -406,6 +430,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
             {/* Profile Dropdown */}
             <div className="relative" ref={profileDropdownRef}>
               <button
+                type="button"
                 onClick={() => setProfileDropdownOpen(!profileDropdownOpen)}
                 aria-expanded={profileDropdownOpen}
                 aria-haspopup="true"
@@ -417,11 +442,16 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
                 <span className="hidden sm:inline text-xs font-bold text-slate-800 dark:text-slate-200">
                   {currentUser?.name || 'Parth'}
                 </span>
+                <ChevronDown
+                  className={`w-3.5 h-3.5 text-slate-400 transition-transform duration-200 shrink-0 ${
+                    profileDropdownOpen ? 'rotate-180' : ''
+                  }`}
+                />
               </button>
 
               {profileDropdownOpen && (
                 <div
-                  className="absolute right-0 mt-2 w-52 bg-white dark:bg-[#17243A] rounded-2xl border border-slate-200 dark:border-[#24344D] shadow-xl py-1.5 z-50 animate-in fade-in zoom-in-95 duration-100"
+                  className="absolute right-0 mt-2 w-52 max-w-[calc(100vw-1rem)] bg-white dark:bg-[#17243A] rounded-2xl border border-slate-200 dark:border-[#24344D] shadow-xl py-1.5 z-50 animate-in fade-in zoom-in-95 duration-100"
                   onClick={() => setProfileDropdownOpen(false)}
                 >
                   <div className="px-4 py-2.5 border-b border-slate-100 dark:border-[#24344D]">

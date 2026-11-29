@@ -43,7 +43,7 @@ describe('App Performance and Responsiveness Suite', () => {
     it('serves repeated reads from memory cache in sub-millisecond time without hitting AsyncStorage', async () => {
       const mockLead = {
         id: 'lead_1',
-        customerName: 'Test Customer',
+        name: 'Test Customer',
         phone: '9876543210',
         deviceModel: 'iPhone 13',
         issueDescription: 'Battery replacement',
@@ -63,7 +63,7 @@ describe('App Performance and Responsiveness Suite', () => {
       const duration = Date.now() - start;
 
       expect(cachedLeads).toHaveLength(1);
-      expect(cachedLeads[0].customerName).toBe('Test Customer');
+      expect(cachedLeads[0].name).toBe('Test Customer');
       // Sub-millisecond retrieval from memory cache
       expect(duration).toBeLessThanOrEqual(20);
       expect(AsyncStorage.getItem).not.toHaveBeenCalled();
@@ -72,7 +72,7 @@ describe('App Performance and Responsiveness Suite', () => {
     it('invalidates cache correctly on write/delete operations so stale data is never returned', async () => {
       const initialLead = {
         id: 'lead_perf_1',
-        customerName: 'Initial Name',
+        name: 'Initial Name',
         phone: '9999999999',
         deviceModel: 'Galaxy S22',
         stage: 'NEW_LEAD',
@@ -82,16 +82,16 @@ describe('App Performance and Responsiveness Suite', () => {
 
       await StorageService.saveLead(initialLead as any);
       let leads = await StorageService.getLeads();
-      expect(leads[0].customerName).toBe('Initial Name');
+      expect(leads[0].name).toBe('Initial Name');
 
       // Update lead
       await StorageService.saveLead({
         ...initialLead,
-        customerName: 'Updated Name',
+        name: 'Updated Name',
       } as any);
 
       leads = await StorageService.getLeads();
-      expect(leads[0].customerName).toBe('Updated Name');
+      expect(leads[0].name).toBe('Updated Name');
 
       // Delete lead
       await StorageService.deleteLead('lead_perf_1');
@@ -138,7 +138,7 @@ describe('App Performance and Responsiveness Suite', () => {
         renderer = ReactTestRenderer.create(
           <SafeAreaProvider initialMetrics={mockMetrics}>
             <ThemeProvider>
-              <ModalCard visible={false} onClose={() => {}}>
+              <ModalCard title="Test Modal" visible={false} onClose={() => {}}>
                 <TestChild />
               </ModalCard>
             </ThemeProvider>
@@ -165,7 +165,7 @@ describe('App Performance and Responsiveness Suite', () => {
         renderer = ReactTestRenderer.create(
           <SafeAreaProvider initialMetrics={mockMetrics}>
             <ThemeProvider>
-              <ModalCard visible={false} onClose={() => {}}>
+              <ModalCard title="Test Modal" visible={false} onClose={() => {}}>
                 <TestChild />
               </ModalCard>
             </ThemeProvider>
@@ -181,7 +181,7 @@ describe('App Performance and Responsiveness Suite', () => {
         renderer.update(
           <SafeAreaProvider initialMetrics={mockMetrics}>
             <ThemeProvider>
-              <ModalCard visible={true} onClose={() => {}}>
+              <ModalCard title="Test Modal" visible={true} onClose={() => {}}>
                 <TestChild />
               </ModalCard>
             </ThemeProvider>
@@ -218,7 +218,7 @@ describe('App Performance and Responsiveness Suite', () => {
         renderer = ReactTestRenderer.create(
           <SafeAreaProvider initialMetrics={mockMetrics}>
             <ThemeProvider>
-              <FilterChip label="NEW_LEAD" count={5} selected={false} onPress={onPressMock} />
+              <FilterChip label="NEW_LEAD" count={5} active={false} onPress={onPressMock} />
             </ThemeProvider>
           </SafeAreaProvider>
         );

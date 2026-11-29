@@ -51,7 +51,6 @@ const dummyErrorPlugin = {
 };
 
 const isNativeTfliteAvailable = () => typeof (global as any).__loadTensorflowModel === 'function';
-const useFallbackModel = (_asset: any) => dummyErrorPlugin;
 const useModelHook = (asset: any, delegate?: any) => {
   if (!isNativeTfliteAvailable() || typeof (TFLite as any)?.useTensorflowModel !== 'function') {
     return dummyErrorPlugin;
@@ -76,7 +75,7 @@ export const OnDeviceFaceAuthView: React.FC<OnDeviceFaceAuthViewProps> = ({
 }) => {
   const { colors } = useTheme();
   const [ready, setReady] = useState(FaceAuth.isInitialized());
-  const [error, setError] = useState('');
+  const [error, _setError] = useState('');
   const blaze = useModelHook(blazeFaceAsset);
   const mesh = useModelHook(faceMeshAsset);
   const embedding = useModelHook(faceNetAsset);

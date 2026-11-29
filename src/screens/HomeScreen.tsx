@@ -35,7 +35,7 @@ import {
   SectionHeader,
   StatusBadge,
 } from "../components";
-import { RADIUS, SPACING, SHADOWS, TYPOGRAPHY } from "../theme";
+import { RADIUS, SPACING, TYPOGRAPHY } from "../theme";
 import { formatCurrency, formatDate, getTodayDateString } from "../utils/format";
 import { StorageService } from "../services/storageService";
 import { LeadService } from "../services/leadService";
@@ -48,7 +48,7 @@ interface HomeScreenProps {
 
 export const HomeScreen: React.FC<HomeScreenProps> = ({ navigation }) => {
   const { currentUser } = useAuth();
-  const { colors, isDark, toggleTheme } = useTheme();
+  const { colors, isDark } = useTheme();
   const { config } = useShopConfig();
   const { width: windowWidth } = useWindowDimensions();
   const isNarrowScreen = windowWidth < 380;
@@ -58,8 +58,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ navigation }) => {
   const [todayLeadsCount, setTodayLeadsCount] = useState(0);
   const [monthLeadsCount, setMonthLeadsCount] = useState(0);
   const [closedMonthLeadsCount, setClosedMonthLeadsCount] = useState(0);
-  const [pendingLeadsCount, setPendingLeadsCount] = useState(0);
-  const [conversionRate, setConversionRate] = useState(0);
+  const [, setPendingLeadsCount] = useState(0);
+  const [, setConversionRate] = useState(0);
   const [dueFollowUps, setDueFollowUps] = useState<CustomerLead[]>([]);
   const [todaySalesTotal, setTodaySalesTotal] = useState(0);
   const [attendanceStatus, setAttendanceStatus] = useState<"Punched In" | "Not Punched">("Not Punched");

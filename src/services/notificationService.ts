@@ -4,6 +4,7 @@ import { LeadService } from './leadService';
 import { AppNotification } from '../types';
 import FirebaseService from './firebase';
 import { doc, updateDoc, arrayUnion } from 'firebase/firestore';
+import { getTodayDateString } from '../utils/format';
 
 export interface NotificationPermissionResult {
   granted: boolean;
@@ -48,40 +49,70 @@ export class NotificationService {
     }
   }
 
+  private static leadReminderCheckInFlight: Promise<number> | null = null;
+
   /**
-   * Check for scheduled lead follow-ups due today and enqueue notification reminders
+   * Check for scheduled lead follow-ups due today or overdue and enqueue idempotent reminders
    */
   static async checkAndTriggerLeadReminders(): Promise<number> {
-    try {
-      const dueLeads = await LeadService.getDueFollowUps();
-      if (!dueLeads || dueLeads.length === 0) return 0;
-
-      const existingNotifs = await StorageService.getNotifications();
-      let triggeredCount = 0;
-
-      for (const lead of dueLeads) {
-        // Prevent duplicate reminder for the same lead and date
-        const alreadyNotified = existingNotifs.some(
-          n => n.type === 'follow_up' && n.relatedId === lead.id && n.body.includes(lead.followUpDate || '')
-        );
-
-        if (!alreadyNotified) {
-          const timeText = lead.followUpTime ? ` at ${lead.followUpTime}` : '';
-          await StorageService.addNotification({
-            title: `Follow-Up Due Today: ${lead.name}`,
-            body: `Inquiry for ${lead.interestedBrand} ${lead.interestedModel}. Contact scheduled for ${lead.followUpDate}${timeText}.`,
-            type: 'follow_up',
-            relatedId: lead.id,
-          });
-          triggeredCount++;
-        }
-      }
-
-      return triggeredCount;
-    } catch (err) {
-      console.warn('[NotificationService] Lead reminders check failed:', err);
-      return 0;
+    if (this.leadReminderCheckInFlight) {
+      return this.leadReminderCheckInFlight;
     }
+
+    this.leadReminderCheckInFlight = (async () => {
+      try {
+        const dueLeads = await LeadService.getDueFollowUps();
+        if (!dueLeads || dueLeads.length === 0) return 0;
+
+        const today = getTodayDateString();
+        const existingNotifs = await StorageService.getNotifications();
+        let triggeredCount = 0;
+
+        for (const lead of dueLeads) {
+          if (!lead.followUpDate) continue;
+          const isOverdue = lead.followUpDate < today;
+          const sanitizedDate = lead.followUpDate.replace(/[^a-zA-Z0-9_-]/g, '_');
+          const deterministicId = isOverdue
+            ? `notif_followup_overdue_${lead.id}_${sanitizedDate}`
+            : `notif_followup_due_${lead.id}_${sanitizedDate}`;
+
+          // Prevent duplicate reminder for the same lead, date, and due/overdue state
+          const alreadyNotified = existingNotifs.some(
+            n =>
+              n.id === deterministicId ||
+              (n.type === 'follow_up' &&
+                n.relatedId === lead.id &&
+                n.body.includes(lead.followUpDate || '') &&
+                (isOverdue
+                  ? n.title.startsWith('Follow-Up Overdue')
+                  : n.title.startsWith('Follow-Up Due Today')))
+          );
+
+          if (!alreadyNotified) {
+            const timeText = lead.followUpTime ? ` at ${lead.followUpTime}` : '';
+            await StorageService.addNotification({
+              id: deterministicId,
+              title: isOverdue
+                ? `Follow-Up Overdue: ${lead.name}`
+                : `Follow-Up Due Today: ${lead.name}`,
+              body: `Inquiry for ${lead.interestedBrand} ${lead.interestedModel}. Contact scheduled for ${lead.followUpDate}${timeText}.`,
+              type: 'follow_up',
+              relatedId: lead.id,
+            });
+            triggeredCount++;
+          }
+        }
+
+        return triggeredCount;
+      } catch (err) {
+        console.warn('[NotificationService] Lead reminders check failed:', err);
+        return 0;
+      } finally {
+        this.leadReminderCheckInFlight = null;
+      }
+    })();
+
+    return this.leadReminderCheckInFlight;
   }
 
   /**

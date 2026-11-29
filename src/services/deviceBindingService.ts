@@ -1,4 +1,4 @@
-import { User, StaffDeviceInfo, DeviceChangeRequest, DeviceBindingStatus } from '../types';
+import { User, DeviceChangeRequest } from '../types';
 import { DeviceSecurityService } from './deviceSecurityService';
 import { StorageService } from './storageService';
 import FirebaseService from './firebase';
@@ -50,7 +50,7 @@ export class DeviceBindingService {
           activeUser = { ...user, ...freshData, id: user.id };
           await StorageService.saveUser(activeUser);
         }
-      } catch (e) {
+      } catch {
         // Offline or non-blocking, continue with activeUser
       }
     }
@@ -362,7 +362,7 @@ export class DeviceBindingService {
   /**
    * Cancels a pending device change request (staff initiated).
    */
-  static async cancelDeviceChangeRequest(requestId: string, userId: string): Promise<boolean> {
+  static async cancelDeviceChangeRequest(requestId: string, _userId: string): Promise<boolean> {
     try {
       const db = FirebaseService.getFirestore();
       if (db) {

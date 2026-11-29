@@ -8,18 +8,48 @@ service firebase.storage {
     // ===============================================================
 
     function isAuthenticated() {
-      return request.auth != null;
+      return request.auth != null &&
+             request.auth.token.email_verified == true;
     }
 
     function isAdmin() {
       return isAuthenticated() && (
         ('role' in request.auth.token && request.auth.token.role == 'admin') ||
-        ('email' in request.auth.token && request.auth.token.email == 'admin@parthmobile.com')
+        ('email' in request.auth.token && request.auth.token.email == 'parthmobilecare07@gmail.com')
       );
     }
 
     function isManagerOrAdmin() {
       return isAdmin();
+    }
+
+    function isActiveUser() {
+      return isAuthenticated() && (
+        isAdmin() || (
+          firestore.exists(/databases/(default)/documents/users/$(request.auth.uid)) &&
+          firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.isActive == true
+        )
+      );
+    }
+
+    // Ties KYC / signature uploads to the record owner (or admin) and prevents
+    // authenticated users from uploading arbitrary files into another staff member's record.
+    function canCreateForRecord(recordId) {
+      return isAdmin() || (
+        isActiveUser() &&
+        (
+          !firestore.exists(/databases/(default)/documents/second_hand_purchases/$(recordId)) ||
+          firestore.get(/databases/(default)/documents/second_hand_purchases/$(recordId)).data.purchasedByStaffId == request.auth.uid
+        ) &&
+        (
+          !firestore.exists(/databases/(default)/documents/second_hand_sales/$(recordId)) ||
+          firestore.get(/databases/(default)/documents/second_hand_sales/$(recordId)).data.soldByStaffId == request.auth.uid
+        ) &&
+        (
+          !('uploadedBy' in request.resource.metadata) ||
+          request.resource.metadata.uploadedBy == request.auth.uid
+        )
+      );
     }
 
     function isValidImage() {
@@ -39,30 +69,32 @@ service firebase.storage {
 
     // 1. Staff Profile Avatars
     match /avatars/{userId}/{fileName} {
-      // Authenticated users can view teammate avatars; user or admin can upload
+      // Verified staff and admin can view avatars; owner or admin can upload/delete
       allow read: if isAuthenticated();
       allow write: if isAuthenticated() && (request.auth.uid == userId || isManagerOrAdmin()) && isValidImage();
       allow delete: if isAuthenticated() && (request.auth.uid == userId || isManagerOrAdmin());
     }
 
     // 2. Sensitive Customer KYC Documents (Aadhaar Front, Aadhaar Back, Customer Photo)
-    // STRICT: Never publicly accessible. Only authenticated store staff/manager/admin.
+    // STRICT: Only Admin can read/update/delete; verified staff can create new intake uploads without overwriting.
     match /kyc/{purchaseId}/{fileName} {
-      allow read: if isAuthenticated();
-      allow write: if isAuthenticated() && isValidDocument();
-      allow delete: if isManagerOrAdmin();
+      allow read: if isAdmin();
+      allow create: if (isAdmin() || (resource == null && canCreateForRecord(purchaseId))) && isValidDocument();
+      allow update: if isAdmin() && isValidDocument();
+      allow delete: if isAdmin();
     }
 
     // 3. Customer Digital Signatures (Second Hand Purchase & Sale Compliance)
-    // STRICT: Never publicly accessible. Only authenticated staff/manager/admin.
+    // STRICT: Only Admin can read/update/delete; verified staff can create new signatures without overwriting.
     match /signatures/{recordId}/{fileName} {
-      allow read: if isAuthenticated();
-      allow write: if isAuthenticated() && isValidImage();
-      allow delete: if isManagerOrAdmin();
+      allow read: if isAdmin();
+      allow create: if (isAdmin() || (resource == null && canCreateForRecord(recordId))) && isValidImage();
+      allow update: if isAdmin() && isValidImage();
+      allow delete: if isAdmin();
     }
 
     // 4. Employee Salary Slips & Monthly Financial Statements
-    // STRICT: Confidential. Accessible ONLY to the specific employee or Store Admin/Manager.
+    // STRICT: Confidential. Accessible ONLY to the specific employee or Store Admin.
     match /salary_slips/{staffId}/{fileName} {
       allow read: if isAuthenticated() && (request.auth.uid == staffId || isManagerOrAdmin());
       allow write: if isAdmin() && isValidDocument();
@@ -72,8 +104,9 @@ service firebase.storage {
     // 5. Store Sales Invoices & Customer Receipts
     match /invoices/{invoiceNo}/{fileName} {
       allow read: if isAuthenticated();
-      allow write: if isAuthenticated() && isValidDocument();
-      allow delete: if isManagerOrAdmin();
+      allow create: if isAuthenticated() && isValidDocument();
+      allow update: if isAdmin() && isValidDocument();
+      allow delete: if isAdmin();
     }
 
     // 6. Default Deny: Block all unauthenticated access and unknown directories
@@ -82,4 +115,3 @@ service firebase.storage {
     }
   }
 }
-

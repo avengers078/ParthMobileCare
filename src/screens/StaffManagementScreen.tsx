@@ -9,15 +9,10 @@ import {
   ScrollView,
 } from 'react-native';
 import {
-  Award,
   DollarSign,
-  Mail,
-  Phone,
   Plus,
   Shield,
   Target,
-  UserCheck,
-  UserX,
   Users,
   Camera,
   CheckSquare,
@@ -40,7 +35,6 @@ import {
   SearchInput,
   FilterChip,
   ModalCard,
-  SectionHeader,
   EmptyState,
   FaceRegistrationModal,
   FaceMonitoringModal,
@@ -55,7 +49,6 @@ import { formatCurrency, getTodayDateString } from '../utils/format';
 import { RADIUS, SPACING, TYPOGRAPHY, SHADOWS } from '../theme';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { sanitizeMobileNumber, validateMobileNumber, getMobileNumberError } from '../utils/validation';
-import { getFriendlyErrorMessage } from '../utils/errorHandler';
 import { useAlert } from '../context/AlertContext';
 
 interface StaffManagementScreenProps {
@@ -741,19 +734,27 @@ export const StaffManagementScreen: React.FC<StaffManagementScreenProps> = ({ na
                       <Text style={[styles.staffDesignation, { color: colors.textSecondary }]} numberOfLines={1}>
                         {item.designation} • <Text style={{ textTransform: 'capitalize' }}>{item.role}</Text>
                       </Text>
-                      {(() => {
-                        const status = templatesMap[item.id] || (item.hasFaceRegistered ? 'approved' : 'not_enrolled');
-                        if (status === 'approved') {
-                          return <StatusBadge label="FACE APPROVED" variant="success" size="small" />;
+                      <StatusBadge
+                        label={
+                          (templatesMap[item.id] || (item.hasFaceRegistered ? 'approved' : 'not_enrolled')) === 'approved'
+                            ? 'FACE APPROVED'
+                            : (templatesMap[item.id] || (item.hasFaceRegistered ? 'approved' : 'not_enrolled')) === 'pending_approval'
+                              ? 'PENDING APPROVAL'
+                              : (templatesMap[item.id] || (item.hasFaceRegistered ? 'approved' : 'not_enrolled')) === 'rejected'
+                                ? 'FACE REJECTED'
+                                : 'NO FACE'
                         }
-                        if (status === 'pending_approval') {
-                          return <StatusBadge label="PENDING APPROVAL" variant="warning" size="small" />;
+                        variant={
+                          (templatesMap[item.id] || (item.hasFaceRegistered ? 'approved' : 'not_enrolled')) === 'approved'
+                            ? 'success'
+                            : (templatesMap[item.id] || (item.hasFaceRegistered ? 'approved' : 'not_enrolled')) === 'pending_approval'
+                              ? 'warning'
+                              : (templatesMap[item.id] || (item.hasFaceRegistered ? 'approved' : 'not_enrolled')) === 'rejected'
+                                ? 'danger'
+                                : 'neutral'
                         }
-                        if (status === 'rejected') {
-                          return <StatusBadge label="FACE REJECTED" variant="danger" size="small" />;
-                        }
-                        return <StatusBadge label="NO FACE" variant="neutral" size="small" />;
-                      })()}
+                        size="small"
+                      />
                     </View>
                   </View>
                 </View>

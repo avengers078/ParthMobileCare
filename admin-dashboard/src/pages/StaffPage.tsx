@@ -40,9 +40,11 @@ import {
   Card,
   ExportDropdown,
   TablePagination,
+  RefreshButton,
 } from '../components/common';
 import { User, UserRole, StaffInvitation, DeviceChangeRequest, AttendanceRecord, CustomerLead, SalarySlip } from '../types';
 import { NavigationParams } from '../utils/notificationRouter';
+import { getFriendlyAdminErrorMessage } from '../utils/errorHandler';
 
 interface StaffPageProps {
   initialParams?: NavigationParams | null;
@@ -57,6 +59,8 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
   const [deviceRequests, setDeviceRequests] = useState<DeviceChangeRequest[]>([]);
   const [activeViewTab, setActiveViewTab] = useState<'directory' | 'registrations' | 'faces' | 'invitations' | 'devices'>('directory');
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [copiedTokenId, setCopiedTokenId] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [filterRole, setFilterRole] = useState<'all' | 'admin' | 'staff'>('all');
   const [filterStatus, setFilterStatus] = useState<'all' | 'active' | 'inactive'>('all');
@@ -104,22 +108,30 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
   const [successMsg, setSuccessMsg] = useState('');
 
   const loadStaff = async (forceRefresh = false) => {
-    if (users.length === 0) {
+    if (forceRefresh && refreshing) return;
+    if (forceRefresh) {
+      setRefreshing(true);
+    } else if (users.length === 0) {
       setLoading(true);
     }
     try {
       const [u, inv, dcr] = await Promise.all([
-        ApiService.getUsers(forceRefresh).catch(() => []),
-        ApiService.getStaffInvitations(forceRefresh).catch(() => []),
-        ApiService.getDeviceChangeRequests(forceRefresh).catch(() => []),
+        ApiService.getUsers(forceRefresh),
+        ApiService.getStaffInvitations(forceRefresh),
+        ApiService.getDeviceChangeRequests(forceRefresh),
       ]);
       setUsers(u);
       setInvitations(inv);
       setDeviceRequests(dcr);
+      if (forceRefresh) {
+        showSuccess('Staff directory and requests refreshed successfully.');
+      }
     } catch (err) {
       console.warn('Error loading staff & invitations:', err);
+      showError(err, "We couldn't refresh the staff directory. Please try again.");
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
   };
 
@@ -449,8 +461,13 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
       setAddModalOpen(false);
       await loadStaff();
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Failed to create staff invitation.');
-      showError(err, 'Failed to create staff invitation.');
+      const friendly = getFriendlyAdminErrorMessage(
+        err,
+        'We could not create the staff invitation. Please try again.',
+        { module: 'StaffPage', action: 'createInvitation' }
+      );
+      setErrorMsg(friendly);
+      showError(err, friendly);
     } finally {
       setSubmitting(false);
     }
@@ -497,8 +514,13 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
       setEditModalOpen(false);
       await loadStaff();
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Failed to update profile.');
-      showError(err, 'Failed to update profile.');
+      const friendly = getFriendlyAdminErrorMessage(
+        err,
+        'We could not update the staff profile. Please try again.',
+        { module: 'StaffPage', action: 'updateStaffProfile' }
+      );
+      setErrorMsg(friendly);
+      showError(err, friendly);
     } finally {
       setSubmitting(false);
     }
@@ -604,23 +626,27 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
       {/* Header and Controls */}
       <div className="bg-white dark:bg-[#0F192C] p-4 sm:p-5 rounded-2xl border border-slate-200/80 dark:border-[#24344D] shadow-sm space-y-4 min-w-0">
         {/* Row 1: View Sub-Tabs (Scrollable Track) */}
-        <div className="flex bg-slate-100 dark:bg-[#0D1729] p-1 rounded-xl border border-transparent dark:border-[#24344D] overflow-x-auto scrollbar-none max-w-full min-w-0">
+        <div className="flex items-center gap-1 bg-slate-100 dark:bg-[#0D1729] p-1 rounded-xl border border-transparent dark:border-[#24344D] overflow-x-auto scrollbar-none max-w-full min-w-0">
           <button
+            type="button"
+            aria-pressed={activeViewTab === 'directory'}
             onClick={() => setActiveViewTab('directory')}
             className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-all whitespace-nowrap shrink-0 ${
               activeViewTab === 'directory'
-                ? 'bg-white dark:bg-[#194D9C] text-brand-700 dark:text-white shadow-sm'
-                : 'text-slate-500 hover:text-slate-800 dark:text-[#94A3B8] dark:hover:text-[#E8EEF8]'
+                ? 'bg-brand-500 text-white shadow-sm'
+                : 'text-slate-600 hover:bg-white hover:text-slate-900 dark:text-[#94A3B8] dark:hover:bg-[#1C2A42] dark:hover:text-[#E8EEF8]'
             }`}
           >
             Active Staff ({users.filter(u => u.registrationStatus !== 'pending').length})
           </button>
           <button
+            type="button"
+            aria-pressed={activeViewTab === 'registrations'}
             onClick={() => setActiveViewTab('registrations')}
             className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-all flex items-center space-x-1.5 whitespace-nowrap shrink-0 ${
               activeViewTab === 'registrations'
-                ? 'bg-white dark:bg-[#194D9C] text-brand-700 dark:text-white shadow-sm'
-                : 'text-slate-500 hover:text-slate-800 dark:text-[#94A3B8] dark:hover:text-[#E8EEF8]'
+                ? 'bg-brand-500 text-white shadow-sm'
+                : 'text-slate-600 hover:bg-white hover:text-slate-900 dark:text-[#94A3B8] dark:hover:bg-[#1C2A42] dark:hover:text-[#E8EEF8]'
             }`}
           >
             <Users className="w-3.5 h-3.5" />
@@ -632,11 +658,13 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
             )}
           </button>
           <button
+            type="button"
+            aria-pressed={activeViewTab === 'faces'}
             onClick={() => setActiveViewTab('faces')}
             className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-all flex items-center space-x-1.5 whitespace-nowrap shrink-0 ${
               activeViewTab === 'faces'
-                ? 'bg-white dark:bg-[#194D9C] text-brand-700 dark:text-white shadow-sm'
-                : 'text-slate-500 hover:text-slate-800 dark:text-[#94A3B8] dark:hover:text-[#E8EEF8]'
+                ? 'bg-brand-500 text-white shadow-sm'
+                : 'text-slate-600 hover:bg-white hover:text-slate-900 dark:text-[#94A3B8] dark:hover:bg-[#1C2A42] dark:hover:text-[#E8EEF8]'
             }`}
           >
             <ScanFace className="w-3.5 h-3.5" />
@@ -648,21 +676,25 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
             )}
           </button>
           <button
+            type="button"
+            aria-pressed={activeViewTab === 'invitations'}
             onClick={() => setActiveViewTab('invitations')}
             className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-all whitespace-nowrap shrink-0 ${
               activeViewTab === 'invitations'
-                ? 'bg-white dark:bg-[#194D9C] text-brand-700 dark:text-white shadow-sm'
-                : 'text-slate-500 hover:text-slate-800 dark:text-[#94A3B8] dark:hover:text-[#E8EEF8]'
+                ? 'bg-brand-500 text-white shadow-sm'
+                : 'text-slate-600 hover:bg-white hover:text-slate-900 dark:text-[#94A3B8] dark:hover:bg-[#1C2A42] dark:hover:text-[#E8EEF8]'
             }`}
           >
             Pending Invitations ({invitations.filter(i => i.status === 'pending').length})
           </button>
           <button
+            type="button"
+            aria-pressed={activeViewTab === 'devices'}
             onClick={() => setActiveViewTab('devices')}
             className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-all flex items-center space-x-1.5 whitespace-nowrap shrink-0 ${
               activeViewTab === 'devices'
-                ? 'bg-white dark:bg-[#194D9C] text-brand-700 dark:text-white shadow-sm'
-                : 'text-slate-500 hover:text-slate-800 dark:text-[#94A3B8] dark:hover:text-[#E8EEF8]'
+                ? 'bg-brand-500 text-white shadow-sm'
+                : 'text-slate-600 hover:bg-white hover:text-slate-900 dark:text-[#94A3B8] dark:hover:bg-[#1C2A42] dark:hover:text-[#E8EEF8]'
             }`}
           >
             <Smartphone className="w-3.5 h-3.5" />
@@ -861,13 +893,14 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
                   Staff members awaiting administrator biometric review. Review staff name, email, UID, and bound phone before approving.
                 </p>
               </div>
-              <button
-                onClick={() => loadStaff(true)}
-                className="px-2.5 py-1 text-xs bg-slate-100 dark:bg-[#17243A] hover:bg-slate-200 dark:hover:bg-[#1C2A42] text-slate-700 dark:text-[#E8EEF8] rounded-lg flex items-center space-x-1"
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-                <span>Refresh</span>
-              </button>
+              <RefreshButton
+                refreshing={refreshing}
+                onRefresh={() => loadStaff(true)}
+                label="Refresh"
+                variant="secondary"
+                size="sm"
+                title="Refresh Face Enrollments"
+              />
             </div>
 
             {users.filter(isFacePending).length === 0 ? (
@@ -1206,14 +1239,23 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
                         {inv.status === 'pending' && (
                           <>
                             <button
+                              type="button"
                               onClick={() => {
                                 navigator.clipboard.writeText(inv.token);
-                                setSuccessMsg(`Copied token for ${inv.name} to clipboard!`);
+                                setCopiedTokenId(inv.token);
+                                showSuccess(`Invitation code for ${inv.name} copied to clipboard.`);
+                                setTimeout(() => {
+                                  setCopiedTokenId(prev => (prev === inv.token ? null : prev));
+                                }, 2000);
                               }}
-                              className="px-2 py-1 text-[11px] bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 rounded-lg"
+                              className={`px-2 py-1 text-[11px] rounded-lg transition-colors ${
+                                copiedTokenId === inv.token
+                                  ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 font-semibold'
+                                  : 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                              }`}
                               title="Copy Token"
                             >
-                              Copy Code
+                              {copiedTokenId === inv.token ? 'Copied!' : 'Copy Code'}
                             </button>
                             <button
                               onClick={() => setRevokeConfirmToken(inv.token)}
@@ -1247,13 +1289,14 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
                   Staff members requesting authorization to bind a new or replacement phone for attendance.
                 </p>
               </div>
-              <button
-                onClick={() => loadStaff(true)}
-                className="px-2.5 py-1 text-xs bg-slate-100 dark:bg-[#17243A] hover:bg-slate-200 dark:hover:bg-[#1C2A42] text-slate-700 dark:text-[#E8EEF8] rounded-lg flex items-center space-x-1"
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-                <span>Refresh</span>
-              </button>
+              <RefreshButton
+                refreshing={refreshing}
+                onRefresh={() => loadStaff(true)}
+                label="Refresh"
+                variant="secondary"
+                size="sm"
+                title="Refresh Face Enrollments"
+              />
             </div>
 
             {deviceRequests.filter(r => r.status === 'pending').length === 0 ? (

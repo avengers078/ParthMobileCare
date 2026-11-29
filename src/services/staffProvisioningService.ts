@@ -274,7 +274,7 @@ export class StaffProvisioningService {
           docData = snap.docs[0].data();
           docId = snap.docs[0].id;
         }
-      } catch (listErr) {
+      } catch {
         // Expected if non-admin has no list permissions on collection
       }
     }

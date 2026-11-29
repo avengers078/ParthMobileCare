@@ -19,7 +19,6 @@ import {
   ShieldCheck,
   ShieldAlert,
   Search,
-  Filter,
   Smartphone,
   Calendar,
   UserCheck,
@@ -33,8 +32,8 @@ import { useTheme } from '../context/ThemeContext';
 import { useAlert } from '../context/AlertContext';
 import { StorageService } from '../services/storageService';
 import { FaceRecognitionService } from '../services/faceRecognitionService';
+import { getTodayDateString } from '../utils/format';
 import { AuditService } from '../services/auditService';
-import { SPACING, RADIUS, TYPOGRAPHY } from '../theme';
 import { ModalCard, Input, Button, PrimaryButton, FilterChip } from '../components';
 
 interface FaceMonitoringModalProps {
@@ -202,7 +201,7 @@ export const FaceMonitoringModal: React.FC<FaceMonitoringModalProps> = ({
 
     setActionLoading(true);
     try {
-      const today = new Date().toISOString().slice(0, 10);
+      const today = getTodayDateString();
       const timeStr = correctionReason.trim() ? (correctionTime.trim() || '10:00:00') : '10:00:00';
 
       const record = {

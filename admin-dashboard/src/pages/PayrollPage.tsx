@@ -25,11 +25,13 @@ import {
   Card,
   ExportDropdown,
   TablePagination,
+  RefreshButton,
 } from '../components/common';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { User as StaffUser, SalarySlip, SalesTarget } from '../types';
 import { NavigationParams } from '../utils/notificationRouter';
+import { getISTDateString, getISTMonthString } from '../utils/dateUtils';
 
 interface PayrollPageProps {
   initialParams?: NavigationParams | null;
@@ -43,9 +45,10 @@ export const PayrollPage: React.FC<PayrollPageProps> = ({ initialParams, onClear
   const [slips, setSlips] = useState<SalarySlip[]>([]);
   const [targets, setTargets] = useState<SalesTarget[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
 
   // Month selector YYYY-MM
-  const currentMonthStr = new Date().toISOString().slice(0, 7);
+  const currentMonthStr = getISTMonthString();
   const [selectedMonth, setSelectedMonth] = useState(currentMonthStr);
   const [search, setSearch] = useState('');
   const [filterPayment, setFilterPayment] = useState<'all' | 'paid' | 'pending' | 'unissued'>('all');
@@ -70,11 +73,14 @@ export const PayrollPage: React.FC<PayrollPageProps> = ({ initialParams, onClear
   const [selectedSlipForPayment, setSelectedSlipForPayment] = useState<SalarySlip | null>(null);
   const [paymentMethod, setPaymentMethod] = useState<'Bank Transfer' | 'UPI' | 'Cash'>('Bank Transfer');
   const [transactionRef, setTransactionRef] = useState('');
-  const [paidDate, setPaidDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [paidDate, setPaidDate] = useState(() => getISTDateString());
   const [paymentSubmitting, setPaymentSubmitting] = useState(false);
 
   const loadPayrollData = async (forceRefresh = false) => {
-    if (users.length === 0) {
+    if (forceRefresh && refreshing) return;
+    if (forceRefresh) {
+      setRefreshing(true);
+    } else if (users.length === 0) {
       setLoading(true);
     }
     try {
@@ -86,10 +92,15 @@ export const PayrollPage: React.FC<PayrollPageProps> = ({ initialParams, onClear
       setUsers(u.filter(user => user.isActive !== false && user.role === 'staff'));
       setSlips(s);
       setTargets(t);
+      if (forceRefresh) {
+        showSuccess('Payroll records refreshed successfully.');
+      }
     } catch (err) {
       console.warn('Payroll load error:', err);
+      showError(err, 'We could not load payroll information. Please try again.');
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
   };
 
@@ -209,7 +220,7 @@ export const PayrollPage: React.FC<PayrollPageProps> = ({ initialParams, onClear
         presentDays: Number(presentDays),
         lateDays: Number(lateDays),
         salesAchieved: target?.achievedAmount || 0,
-        generatedDate: new Date().toISOString().slice(0, 10),
+        generatedDate: getISTDateString(),
         isPaid: false,
       };
 
@@ -231,7 +242,7 @@ export const PayrollPage: React.FC<PayrollPageProps> = ({ initialParams, onClear
       setSelectedSlipForPayment(slip);
       setPaymentMethod('Bank Transfer');
       setTransactionRef(`TXN-${Date.now().toString().slice(-6)}`);
-      setPaidDate(new Date().toISOString().slice(0, 10));
+      setPaidDate(getISTDateString());
       setPaymentModalOpen(true);
     }
   };
@@ -436,8 +447,8 @@ export const PayrollPage: React.FC<PayrollPageProps> = ({ initialParams, onClear
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-4">
-            <div className="text-right">
+          <div className="flex flex-wrap items-center gap-3 sm:gap-4">
+            <div className="text-left sm:text-right">
               <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
                 Disbursed / Total Payroll
               </span>
@@ -465,14 +476,10 @@ export const PayrollPage: React.FC<PayrollPageProps> = ({ initialParams, onClear
               disabled={filteredUsers.length === 0}
             />
 
-            <Button
-              variant="outline"
-              size="sm"
-              icon={RotateCcw}
-              onClick={() => loadPayrollData(true)}
-              loading={loading}
+            <RefreshButton
+              refreshing={refreshing}
+              onRefresh={() => loadPayrollData(true)}
               title="Refresh Payroll"
-              className="h-8 w-8 p-0 flex items-center justify-center shrink-0"
             />
           </div>
         </div>
@@ -714,7 +721,7 @@ export const PayrollPage: React.FC<PayrollPageProps> = ({ initialParams, onClear
 
             {attendanceLoading && (
               <p className="text-[11px] text-brand-600 dark:text-blue-400 italic">
-                Synchronizing attendance records from Firestore...
+                Loading attendance records, please wait...
               </p>
             )}
 

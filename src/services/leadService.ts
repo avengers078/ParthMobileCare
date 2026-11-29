@@ -78,8 +78,9 @@ export class LeadService {
 
     const savedLead = await StorageService.saveLead(newLead);
 
-    // Add In-App Notification
+    // Add In-App Notification (deterministic ID prevents duplicate creation alerts)
     await StorageService.addNotification({
+      id: `notif_lead_new_${newLead.id}`,
       title: 'New Customer Lead',
       body: `${newLead.name} (${newLead.interestedBrand} ${newLead.interestedModel}) registered by ${currentUser.name}`,
       type: 'lead',
@@ -96,7 +97,9 @@ export class LeadService {
     // Schedule Real Follow-up Reminder Notification
     if (newLead.followUpDate) {
       const timeDisplay = newLead.followUpTime ? ` at ${newLead.followUpTime}` : '';
+      const schedKey = `${newLead.followUpDate}_${newLead.followUpTime || 'any'}`.replace(/[^a-zA-Z0-9_-]/g, '_');
       await StorageService.addNotification({
+        id: `notif_followup_sched_${newLead.id}_${schedKey}`,
         title: 'Follow-Up Scheduled',
         body: `Follow-up call with ${newLead.name} (${newLead.phone}) scheduled for ${newLead.followUpDate}${timeDisplay}.`,
         type: 'follow_up',
@@ -186,7 +189,9 @@ export class LeadService {
       (updatedData.followUpDate !== lead.followUpDate || updatedData.followUpTime !== lead.followUpTime)
     ) {
       const timeDisplay = updatedLead.followUpTime ? ` at ${updatedLead.followUpTime}` : '';
+      const reschedKey = `${updatedLead.followUpDate}_${updatedLead.followUpTime || 'any'}`.replace(/[^a-zA-Z0-9_-]/g, '_');
       await StorageService.addNotification({
+        id: `notif_followup_resched_${updatedLead.id}_${reschedKey}`,
         title: 'Follow-Up Rescheduled',
         body: `Follow-up call with ${updatedLead.name} (${updatedLead.phone}) updated to ${updatedLead.followUpDate}${timeDisplay}.`,
         type: 'follow_up',

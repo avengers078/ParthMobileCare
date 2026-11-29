@@ -10,6 +10,7 @@
     "start": "react-native start",
     "test": "jest",
     "test:rules:emulator": "PATH=/opt/homebrew/opt/openjdk@21/bin:$PATH XDG_CONFIG_HOME=/tmp firebase emulators:exec --only firestore \"node --experimental-strip-types __tests__/firestoreRulesEmulator.test.ts\"",
+    "test:storage:emulator": "PATH=/opt/homebrew/opt/openjdk@21/bin:$PATH XDG_CONFIG_HOME=/tmp firebase emulators:exec --only firestore,storage \"node --experimental-strip-types __tests__/storageRulesEmulator.test.ts\"",
     "build:apk": "cd android && ./gradlew assembleRelease",
     "build:aab": "cd android && ./gradlew bundleRelease"
   },
@@ -47,7 +48,7 @@
     "@babel/core": "^7.25.2",
     "@babel/preset-env": "^7.25.3",
     "@babel/runtime": "^7.25.0",
-    "@firebase/rules-unit-testing": "^6.0.0",
+    "@firebase/rules-unit-testing": "^5.0.0",
     "@react-native-community/cli": "20.2.0",
     "@react-native-community/cli-platform-android": "20.2.0",
     "@react-native-community/cli-platform-ios": "20.2.0",

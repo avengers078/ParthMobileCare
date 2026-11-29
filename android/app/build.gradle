@@ -95,17 +95,44 @@ android {
             keyAlias 'androiddebugkey'
             keyPassword 'android'
         }
+        release {
+            def storePath = System.getenv("PMC_UPLOAD_STORE_FILE") ?: project.findProperty("PMC_UPLOAD_STORE_FILE")
+            def storePass = System.getenv("PMC_UPLOAD_STORE_PASSWORD") ?: project.findProperty("PMC_UPLOAD_STORE_PASSWORD")
+            def aliasName = System.getenv("PMC_UPLOAD_KEY_ALIAS") ?: project.findProperty("PMC_UPLOAD_KEY_ALIAS")
+            def keyPass = System.getenv("PMC_UPLOAD_KEY_PASSWORD") ?: project.findProperty("PMC_UPLOAD_KEY_PASSWORD")
+            if (storePath && storePass && aliasName && keyPass) {
+                storeFile file(storePath)
+                storePassword storePass
+                keyAlias aliasName
+                keyPassword keyPass
+            }
+        }
     }
     buildTypes {
         debug {
             signingConfig signingConfigs.debug
         }
         release {
-            // Caution! In production, you need to generate your own keystore file.
-            // see https://reactnative.dev/docs/signed-apk-android.
-            signingConfig signingConfigs.debug
+            signingConfig signingConfigs.release
             minifyEnabled enableProguardInReleaseBuilds
             proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"
+        }
+    }
+}
+
+gradle.taskGraph.whenReady { taskGraph ->
+    def isReleaseTask = taskGraph.allTasks.any { task ->
+        task.name.toLowerCase().contains("release") &&
+        (task.name.toLowerCase().contains("assemble") || task.name.toLowerCase().contains("bundle") || task.name.toLowerCase().contains("package"))
+    }
+    if (isReleaseTask) {
+        def relConfig = android.signingConfigs.release
+        if (relConfig.storeFile == null || !relConfig.storeFile.exists()) {
+            throw new GradleException(
+                "Release signing credentials are missing or keystore file does not exist. " +
+                "Set PMC_UPLOAD_STORE_FILE, PMC_UPLOAD_STORE_PASSWORD, PMC_UPLOAD_KEY_ALIAS, and PMC_UPLOAD_KEY_PASSWORD " +
+                "via environment variables or local gradle.properties."
+            )
         }
     }
 }
