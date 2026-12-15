@@ -554,6 +554,19 @@ export class FaceRecognitionService {
       new Date(activeUser.faceApprovedAt).getTime() >= new Date(template.registeredAt).getTime()
     );
 
+    if (template && template.approvalStatus === 'recovery_unsubmitted' && !hasNewerAdminApproval) {
+      return {
+        state: 'RE_ENROLLMENT_REQUIRED',
+        lifecycleState: 'APPROVED_TEMPLATE_MISSING',
+        detailedState: 'RECOVERY_SUBMISSION_FAILED',
+        canVerify: false,
+        message:
+          'Face sample captured locally, but submission to Administrator failed. Please retry sending your Face Recovery request.',
+        template,
+        recoveryAction: 're_enroll_on_device',
+      };
+    }
+
     if (isRecoveryPending && !hasNewerAdminApproval) {
       return {
         state: 'ENROLLMENT_PENDING_REVIEW',
@@ -763,18 +776,45 @@ export class FaceRecognitionService {
   static async recoverApprovedFaceTemplateOnDevice(params: {
     user: User;
     samples: string[];
-  }): Promise<{ success: boolean; template?: FaceTemplate; error?: string }> {
+  }): Promise<{ success: boolean; template?: FaceTemplate; error?: string; errorCode?: string }> {
     if (!params.user || !params.user.id || !Array.isArray(params.samples) || params.samples.length < 1) {
       return { success: false, error: 'Valid approved staff profile and face samples are required.' };
     }
 
-    return this.reEnrollFaceOnDevice({
+    const { DeviceBindingService } = require('./deviceBindingService');
+    const hasSubmitter = typeof DeviceBindingService?.submitFaceRecoveryRequest === 'function';
+
+    const result = await this.reEnrollFaceOnDevice({
       userId: params.user.id,
       userName: params.user.name,
       samples: params.samples,
-      approvalStatus: 'pending_recovery',
+      approvalStatus: hasSubmitter ? 'recovery_unsubmitted' : 'pending_recovery',
       isRecovery: true,
     });
+
+    if (result.success && result.template && hasSubmitter) {
+      const reqRes = await DeviceBindingService.submitFaceRecoveryRequest(params.user);
+      if (!reqRes.success) {
+        return {
+          success: false,
+          error: reqRes.message || 'Could not submit face recovery request to Administrator. Please retry.',
+          errorCode: reqRes.errorCode,
+          template: result.template,
+        };
+      }
+
+      const pendingTemplate: FaceTemplate = {
+        ...result.template,
+        approvalStatus: 'pending_recovery',
+      };
+      await StorageService.saveFaceTemplate(pendingTemplate);
+      return {
+        ...result,
+        template: pendingTemplate,
+      };
+    }
+
+    return result;
   }
 
   /**

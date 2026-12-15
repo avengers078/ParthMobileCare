@@ -1,7 +1,8 @@
 import * as XLSX from 'xlsx';
 import { jsPDF } from 'jspdf';
-import { SecondHandSale, SecondHandPurchase, ShopConfig } from '../types';
+import { SecondHandSale, SecondHandPurchase, SecondHandSaleKycRecord, ShopConfig } from '../types';
 import { getISTDateString } from './dateUtils';
+import { buildSafeSaleInvoiceData } from './saleInvoice';
 
 export function exportToExcel(data: Record<string, any>[], filename: string, sheetName = 'Data') {
   if (!data || data.length === 0) {
@@ -110,7 +111,8 @@ export function numberToWordsIndian(num: number): string {
  */
 export function buildSaleInvoicePdfDoc(
   sale: SecondHandSale,
-  shopConfig: ShopConfig | null
+  shopConfig: ShopConfig | null,
+  buyerKyc?: SecondHandSaleKycRecord | null
 ): jsPDF {
   const doc = new jsPDF({
     orientation: 'portrait',
@@ -125,20 +127,15 @@ export function buildSaleInvoicePdfDoc(
   const COLOR_LINE = [203, 213, 225]; // #CBD5E1 Subtle Border & Dividers
   const COLOR_HEADER_BG = [245, 248, 252]; // #F5F8FC Clean Table Header
 
-  const storeName = shopConfig?.shopName || 'PARTH MOBILE CARE';
-  const storeAddress =
-    shopConfig?.shopAddress ||
-    '4, Jay Jagnath Complex, Opp. New Laxmi Dairy, Virat Nagar Road, Odhav, Ahmedabad, Gujarat - 382415';
-  const storePhone = shopConfig?.phone || '+91 98765 43210';
-  const storeEmail = shopConfig?.email || 'parthmobilecare07@gmail.com';
+  const safeInvoice = buildSafeSaleInvoiceData(sale, shopConfig, buyerKyc);
+  const storeName = safeInvoice.storeName;
+  const storeAddress = safeInvoice.storeAddress;
+  const storePhone = safeInvoice.storePhone;
+  const storeEmail = safeInvoice.storeEmail;
 
   // Only display GSTIN if genuinely configured and valid (Never invent dummy GST numbers)
-  const configuredGst = shopConfig?.gstNumber?.trim();
-  const hasValidGst = Boolean(
-    configuredGst &&
-      configuredGst.length >= 10 &&
-      !configuredGst.toUpperCase().includes('ABCDE')
-  );
+  const configuredGst = safeInvoice.storeGst;
+  const hasValidGst = Boolean(configuredGst);
 
   // 1. Standard Invoice Header (Top Margin: 15mm)
   // Left Side: Store Identity
@@ -211,17 +208,14 @@ export function buildSaleInvoicePdfDoc(
   doc.setLineWidth(0.4);
   doc.line(15, headerBottomY, 195, headerBottomY);
 
-  // 2. Customer and Seller Information (Clean 2-Column Layout, No Decorative Boxes)
+  // 2. Customer and Seller Information (Clean 2-Column Layout, No Decorative Boxes, No Photos/KYC)
   const infoTopY = headerBottomY + 4.5;
-  const buyerName = sale.buyerName?.trim() || 'Valued Customer';
-  const buyerPhone = sale.phone?.trim() || '—';
-  const buyerAddress = sale.address?.trim() || 'In-Store Counter Purchase / Walk-In';
+  const buyerName = safeInvoice.buyerName;
+  const buyerPhone = safeInvoice.buyerPhone;
+  const buyerAddress = safeInvoice.buyerAddress;
 
-  const staffName = sale.soldByStaffName?.trim() || 'Store Executive';
-  const staffIdText =
-    sale.soldByStaffId && sale.soldByStaffId.length > 15
-      ? `Staff ID: PMC-STF-${sale.soldByStaffId.slice(-4).toUpperCase()}`
-      : `Staff ID: ${sale.soldByStaffId || 'admin'}`;
+  const staffName = safeInvoice.soldByName;
+  const staffIdText = safeInvoice.soldByStaffIdText;
 
   // Left Column: BILL TO
   doc.setFont('helvetica', 'bold');
@@ -548,10 +542,12 @@ export function buildSaleInvoicePdfDoc(
 
 export function generateSaleInvoicePdf(
   sale: SecondHandSale,
-  shopConfig: ShopConfig | null
+  shopConfig: ShopConfig | null,
+  buyerKyc?: SecondHandSaleKycRecord | null
 ): void {
-  const doc = buildSaleInvoicePdfDoc(sale, shopConfig);
-  doc.save(`Invoice_${sale.invoiceNumber}.pdf`);
+  const safeInvoice = buildSafeSaleInvoiceData(sale, shopConfig, buyerKyc);
+  const doc = buildSaleInvoicePdfDoc(sale, shopConfig, buyerKyc);
+  doc.save(`Invoice_${safeInvoice.invoiceNumber}.pdf`);
 }
 
 export async function parseExcelFile(file: File): Promise<Record<string, any>[]> {

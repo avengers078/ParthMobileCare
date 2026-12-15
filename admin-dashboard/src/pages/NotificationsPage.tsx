@@ -43,6 +43,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { AppNotification, User as StaffUser } from '../types';
+import { DEFAULT_PAGE_SIZE, paginateItems } from '../utils/pagination';
 import { NavTab } from '../layouts/DashboardLayout';
 import {
   NavigationParams,
@@ -96,9 +97,15 @@ interface NotificationsPageProps {
 export const NotificationsPage: React.FC<NotificationsPageProps> = ({ onNavigate }) => {
   const { currentUser } = useAuth();
   const { showSuccess, showError } = useToast();
-  const [notifications, setNotifications] = useState<AppNotification[]>([]);
-  const [staffUsers, setStaffUsers] = useState<StaffUser[]>([]);
-  const [loading, setLoading] = useState(true);
+  const cachedNotifications = ApiService.getStaleCache<AppNotification[]>('notifications');
+  const cachedUsers = ApiService.getStaleCache<StaffUser[]>('users');
+  const hasCachedNotifications = Boolean(cachedNotifications);
+
+  const [notifications, setNotifications] = useState<AppNotification[]>(() => cachedNotifications ?? []);
+  const [staffUsers, setStaffUsers] = useState<StaffUser[]>(() =>
+    (cachedUsers ?? []).filter(u => u.role === 'staff' && u.isActive)
+  );
+  const [loading, setLoading] = useState(!hasCachedNotifications);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [filterType, setFilterType] = useState<string>('all');
@@ -113,7 +120,7 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({ onNavigate
 
   // Pagination
   const [currentPage, setCurrentPage] = useState(1);
-  const [pageSize, setPageSize] = useState(12);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
 
   // Announcement Create/Edit Modal State
   const [announcementModalOpen, setAnnouncementModalOpen] = useState(false);
@@ -171,7 +178,7 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({ onNavigate
   const loadData = useCallback(async (isManualRefresh = false) => {
     if (isManualRefresh) {
       setRefreshing(true);
-    } else {
+    } else if (!hasCachedNotifications) {
       setLoading(true);
     }
     setError(null);
@@ -581,17 +588,10 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({ onNavigate
     });
   }, [notifications, filterType, announcementSubFilter]);
 
-  const totalPages = Math.max(1, Math.ceil(filteredNotifications.length / pageSize));
-  useEffect(() => {
-    if (currentPage > totalPages) {
-      setCurrentPage(totalPages);
-    }
-  }, [currentPage, totalPages]);
-
-  const paginatedNotifications = useMemo(() => {
-    const start = (currentPage - 1) * pageSize;
-    return filteredNotifications.slice(start, start + pageSize);
-  }, [filteredNotifications, currentPage, pageSize]);
+  const paginatedNotifications = useMemo(
+    () => paginateItems(filteredNotifications, currentPage, pageSize),
+    [filteredNotifications, currentPage, pageSize]
+  );
 
   const unreadCount = useMemo(
     () => notifications.filter(n => matchesAlertCategory(n, 'unread')).length,
@@ -919,6 +919,29 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({ onNavigate
                         {n.relatedId && (
                           <span className="text-slate-400 dark:text-[#71839D]">
                             Ref: {n.relatedId}
+                          </span>
+                        )}
+                        {isAnnouncement && n.pushDelivery && (
+                          <span
+                            className={`px-1.5 py-0.5 rounded font-semibold ${
+                              n.pushDelivery.status === 'sent'
+                                ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                : n.pushDelivery.status === 'partial'
+                                ? 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
+                                : n.pushDelivery.status === 'failed'
+                                ? 'bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                                : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                            }`}
+                          >
+                            {n.pushDelivery.status === 'sent'
+                              ? `Push Accepted by FCM (${n.pushDelivery.successCount ?? 0}/${n.pushDelivery.totalTokens ?? 0})`
+                              : n.pushDelivery.status === 'partial'
+                              ? `Push Partial (${n.pushDelivery.successCount ?? 0}/${n.pushDelivery.totalTokens ?? 0})`
+                              : n.pushDelivery.status === 'no_tokens'
+                              ? 'No Registered Staff Devices'
+                              : n.pushDelivery.status === 'pending_deployment'
+                              ? 'Push Pending Function Deploy'
+                              : 'Push Failed'}
                           </span>
                         )}
                       </div>

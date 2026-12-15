@@ -35,6 +35,7 @@ import { AttendanceRecord, User, AttendanceStatus } from '../types';
 import { NavigationParams } from '../utils/notificationRouter';
 import { getFriendlyAdminErrorMessage } from '../utils/errorHandler';
 import { getISTDateString } from '../utils/dateUtils';
+import { DEFAULT_PAGE_SIZE, paginateItems } from '../utils/pagination';
 
 export function formatLocalDate(date: Date = new Date()): string {
   const year = date.getFullYear();
@@ -101,9 +102,13 @@ interface AttendancePageProps {
 export const AttendancePage: React.FC<AttendancePageProps> = ({ initialParams, onClearParams }) => {
   const { currentUser } = useAuth();
   const { showSuccess, showError } = useToast();
-  const [records, setRecords] = useState<AttendanceRecord[]>([]);
-  const [users, setUsers] = useState<User[]>([]);
-  const [loading, setLoading] = useState(true);
+  const cachedRecords = ApiService.getStaleCache<AttendanceRecord[]>('attendance_300');
+  const cachedUsers = ApiService.getStaleCache<User[]>('users');
+  const hasCachedAttendance = Boolean(cachedRecords && cachedUsers);
+
+  const [records, setRecords] = useState<AttendanceRecord[]>(() => cachedRecords ?? []);
+  const [users, setUsers] = useState<User[]>(() => cachedUsers ?? []);
+  const [loading, setLoading] = useState(!hasCachedAttendance);
   const [refreshing, setRefreshing] = useState(false);
 
   const getLocalDateString = () => formatLocalDate(new Date());
@@ -119,7 +124,7 @@ export const AttendancePage: React.FC<AttendancePageProps> = ({ initialParams, o
 
   // Pagination
   const [currentPage, setCurrentPage] = useState(1);
-  const [pageSize, setPageSize] = useState(15);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
 
   // Manual Correction Modal
   const [correctionModalOpen, setCorrectionModalOpen] = useState(false);
@@ -160,33 +165,20 @@ export const AttendancePage: React.FC<AttendancePageProps> = ({ initialParams, o
   useEffect(() => {
     loadData();
 
-    // Real-time Firestore sync listener for instant mobile punch detection
-    let unsubscribe: (() => void) | null = null;
-    try {
-      const q = query(
-        collection(db, FIRESTORE_COLLECTIONS.ATTENDANCE),
-        orderBy('date', 'desc'),
-        limit(300)
-      );
-      unsubscribe = onSnapshot(
-        q,
-        (snap) => {
-          if (!snap.empty) {
-            const liveRecords = snap.docs.map(d => ({ ...d.data(), id: d.id } as AttendanceRecord));
-            setRecords(liveRecords);
-            setLoading(false);
-          }
-        },
-        (err) => {
-          console.warn('[AttendancePage] Real-time listener note:', err?.message);
-        }
-      );
-    } catch (e) {
-      console.warn('[AttendancePage] Real-time listener init error:', e);
-    }
+    // Real-time Firestore sync listener for instant mobile punch detection & cache population
+    const unsubscribe = ApiService.subscribeToAttendanceRecords(
+      300,
+      (liveRecords) => {
+        setRecords(liveRecords);
+        setLoading(false);
+      },
+      (err) => {
+        console.warn('[AttendancePage] Real-time listener note:', err?.message);
+      }
+    );
 
     return () => {
-      if (unsubscribe) unsubscribe();
+      unsubscribe();
     };
   }, []);
 
@@ -300,10 +292,10 @@ export const AttendancePage: React.FC<AttendancePageProps> = ({ initialParams, o
   const totalHoursSum = filtered.reduce((acc, r) => acc + (r.totalHours || 0), 0);
 
   // Paginated records
-  const paginatedRecords = useMemo(() => {
-    const start = (currentPage - 1) * pageSize;
-    return filtered.slice(start, start + pageSize);
-  }, [filtered, currentPage, pageSize]);
+  const paginatedRecords = useMemo(
+    () => paginateItems(filtered, currentPage, pageSize),
+    [filtered, currentPage, pageSize]
+  );
 
   // Export prepared data
   const exportData = useMemo(() => {

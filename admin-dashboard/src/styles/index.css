@@ -78,3 +78,23 @@ html.dark .table-responsive-wrapper {
     scroll-behavior: auto !important;
   }
 }
+
+/* Isolated invoice printing: print ONLY #printable-invoice-root, never KYC modals or dashboard */
+@media print {
+  @page {
+    size: A4;
+    margin: 12mm;
+  }
+  body > *:not(#printable-invoice-root) {
+    display: none !important;
+  }
+  #printable-invoice-root {
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+  }
+}

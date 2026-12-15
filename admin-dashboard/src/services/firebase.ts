@@ -24,6 +24,7 @@ export const FIRESTORE_COLLECTIONS = {
   SALARY_SLIPS: 'salary_slips',
   NOTIFICATIONS: 'notifications',
   SHOP_CONFIG: 'shop_config',
+  BRANCHES: 'branches',
   DEVICE_CHANGE_REQUESTS: 'device_change_requests',
 } as const;
 

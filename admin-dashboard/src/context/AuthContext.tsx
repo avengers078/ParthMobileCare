@@ -38,7 +38,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     const data = snap.data() as User;
-    if (data.isActive === false) {
+    if (data.isActive !== true) {
       throw new Error('Your account is currently inactive. Please contact the store owner.');
     }
 

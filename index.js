@@ -20,6 +20,21 @@ import 'react-native-get-random-values';
 import { AppRegistry, LogBox } from 'react-native';
 import App from './App';
 import { name as appName } from './app.json';
+import { NotificationService } from './src/services/notificationService';
+
+// Register headless background/terminated FCM message handler before AppRegistry
+try {
+  const messagingInstance = NotificationService.getMessagingInstance();
+  if (messagingInstance && typeof messagingInstance.setBackgroundMessageHandler === 'function') {
+    messagingInstance.setBackgroundMessageHandler(async (remoteMessage) => {
+      await NotificationService.handleRemoteMessage(remoteMessage, undefined, {
+        fromBackgroundHandler: true,
+      }).catch(() => {});
+    });
+  }
+} catch {
+  // Ignore if native messaging module is not linked in test environment
+}
 
 LogBox.ignoreLogs([
   'Using an insecure random number generator',

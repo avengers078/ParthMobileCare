@@ -24,6 +24,7 @@ const STORAGE_KEYS = {
   USERS_LIST: '@pmc_users_list',
   SHOP_CONFIG: '@pmc_shop_config',
   ATTENDANCE: '@pmc_attendance',
+  PENDING_ATTENDANCE_OPS: '@pmc_pending_attendance_ops',
   LEADS: '@pmc_leads',
   PRICE_LIST: '@pmc_price_list',
   SECOND_HAND_PURCHASES: '@pmc_second_hand_purchases',
@@ -154,7 +155,11 @@ export class StorageService {
   }
 
   /** Merge authenticated cloud data into the on-device cache without echoing writes. */
-  static async mergeCloudCollection(collectionName: string, remoteRecords: any[]): Promise<void> {
+  static async mergeCloudCollection(
+    collectionName: string,
+    remoteRecords: any[],
+    pruneDeleted: boolean = false
+  ): Promise<void> {
     const keys: Record<string, string> = {
       users: STORAGE_KEYS.USERS_LIST,
       attendance: STORAGE_KEYS.ATTENDANCE,
@@ -172,6 +177,7 @@ export class StorageService {
       if (config) {
         const shopConfig = { ...config };
         delete shopConfig.id;
+        StorageService.memoryCache.set(STORAGE_KEYS.SHOP_CONFIG, shopConfig);
         await AsyncStorage.setItem(STORAGE_KEYS.SHOP_CONFIG, JSON.stringify(shopConfig));
       }
       return;
@@ -179,14 +185,16 @@ export class StorageService {
 
     const storageKey = keys[collectionName];
     if (!storageKey) return;
-    const cachedText = StorageService.memoryCache.has(storageKey)
-      ? JSON.stringify(StorageService.memoryCache.get(storageKey))
-      : await AsyncStorage.getItem(storageKey);
-    // Firebase Auth account IDs are canonical; old locally seeded/demo user IDs
-    // must not be treated as provisioned cloud accounts or uploaded later.
-    const cached: any[] = collectionName === FIRESTORE_COLLECTIONS.USERS
-      ? []
-      : cachedText ? JSON.parse(cachedText) : [];
+    let cached: any[] = [];
+    if (collectionName !== FIRESTORE_COLLECTIONS.USERS) {
+      if (StorageService.memoryCache.has(storageKey)) {
+        const memVal = StorageService.memoryCache.get(storageKey);
+        cached = Array.isArray(memVal) ? memVal : [];
+      } else {
+        const cachedText = await AsyncStorage.getItem(storageKey);
+        cached = cachedText ? JSON.parse(cachedText) : [];
+      }
+    }
     const merged = new Map<string, any>();
     cached.forEach(item => item?.id && merged.set(item.id, item));
 
@@ -236,6 +244,16 @@ export class StorageService {
       }
       merged.set(item.id, { ...local, ...item });
     });
+
+    if (pruneDeleted) {
+      const remoteIds = new Set(remoteRecords.map((r: any) => r?.id).filter(Boolean));
+      for (const [id, localItem] of merged.entries()) {
+        if (!remoteIds.has(id) && !localItem?._syncPending) {
+          merged.delete(id);
+        }
+      }
+    }
+
     const mergedArray = Array.from(merged.values());
     StorageService.memoryCache.set(storageKey, mergedArray);
     try {
@@ -245,7 +263,7 @@ export class StorageService {
     }
   }
 
-  static async saveUser(user: User): Promise<void> {
+  static async saveUser(user: User, syncToCloud: boolean = true): Promise<void> {
     const users = await this.getAllUsers();
     const idx = users.findIndex(u => u.id === user.id);
     if (idx >= 0) {
@@ -255,7 +273,9 @@ export class StorageService {
     }
     StorageService.memoryCache.set(STORAGE_KEYS.USERS_LIST, users);
     await AsyncStorage.setItem(STORAGE_KEYS.USERS_LIST, JSON.stringify(users));
-    FirestoreSyncService.syncDocument(FIRESTORE_COLLECTIONS.USERS, user.id, user).catch(() => {});
+    if (syncToCloud) {
+      FirestoreSyncService.syncDocument(FIRESTORE_COLLECTIONS.USERS, user.id, user).catch(() => {});
+    }
   }
 
   // --- Shop Config ---
@@ -283,9 +303,14 @@ export class StorageService {
     }
   }
 
-  static async saveShopConfig(config: ShopConfig): Promise<void> {
+  /** Cache shop config locally from cloud reads without echoing a write back to Firestore. */
+  static async cacheShopConfigLocally(config: ShopConfig): Promise<void> {
     StorageService.memoryCache.set(STORAGE_KEYS.SHOP_CONFIG, config);
     await AsyncStorage.setItem(STORAGE_KEYS.SHOP_CONFIG, JSON.stringify(config));
+  }
+
+  static async saveShopConfig(config: ShopConfig): Promise<void> {
+    await StorageService.cacheShopConfigLocally(config);
     FirestoreSyncService.syncDocument(FIRESTORE_COLLECTIONS.SHOP_CONFIG, 'main_store', config).catch(() => {});
   }
 
@@ -306,7 +331,8 @@ export class StorageService {
   }
 
   static async saveAttendanceRecord(record: AttendanceRecord): Promise<void> {
-    const records = await this.getAttendanceRecords();
+    const prevRecords = await this.getAttendanceRecords();
+    const records = [...prevRecords];
     const idx = records.findIndex(r => r.id === record.id || (r.userId === record.userId && r.date === record.date));
     if (idx >= 0) {
       records[idx] = { ...records[idx], ...record };
@@ -318,8 +344,75 @@ export class StorageService {
     try {
       await FirestoreSyncService.syncDocument(FIRESTORE_COLLECTIONS.ATTENDANCE, record.id, record);
     } catch (syncErr: any) {
-      if (__DEV__) console.warn('[StorageService] Attendance cloud sync warning:', syncErr?.message || syncErr);
+      // Roll back local state so app never shows false completed Punch In / Punch Out
+      StorageService.memoryCache.set(STORAGE_KEYS.ATTENDANCE, prevRecords);
+      await AsyncStorage.setItem(STORAGE_KEYS.ATTENDANCE, JSON.stringify(prevRecords)).catch(() => {});
+      const code = syncErr?.code ? ` (${syncErr.code})` : '';
+      const err: any = new Error(`${syncErr?.message || 'Failed to sync attendance to server.'}${code}`);
+      if (syncErr?.code) err.code = syncErr.code;
+      throw err;
     }
+  }
+
+  static async getPendingAttendanceOps(): Promise<
+    Array<{
+      operationId: string;
+      recordId: string;
+      action: 'punch_in' | 'punch_out';
+      record: AttendanceRecord;
+      createdAt: string;
+      retryCount: number;
+      lastErrorCode?: string;
+      lastErrorMessage?: string;
+      lastAttemptAt?: string;
+    }>
+  > {
+    try {
+      const raw = await AsyncStorage.getItem(STORAGE_KEYS.PENDING_ATTENDANCE_OPS);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+
+  static async enqueuePendingAttendanceOp(op: {
+    operationId: string;
+    recordId: string;
+    action: 'punch_in' | 'punch_out';
+    record: AttendanceRecord;
+    lastErrorCode?: string;
+    lastErrorMessage?: string;
+  }): Promise<void> {
+    return this.withLock(STORAGE_KEYS.PENDING_ATTENDANCE_OPS, async () => {
+      const existing = await this.getPendingAttendanceOps();
+      const prev = existing.find(
+        item => item.recordId === op.recordId && item.action === op.action
+      );
+      const filtered = existing.filter(
+        item => !(item.recordId === op.recordId && item.action === op.action)
+      );
+      filtered.push({
+        operationId: prev?.operationId || op.operationId,
+        recordId: op.recordId,
+        action: op.action,
+        record: op.record,
+        createdAt: prev?.createdAt || new Date().toISOString(),
+        retryCount: prev ? (prev.retryCount || 0) + 1 : 0,
+        lastErrorCode: op.lastErrorCode,
+        lastErrorMessage: op.lastErrorMessage,
+        lastAttemptAt: new Date().toISOString(),
+      });
+      await AsyncStorage.setItem(STORAGE_KEYS.PENDING_ATTENDANCE_OPS, JSON.stringify(filtered));
+    });
+  }
+
+  static async removePendingAttendanceOp(operationId: string): Promise<void> {
+    return this.withLock(STORAGE_KEYS.PENDING_ATTENDANCE_OPS, async () => {
+      const existing = await this.getPendingAttendanceOps();
+      const filtered = existing.filter(item => item.operationId !== operationId);
+      await AsyncStorage.setItem(STORAGE_KEYS.PENDING_ATTENDANCE_OPS, JSON.stringify(filtered));
+    });
   }
 
   // --- Customer Leads ---
@@ -469,6 +562,162 @@ export class StorageService {
     return purchases;
   }
 
+  private static buildPurchaseCloudPayloads(purchase: SecondHandPurchase): {
+    parentInventoryDoc: Record<string, any>;
+    kycDoc: Record<string, any> | null;
+  } {
+    const inspectionPhotos = Array.from(
+      new Set(
+        [
+          ...(Array.isArray(purchase.deviceInspectionPhotos) ? purchase.deviceInspectionPhotos : []),
+          ...(Array.isArray(purchase.devicePhotos) ? purchase.devicePhotos : []),
+        ]
+          .map((u) => (typeof u === 'string' ? u.trim() : ''))
+          .filter((u) => /^https?:\/\//i.test(u))
+      )
+    ).slice(0, 4);
+
+    const parentInventoryDoc: Record<string, any> = {
+      id: purchase.id,
+      brand: purchase.brand,
+      model: purchase.model,
+      ram: purchase.ram || '',
+      storage: purchase.storage || '',
+      imei: purchase.imei,
+      condition: purchase.condition,
+      purchaseAmount: purchase.purchaseAmount,
+      purchaseDate: purchase.purchaseDate,
+      purchaseTime: purchase.purchaseTime,
+      purchasedByStaffId: purchase.purchasedByStaffId,
+      purchasedByStaffName: purchase.purchasedByStaffName,
+      status: purchase.status,
+      notes: purchase.notes || '',
+      hasSensitiveKyc: true,
+      _syncedAt: new Date().toISOString(),
+    };
+    if (inspectionPhotos.length > 0) {
+      parentInventoryDoc.deviceInspectionPhotos = inspectionPhotos;
+    }
+    if (purchase.inspectionExceptionReason && purchase.inspectionExceptionReason.trim()) {
+      parentInventoryDoc.inspectionExceptionReason = purchase.inspectionExceptionReason.trim();
+    }
+
+    const hasKyc = Boolean(
+      purchase.customerName || purchase.aadhaarNumber || purchase.digitalSignatureUri || purchase.customerPhotoUri
+    );
+    const kycDoc = hasKyc
+      ? {
+          id: 'record',
+          purchaseId: purchase.id,
+          customerName: purchase.customerName || '',
+          phone: purchase.phone || '',
+          alternatePhone: purchase.alternatePhone || '',
+          address: purchase.address || '',
+          aadhaarNumber: purchase.rawAadhaarNumber || purchase.aadhaarNumber || '',
+          aadhaarFrontUri: purchase.aadhaarFrontUri || '',
+          aadhaarBackUri: purchase.aadhaarBackUri || '',
+          aadhaarPhotoFront: purchase.aadhaarPhotoFront || purchase.aadhaarFrontUri || '',
+          aadhaarPhotoBack: purchase.aadhaarPhotoBack || purchase.aadhaarBackUri || '',
+          aadhaarCardPhotoUri: purchase.aadhaarCardPhotoUri || purchase.aadhaarFrontUri || '',
+          aadhaarFrontPublicId: purchase.aadhaarFrontPublicId || '',
+          aadhaarBackPublicId: purchase.aadhaarBackPublicId || '',
+          customerPhotoUri:
+            purchase.customerPhotoUri && /^https?:\/\//i.test(purchase.customerPhotoUri)
+              ? purchase.customerPhotoUri
+              : '',
+          digitalSignatureUri: purchase.digitalSignatureUri || '',
+          billImageUri: purchase.billImageUri || '',
+          recordedByStaffId: purchase.purchasedByStaffId,
+          recordedByStaffName: purchase.purchasedByStaffName,
+          createdAt: new Date().toISOString(),
+          _syncedAt: new Date().toISOString(),
+        }
+      : null;
+
+    return { parentInventoryDoc, kycDoc };
+  }
+
+  /**
+   * Idempotently recovers locally saved Buy transactions (e.g. rejected earlier by rules)
+   * without creating duplicates, modifying existing cloud purchases, or deleting local data.
+   */
+  static async recoverUnsyncedPurchases(): Promise<{
+    recoveredIds: string[];
+    alreadySyncedIds: string[];
+    failedIds: string[];
+    errorCode?: string;
+  }> {
+    const recoveredIds: string[] = [];
+    const alreadySyncedIds: string[] = [];
+    const failedIds: string[] = [];
+
+    const FirebaseService = require('./firebase').default;
+    const db = FirebaseService?.getFirestore?.();
+    if (!db) {
+      return { recoveredIds, alreadySyncedIds, failedIds };
+    }
+
+    const { doc, getDoc } = require('firebase/firestore');
+    const localPurchases = await this.getPurchases();
+
+    for (const purchase of localPurchases) {
+      try {
+        const { parentInventoryDoc, kycDoc } = this.buildPurchaseCloudPayloads(purchase);
+        const parentSnap = await getDoc(doc(db, FIRESTORE_COLLECTIONS.SECOND_HAND_PURCHASES, purchase.id));
+        let didSync = false;
+
+        if (!parentSnap.exists()) {
+          const ok = await FirestoreSyncService.syncDocument(
+            FIRESTORE_COLLECTIONS.SECOND_HAND_PURCHASES,
+            purchase.id,
+            parentInventoryDoc
+          );
+          if (!ok) {
+            failedIds.push(purchase.id);
+            continue;
+          }
+          didSync = true;
+        }
+
+        if (kycDoc) {
+          const kycSnap = await getDoc(
+            doc(db, `${FIRESTORE_COLLECTIONS.SECOND_HAND_PURCHASES}/${purchase.id}/kyc_sensitive`, 'record')
+          );
+          if (!kycSnap.exists()) {
+            const kycOk = await FirestoreSyncService.syncDocument(
+              `${FIRESTORE_COLLECTIONS.SECOND_HAND_PURCHASES}/${purchase.id}/kyc_sensitive`,
+              'record',
+              kycDoc
+            );
+            if (!kycOk) {
+              failedIds.push(purchase.id);
+              continue;
+            }
+            didSync = true;
+          }
+        }
+
+        if (didSync) {
+          recoveredIds.push(purchase.id);
+        } else {
+          alreadySyncedIds.push(purchase.id);
+        }
+      } catch (err: any) {
+        const errorCode = typeof err?.code === 'string' && err.code ? err.code : 'unknown';
+        failedIds.push(purchase.id);
+        console.warn('[StorageService] Purchase recovery stopped:', {
+          purchaseId: purchase.id,
+          code: errorCode,
+        });
+        if (errorCode === 'permission-denied') {
+          return { recoveredIds, alreadySyncedIds, failedIds, errorCode };
+        }
+      }
+    }
+
+    return { recoveredIds, alreadySyncedIds, failedIds };
+  }
+
   static async savePurchase(purchase: SecondHandPurchase): Promise<void> {
     return this.withLock(STORAGE_KEYS.SECOND_HAND_PURCHASES, async () => {
       const existing = StorageService.memoryCache.has(STORAGE_KEYS.SECOND_HAND_PURCHASES)
@@ -488,26 +737,7 @@ export class StorageService {
         console.warn('[StorageService] Disk write deferred for purchase:', diskErr);
       }
 
-      // Data Isolation: Parent purchase document contains ONLY inventory & resale fields
-      // Strictly aligned with Firestore rules isValidSecondHandPurchase(data)
-      const parentInventoryDoc = {
-        id: purchase.id,
-        brand: purchase.brand,
-        model: purchase.model,
-        ram: purchase.ram || '',
-        storage: purchase.storage || '',
-        imei: purchase.imei,
-        condition: purchase.condition,
-        purchaseAmount: purchase.purchaseAmount,
-        purchaseDate: purchase.purchaseDate,
-        purchaseTime: purchase.purchaseTime,
-        purchasedByStaffId: purchase.purchasedByStaffId,
-        purchasedByStaffName: purchase.purchasedByStaffName,
-        status: purchase.status,
-        notes: purchase.notes || '',
-        hasSensitiveKyc: true,
-        _syncedAt: new Date().toISOString(),
-      };
+      const { parentInventoryDoc, kycDoc } = this.buildPurchaseCloudPayloads(purchase);
 
       // IMPORTANT: Await the parent document write BEFORE the KYC subcollection write.
       // Firestore security rules require the parent document to exist() for KYC create.
@@ -517,47 +747,41 @@ export class StorageService {
         if (!parentSynced) {
           console.warn('[StorageService] Parent purchase sync returned false (Firestore not ready). KYC will be skipped.');
         }
-      } catch (err) {
-        console.warn('[StorageService] Error syncing purchase parent inventory:', err);
+      } catch (err: any) {
+        // Roll back local optimistic write so form/retry remains consistent and no phantom local-only record is treated as saved
+        StorageService.memoryCache.set(STORAGE_KEYS.SECOND_HAND_PURCHASES, existing);
+        await AsyncStorage.setItem(STORAGE_KEYS.SECOND_HAND_PURCHASES, JSON.stringify(existing)).catch(() => {});
+        const code = err?.code ? ` (${err.code})` : '';
+        console.warn('[StorageService] Error syncing purchase parent inventory:', {
+          code: err?.code || 'unknown',
+          message: err?.message,
+          purchaseId: purchase.id,
+          staffId: purchase.purchasedByStaffId,
+        });
+        const wrapped: any = new Error(`Could not save Buy transaction to server: ${err?.message || 'Unknown error'}${code}`);
+        if (err?.code) wrapped.code = err.code;
+        throw wrapped;
       }
 
-      // Sensitive customer identity, Aadhaar, inspection photos, and digital signature stored in Admin-only subcollection
-      if (parentSynced && (purchase.customerName || purchase.aadhaarNumber || purchase.digitalSignatureUri || (purchase.deviceInspectionPhotos && purchase.deviceInspectionPhotos.length > 0) || (purchase.devicePhotos && purchase.devicePhotos.length > 0))) {
-        const inspectionPhotos = purchase.deviceInspectionPhotos || purchase.devicePhotos || [];
-        const customerPhotoValue = inspectionPhotos.length > 0
-          ? JSON.stringify(inspectionPhotos)
-          : (purchase.customerPhotoUri || '');
-
-        const kycDoc = {
-          id: 'record',
-          purchaseId: purchase.id,
-          customerName: purchase.customerName || '',
-          phone: purchase.phone || '',
-          alternatePhone: purchase.alternatePhone || '',
-          address: purchase.address || '',
-          aadhaarNumber: purchase.rawAadhaarNumber || purchase.aadhaarNumber || '',
-          aadhaarFrontUri: purchase.aadhaarFrontUri || '',
-          aadhaarBackUri: purchase.aadhaarBackUri || '',
-          aadhaarPhotoFront: purchase.aadhaarPhotoFront || purchase.aadhaarFrontUri || '',
-          aadhaarPhotoBack: purchase.aadhaarPhotoBack || purchase.aadhaarBackUri || '',
-          aadhaarCardPhotoUri: purchase.aadhaarCardPhotoUri || purchase.aadhaarFrontUri || '',
-          aadhaarFrontPublicId: purchase.aadhaarFrontPublicId || '',
-          aadhaarBackPublicId: purchase.aadhaarBackPublicId || '',
-          customerPhotoUri: customerPhotoValue,
-          digitalSignatureUri: purchase.digitalSignatureUri || '',
-          billImageUri: purchase.billImageUri || '',
-          recordedByStaffId: purchase.purchasedByStaffId,
-          recordedByStaffName: purchase.purchasedByStaffName,
-          createdAt: new Date().toISOString(),
-          _syncedAt: new Date().toISOString(),
-        };
-        FirestoreSyncService.syncDocument(
-          `${FIRESTORE_COLLECTIONS.SECOND_HAND_PURCHASES}/${purchase.id}/kyc_sensitive`,
-          'record',
-          kycDoc
-        ).catch(err => {
-          console.warn('[StorageService] Error syncing purchase kyc_sensitive:', err);
-        });
+      // Sensitive customer identity, customer photo, Aadhaar, and digital signature stored in Admin-only subcollection
+      if (parentSynced && kycDoc) {
+        try {
+          await FirestoreSyncService.syncDocument(
+            `${FIRESTORE_COLLECTIONS.SECOND_HAND_PURCHASES}/${purchase.id}/kyc_sensitive`,
+            'record',
+            kycDoc
+          );
+        } catch (err: any) {
+          const code = err?.code ? ` (${err.code})` : '';
+          console.warn('[StorageService] Error syncing purchase kyc_sensitive:', {
+            code: err?.code || 'unknown',
+            message: err?.message,
+            purchaseId: purchase.id,
+          });
+          const wrapped: any = new Error(`Buy device saved, but seller KYC sync failed: ${err?.message || 'Unknown error'}${code}`);
+          if (err?.code) wrapped.code = err.code;
+          throw wrapped;
+        }
       }
     });
   }
@@ -574,7 +798,8 @@ export class StorageService {
   }
 
   static async saveSale(sale: SecondHandSale): Promise<void> {
-    const list = await this.getSales();
+    const prevSales = await this.getSales();
+    const list = [...prevSales];
     const idx = list.findIndex(s => s.id === sale.id);
     if (idx >= 0) {
       list[idx] = sale;
@@ -622,12 +847,25 @@ export class StorageService {
       if (!parentSynced) {
         console.warn('[StorageService] Parent sale sync returned false (Firestore not ready). KYC will be skipped.');
       }
-    } catch (err) {
-      console.warn('[StorageService] Error syncing sale parent document:', err);
+    } catch (err: any) {
+      StorageService.memoryCache.set(STORAGE_KEYS.SECOND_HAND_SALES, prevSales);
+      await AsyncStorage.setItem(STORAGE_KEYS.SECOND_HAND_SALES, JSON.stringify(prevSales)).catch(() => {});
+      const code = err?.code ? ` (${err.code})` : '';
+      console.warn('[StorageService] Error syncing sale parent document:', {
+        code: err?.code || 'unknown',
+        message: err?.message,
+        saleId: sale.id,
+        staffId: sale.soldByStaffId,
+      });
+      const wrapped: any = new Error(`Could not save Sale transaction to server: ${err?.message || 'Unknown error'}${code}`);
+      if (err?.code) wrapped.code = err.code;
+      throw wrapped;
     }
 
     // Sensitive buyer KYC subcollection (Admin-only read)
-    if (parentSynced && (sale.aadhaarNumber || sale.buyerPhotoUri || sale.aadhaarPhotoUri)) {
+    if (parentSynced && (sale.aadhaarNumber || sale.buyerPhotoUri || sale.aadhaarPhotoUri || sale.aadhaarFrontUri || sale.aadhaarBackUri)) {
+      const frontUri = sale.aadhaarFrontUri || sale.aadhaarPhotoUri || '';
+      const frontPublicId = sale.aadhaarFrontPublicId || sale.aadhaarPhotoPublicId || '';
       const kycDoc = {
         id: 'record',
         saleId: sale.id,
@@ -636,9 +874,13 @@ export class StorageService {
         alternatePhone: sale.alternatePhone || '',
         address: sale.address,
         aadhaarNumber: sale.rawAadhaarNumber || sale.aadhaarNumber || '',
-        aadhaarPhotoUri: sale.aadhaarPhotoUri || '',
-        aadhaarPhotoPublicId: sale.aadhaarPhotoPublicId || '',
-        buyerPhotoUri: sale.buyerPhotoUri || '',
+        aadhaarPhotoUri: (frontUri && /^https?:\/\//i.test(frontUri)) ? frontUri : '',
+        aadhaarPhotoPublicId: frontPublicId,
+        aadhaarFrontUri: (frontUri && /^https?:\/\//i.test(frontUri)) ? frontUri : '',
+        aadhaarBackUri: (sale.aadhaarBackUri && /^https?:\/\//i.test(sale.aadhaarBackUri)) ? sale.aadhaarBackUri : '',
+        aadhaarFrontPublicId: frontPublicId,
+        aadhaarBackPublicId: sale.aadhaarBackPublicId || '',
+        buyerPhotoUri: (sale.buyerPhotoUri && /^https?:\/\//i.test(sale.buyerPhotoUri)) ? sale.buyerPhotoUri : '',
         digitalSignatureUri: sale.digitalSignatureUri || '',
         recordedByStaffId: sale.soldByStaffId,
         recordedByStaffName: sale.soldByStaffName,
@@ -646,13 +888,23 @@ export class StorageService {
         createdAt: new Date().toISOString(),
         _syncedAt: new Date().toISOString(),
       };
-      FirestoreSyncService.syncDocument(
-        `${FIRESTORE_COLLECTIONS.SECOND_HAND_SALES}/${sale.id}/kyc_sensitive`,
-        'record',
-        kycDoc
-      ).catch(err => {
-        console.warn('[StorageService] Error syncing sale kyc_sensitive:', err);
-      });
+      try {
+        await FirestoreSyncService.syncDocument(
+          `${FIRESTORE_COLLECTIONS.SECOND_HAND_SALES}/${sale.id}/kyc_sensitive`,
+          'record',
+          kycDoc
+        );
+      } catch (err: any) {
+        const code = err?.code ? ` (${err.code})` : '';
+        console.warn('[StorageService] Error syncing sale kyc_sensitive:', {
+          code: err?.code || 'unknown',
+          message: err?.message,
+          saleId: sale.id,
+        });
+        const wrapped: any = new Error(`Sale recorded, but buyer KYC sync failed: ${err?.message || 'Unknown error'}${code}`);
+        if (err?.code) wrapped.code = err.code;
+        throw wrapped;
+      }
     }
 
     // Update purchase record status to 'sold' if linked
@@ -661,10 +913,17 @@ export class StorageService {
       const pIdx = purchases.findIndex(p => p.id === sale.purchaseRecordId);
       if (pIdx >= 0) {
         purchases[pIdx].status = 'sold';
+        StorageService.memoryCache.set(STORAGE_KEYS.SECOND_HAND_PURCHASES, purchases);
         await AsyncStorage.setItem(STORAGE_KEYS.SECOND_HAND_PURCHASES, JSON.stringify(purchases));
         // Send ONLY inventory-safe parent fields (not the full object with sensitive KYC data)
         const sanitizedPurchase = FirestoreSyncService.sanitizePurchaseForParent(purchases[pIdx]);
-        FirestoreSyncService.syncDocument(FIRESTORE_COLLECTIONS.SECOND_HAND_PURCHASES, purchases[pIdx].id, sanitizedPurchase).catch(() => {});
+        await FirestoreSyncService.syncDocument(
+          FIRESTORE_COLLECTIONS.SECOND_HAND_PURCHASES,
+          purchases[pIdx].id,
+          sanitizedPurchase
+        ).catch(err => {
+          console.warn('[StorageService] Failed to mark source purchase as sold in cloud:', err?.message || err);
+        });
       }
     }
   }
@@ -743,6 +1002,14 @@ export class StorageService {
       // Client-reported attendance reminders remain local to prevent forging attendance notifications in Firestore.
       if (['lead', 'purchase', 'sale', 'task', 'follow_up'].includes(newItem.type)) {
         FirestoreSyncService.syncDocument(FIRESTORE_COLLECTIONS.NOTIFICATIONS, newItem.id, newItem).catch(() => {});
+      }
+
+      // Trigger unified in-app banner / sound / tray alert for newly created unread notification
+      try {
+        const { NotificationService } = require('./notificationService');
+        NotificationService.notifyIncoming(newItem, targetUserId).catch(() => {});
+      } catch {
+        // Ignore in isolated test environments without NotificationService
       }
     });
   }
@@ -911,20 +1178,24 @@ export class StorageService {
     if (userIdx >= 0) {
       const user = users[userIdx];
       // Guard against stale pending metadata overwriting approved status,
-      // EXCEPT when template is explicitly in pending_recovery waiting for Admin re-verification:
-      const isRecoveryPending = template.approvalStatus === 'pending_recovery' || user.faceEnrollmentStatus === 'pending_recovery';
+      // EXCEPT when template is explicitly in pending_recovery or recovery_unsubmitted waiting for Admin submission:
+      const isRecoveryPending = template.approvalStatus === 'pending_recovery' || (user.faceEnrollmentStatus === 'pending_recovery' && template.approvalStatus !== 'recovery_unsubmitted');
+      const isRecoveryUnsubmitted = template.approvalStatus === 'recovery_unsubmitted';
       const hasNewerAdminApproval = Boolean(
         user.faceApprovedAt &&
         new Date(user.faceApprovedAt).getTime() >= new Date(template.registeredAt).getTime()
       );
 
-      if (!isRecoveryPending && user.faceEnrollmentStatus === 'approved' && template.approvalStatus !== 'approved') {
+      if (!isRecoveryPending && !isRecoveryUnsubmitted && user.faceEnrollmentStatus === 'approved' && template.approvalStatus !== 'approved') {
         template.approvalStatus = 'approved';
         template.approvedAt = user.faceApprovedAt || template.approvedAt || new Date().toISOString();
         template.approvedByAdminName = user.faceApprovedBy || template.approvedByAdminName || 'Admin';
       }
 
-      if (isRecoveryPending && !hasNewerAdminApproval) {
+      if (isRecoveryUnsubmitted) {
+        template.approvalStatus = 'recovery_unsubmitted';
+        users[userIdx].hasFaceRegistered = false;
+      } else if (isRecoveryPending && !hasNewerAdminApproval) {
         template.approvalStatus = 'pending_recovery';
         users[userIdx].hasFaceRegistered = false;
         users[userIdx].faceEnrollmentStatus = 'pending_recovery';
@@ -936,7 +1207,11 @@ export class StorageService {
           users[userIdx].faceEnrollmentStatus = 'approved';
         } else {
           users[userIdx].faceEnrollmentStatus = template.approvalStatus
-            ? (template.approvalStatus === 'pending' ? 'pending_approval' : template.approvalStatus)
+            ? (template.approvalStatus === 'pending'
+                ? 'pending_approval'
+                : template.approvalStatus === 'recovery_unsubmitted'
+                ? 'not_enrolled'
+                : template.approvalStatus)
             : (template.status === 'active' ? 'approved' : 'not_enrolled');
         }
       }

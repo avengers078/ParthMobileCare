@@ -32,20 +32,29 @@ interface OverviewPageProps {
 
 export const OverviewPage: React.FC<OverviewPageProps> = ({ onNavigate }) => {
   const { showSuccess, showError } = useToast();
-  const [loading, setLoading] = useState(true);
+  const cachedUsers = ApiService.getStaleCache<User[]>('users');
+  const cachedAttendance = ApiService.getStaleCache<AttendanceRecord[]>('attendance_100');
+  const cachedLeads = ApiService.getStaleCache<CustomerLead[]>('leads');
+  const cachedSales = ApiService.getStaleCache<SecondHandSale[]>('sales');
+  const cachedPurchases = ApiService.getStaleCache<SecondHandPurchase[]>('purchases');
+  const hasCachedOverview = Boolean(
+    cachedUsers && cachedAttendance && cachedLeads && cachedSales && cachedPurchases
+  );
+
+  const [loading, setLoading] = useState(!hasCachedOverview);
   const [refreshing, setRefreshing] = useState(false);
-  const [users, setUsers] = useState<User[]>([]);
-  const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
-  const [leads, setLeads] = useState<CustomerLead[]>([]);
-  const [sales, setSales] = useState<SecondHandSale[]>([]);
-  const [purchases, setPurchases] = useState<SecondHandPurchase[]>([]);
+  const [users, setUsers] = useState<User[]>(() => cachedUsers ?? []);
+  const [attendance, setAttendance] = useState<AttendanceRecord[]>(() => cachedAttendance ?? []);
+  const [leads, setLeads] = useState<CustomerLead[]>(() => cachedLeads ?? []);
+  const [sales, setSales] = useState<SecondHandSale[]>(() => cachedSales ?? []);
+  const [purchases, setPurchases] = useState<SecondHandPurchase[]>(() => cachedPurchases ?? []);
   const [period, setPeriod] = useState<'today' | 'month' | 'all'>('month');
 
   const loadAllData = async (isManual = false) => {
     if (isManual && refreshing) return;
     if (isManual) {
       setRefreshing(true);
-    } else {
+    } else if (!hasCachedOverview) {
       setLoading(true);
     }
 

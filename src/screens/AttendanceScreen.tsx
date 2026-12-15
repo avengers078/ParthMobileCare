@@ -1,9 +1,11 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
+  AppState,
   View,
   Text,
   StyleSheet,
   ScrollView,
+  RefreshControl,
   TouchableOpacity,
   Share,
   ActivityIndicator,
@@ -29,9 +31,11 @@ import { AttendanceService } from '../services/attendanceService';
 import { FaceRecognitionService } from '../services/faceRecognitionService';
 import { DeviceBindingService, DeviceBindingCheckResult } from '../services/deviceBindingService';
 import { LocationService } from '../services/locationService';
+import { FirestoreSyncService } from '../services/firestoreSync';
+import { resolveAssignedBranchGeofence } from '../utils/staffValidation';
 import { calculateDistanceMeters, checkBusinessHours } from '../utils/geo';
 import { formatDateIST } from '../utils/format';
-import { AttendanceRecord, GeoPoint, FaceVerificationToken } from '../types';
+import { AttendanceRecord, Branch, GeoPoint, FaceVerificationToken } from '../types';
 import { formatDate, formatTime, getTodayDateString } from '../utils/format';
 import { RADIUS, SPACING, TYPOGRAPHY, SHADOWS } from '../theme';
 import {
@@ -56,13 +60,14 @@ export const AttendanceScreen: React.FC<{ navigation?: any }> = ({ navigation })
 
   const [selectedPeriod, setSelectedPeriod] = useState<'daily' | 'weekly' | 'monthly'>('monthly');
   const [records, setRecords] = useState<AttendanceRecord[]>([]);
+  const [branches, setBranches] = useState<Branch[]>([]);
+  const [branchesLoading, setBranchesLoading] = useState<boolean>(true);
+  const [branchesError, setBranchesError] = useState<boolean>(false);
 
   // GPS & Punch State
   const initialKnownPos = LocationService.getLastKnownPosition();
   const [currentCoords, setCurrentCoords] = useState<GeoPoint | null>(initialKnownPos);
-  const [distanceMeters, setDistanceMeters] = useState<number | null>(() =>
-    initialKnownPos ? calculateDistanceMeters(initialKnownPos, { latitude: config.latitude, longitude: config.longitude }) : null
-  );
+  const [distanceMeters, setDistanceMeters] = useState<number | null>(null);
   const [gpsError, setGpsError] = useState<string | null>(null);
   const [isLocating, setIsLocating] = useState<boolean>(!initialKnownPos);
   const [, setLastLocationUpdateTime] = useState<number | null>(null);
@@ -91,19 +96,27 @@ export const AttendanceScreen: React.FC<{ navigation?: any }> = ({ navigation })
     totalWorkingHours: 0,
   });
 
-  const shopCoords: GeoPoint = useMemo(() => ({
-    latitude: config.latitude,
-    longitude: config.longitude,
-  }), [config.latitude, config.longitude]);
+  const branchGeofence = useMemo(
+    () => resolveAssignedBranchGeofence(currentUser?.branchId, branches),
+    [currentUser?.branchId, branches]
+  );
+
+  const shopCoords: GeoPoint = useMemo(() => (
+    branchGeofence.valid
+      ? branchGeofence.coords
+      : { latitude: 0, longitude: 0 }
+  ), [branchGeofence]);
+
+  const effectiveAllowedRadius = branchGeofence.valid ? branchGeofence.allowedRadiusMeters : 0;
 
   const locationState = useMemo(() => LocationService.evaluateLocationState(
     currentCoords,
     shopCoords,
-    config.allowedRadiusMeters,
+    effectiveAllowedRadius,
     isLocating,
     gpsError,
     60
-  ), [currentCoords, shopCoords, config.allowedRadiusMeters, isLocating, gpsError]);
+  ), [currentCoords, shopCoords, effectiveAllowedRadius, isLocating, gpsError]);
 
   const fetchLiveLocation = async (isManualRefresh: boolean = false): Promise<GeoPoint | null> => {
     const reqId = ++gpsRequestIdRef.current;
@@ -121,7 +134,7 @@ export const AttendanceScreen: React.FC<{ navigation?: any }> = ({ navigation })
       setCurrentCoords(pos);
       setLastLocationUpdateTime(pos.timestamp || Date.now());
 
-      const dist = calculateDistanceMeters(pos, shopCoords);
+      const dist = branchGeofence.valid ? calculateDistanceMeters(pos, shopCoords) : null;
       setDistanceMeters(dist);
       return pos;
     } catch (e: any) {
@@ -141,6 +154,9 @@ export const AttendanceScreen: React.FC<{ navigation?: any }> = ({ navigation })
   const loadAttendance = async () => {
     if (!currentUser?.id) return;
 
+    if (typeof AttendanceService?.syncPendingAttendanceOperations === 'function') {
+      await AttendanceService.syncPendingAttendanceOperations().catch(() => {});
+    }
     const allRecords = await StorageService.getAttendanceRecords(currentUser.id);
     const today = getTodayDateString();
     const currentMonth = today.substring(0, 7);
@@ -195,10 +211,58 @@ export const AttendanceScreen: React.FC<{ navigation?: any }> = ({ navigation })
   };
 
   useEffect(() => {
+    let active = true;
+    const isAdmin = currentUser?.role === 'admin';
+    if (!isAdmin && !currentUser?.branchId) {
+      setBranches([]);
+      setBranchesLoading(false);
+      setBranchesError(false);
+    } else {
+      setBranchesLoading(true);
+      setBranchesError(false);
+      const fetchPromise = isAdmin
+        ? FirestoreSyncService.fetchBranches()
+        : FirestoreSyncService.fetchBranches({ branchId: currentUser!.branchId });
+      fetchPromise
+        .then(list => {
+          if (active) setBranches(list as Branch[]);
+        })
+        .catch(() => {
+          if (active) setBranchesError(true);
+        })
+        .finally(() => {
+          if (active) setBranchesLoading(false);
+        });
+    }
+
     fetchLiveLocation(false);
     loadAttendance();
+    return () => {
+      active = false;
+    };
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [config.latitude, config.longitude, config.allowedRadiusMeters, selectedPeriod, currentUser?.id]);
+  }, [
+    currentUser?.branchId,
+    selectedPeriod,
+    currentUser?.id,
+    currentUser?.deviceId,
+    currentUser?.deviceBindingStatus,
+    currentUser?.faceEnrollmentStatus,
+    currentUser?.faceApprovedAt,
+  ]);
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        fetchLiveLocation(false);
+        loadAttendance();
+      }
+    });
+    return () => {
+      subscription.remove();
+    };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentUser?.id]);
 
   const handlePunchIn = async () => {
     if (!currentUser || isPunching || isPunchingRef.current) return;
@@ -229,22 +293,32 @@ export const AttendanceScreen: React.FC<{ navigation?: any }> = ({ navigation })
         return;
       }
 
-      // 2. GPS Location & Geofence Verification
+      // 2. GPS Location & Geofence Verification (always revalidate fresh location immediately before Punch In)
       if (isLocating) {
         showInfo('Acquiring Location', 'Please wait a moment while your GPS position is being acquired.');
         return;
       }
 
-      let coordsToUse = currentCoords;
-      if (!coordsToUse || !locationState.canPunch) {
-        coordsToUse = await fetchLiveLocation(true);
+      if (branchesLoading) {
+        showWarning('Loading Branch', 'Verifying your assigned store branch. Please wait a moment.');
+        return;
       }
+      if (branchesError) {
+        showWarning('Branch Verification Failed', 'Unable to load your assigned branch. Check your internet connection and retry.');
+        return;
+      }
+      if (!branchGeofence.valid) {
+        showWarning('Branch Geofence Required', branchGeofence.message);
+        return;
+      }
+
+      const coordsToUse = await fetchLiveLocation(true);
 
       const activeLocState = coordsToUse
         ? LocationService.evaluateLocationState(
             coordsToUse,
             shopCoords,
-            config.allowedRadiusMeters,
+            effectiveAllowedRadius,
             false,
             null,
             60
@@ -257,9 +331,16 @@ export const AttendanceScreen: React.FC<{ navigation?: any }> = ({ navigation })
         } else if (activeLocState.status === 'OUTSIDE_GEOFENCE') {
           showWarning('Outside Shop Area', activeLocState.message);
         } else if (activeLocState.status === 'LOCATION_DISABLED') {
-          showWarning('Location Turned Off', activeLocState.message);
+          showWarning('Location Turned Off', `${activeLocState.message} Tap Enable Location in Device Settings.`);
+          await LocationService.openLocationSettings();
         } else if (activeLocState.status === 'PERMISSION_DENIED') {
-          showWarning('Permission Required', activeLocState.message);
+          const perm = await LocationService.requestLocationPermissions();
+          if (!perm.granted && !perm.canAskAgain) {
+            showWarning('Permission Required', perm.message || 'Please enable Location in Android App Settings.');
+            await LocationService.openAppSettings();
+          } else {
+            showWarning('Permission Required', perm.message || activeLocState.message);
+          }
         } else {
           showWarning('GPS Signal Notice', activeLocState.message);
         }
@@ -335,22 +416,32 @@ export const AttendanceScreen: React.FC<{ navigation?: any }> = ({ navigation })
         return;
       }
 
-      // 2. GPS Location & Geofence Verification
+      // 2. GPS Location & Geofence Verification (always revalidate fresh location immediately before Punch In)
       if (isLocating) {
         showInfo('Acquiring Location', 'Please wait a moment while your GPS position is being acquired.');
         return;
       }
 
-      let coordsToUse = currentCoords;
-      if (!coordsToUse || !locationState.canPunch) {
-        coordsToUse = await fetchLiveLocation(true);
+      if (branchesLoading) {
+        showWarning('Loading Branch', 'Verifying your assigned store branch. Please wait a moment.');
+        return;
       }
+      if (branchesError) {
+        showWarning('Branch Verification Failed', 'Unable to load your assigned branch. Check your internet connection and retry.');
+        return;
+      }
+      if (!branchGeofence.valid) {
+        showWarning('Branch Geofence Required', branchGeofence.message);
+        return;
+      }
+
+      const coordsToUse = await fetchLiveLocation(true);
 
       const activeLocState = coordsToUse
         ? LocationService.evaluateLocationState(
             coordsToUse,
             shopCoords,
-            config.allowedRadiusMeters,
+            effectiveAllowedRadius,
             false,
             null,
             60
@@ -363,9 +454,16 @@ export const AttendanceScreen: React.FC<{ navigation?: any }> = ({ navigation })
         } else if (activeLocState.status === 'OUTSIDE_GEOFENCE') {
           showWarning('Outside Shop Area', activeLocState.message);
         } else if (activeLocState.status === 'LOCATION_DISABLED') {
-          showWarning('Location Turned Off', activeLocState.message);
+          showWarning('Location Turned Off', `${activeLocState.message} Tap Enable Location in Device Settings.`);
+          await LocationService.openLocationSettings();
         } else if (activeLocState.status === 'PERMISSION_DENIED') {
-          showWarning('Permission Required', activeLocState.message);
+          const perm = await LocationService.requestLocationPermissions();
+          if (!perm.granted && !perm.canAskAgain) {
+            showWarning('Permission Required', perm.message || 'Please enable Location in Android App Settings.');
+            await LocationService.openAppSettings();
+          } else {
+            showWarning('Permission Required', perm.message || activeLocState.message);
+          }
         } else {
           showWarning('GPS Signal Notice', activeLocState.message);
         }
@@ -413,7 +511,8 @@ export const AttendanceScreen: React.FC<{ navigation?: any }> = ({ navigation })
           currentUser,
           config,
           currentCoords || undefined,
-          token
+          token,
+          branches
         );
 
         if (result.success && result.record) {
@@ -429,7 +528,8 @@ export const AttendanceScreen: React.FC<{ navigation?: any }> = ({ navigation })
           currentUser,
           config,
           currentCoords || undefined,
-          token
+          token,
+          branches
         );
 
         if (result.success && result.record) {
@@ -500,7 +600,21 @@ export const AttendanceScreen: React.FC<{ navigation?: any }> = ({ navigation })
         }
       />
 
-      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+      <ScrollView
+        contentContainerStyle={styles.content}
+        showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={false}
+            onRefresh={() => {
+              fetchLiveLocation(false);
+              loadAttendance();
+            }}
+            colors={[colors.primary]}
+            tintColor={colors.primary}
+          />
+        }
+      >
         {/* Staff Device Binding Alert Banner */}
         {deviceStatus && deviceStatus.status !== 'APPROVED' && (
           <TouchableOpacity
@@ -771,20 +885,31 @@ export const AttendanceScreen: React.FC<{ navigation?: any }> = ({ navigation })
 
             {/* Subtitle / Contextual Guidance */}
             <View style={styles.actionStatusSubtitleRow}>
-              {isLocating ? (
+              {branchesLoading ? (
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                   <ActivityIndicator size="small" color={colors.primary} />
                   <Text style={[styles.actionSubtitleText, { color: colors.textSecondary }]}>
-                    Detecting current shop distance...
+                    Loading assigned branch...
+                  </Text>
+                </View>
+              ) : !branchGeofence.valid ? (
+                <Text style={[styles.actionSubtitleText, { color: colors.danger }]}>
+                  {branchGeofence.message}
+                </Text>
+              ) : isLocating ? (
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                  <ActivityIndicator size="small" color={colors.primary} />
+                  <Text style={[styles.actionSubtitleText, { color: colors.textSecondary }]}>
+                    Detecting distance to {branchGeofence.branch.branchName}...
                   </Text>
                 </View>
               ) : locationState.status === 'INSIDE_GEOFENCE' ? (
                 <Text style={[styles.actionSubtitleText, { color: colors.success }]}>
-                  ✓ Inside store area ({Math.round(distanceMeters || 0)}m from shop)
+                  ✓ Inside {branchGeofence.branch.branchName} area ({Math.round(distanceMeters || 0)}m / allowed {effectiveAllowedRadius}m)
                 </Text>
               ) : locationState.status === 'OUTSIDE_GEOFENCE' ? (
                 <Text style={[styles.actionSubtitleText, { color: colors.warning }]}>
-                  ⚠ Outside store geofence ({Math.round(distanceMeters || 0)}m / allowed {config.allowedRadiusMeters}m)
+                  ⚠ Outside {branchGeofence.branch.branchName} geofence ({Math.round(distanceMeters || 0)}m / allowed {effectiveAllowedRadius}m)
                 </Text>
               ) : (
                 <Text style={[styles.actionSubtitleText, { color: colors.textSecondary }]}>
@@ -945,6 +1070,27 @@ export const AttendanceScreen: React.FC<{ navigation?: any }> = ({ navigation })
           </View>
 
           {/* Collapsible Technical Details for Diagnostics / Acceptance Verification */}
+          {(locationState.status === 'LOCATION_DISABLED' || locationState.status === 'PERMISSION_DENIED') && (
+            <TouchableOpacity
+              style={[
+                styles.diagToggleRow,
+                { borderTopColor: colors.border, justifyContent: 'space-between' },
+              ]}
+              onPress={() =>
+                locationState.status === 'LOCATION_DISABLED'
+                  ? LocationService.openLocationSettings()
+                  : LocationService.openAppSettings()
+              }
+              activeOpacity={0.7}
+            >
+              <Text style={[styles.diagToggleText, { color: colors.danger, fontWeight: '600' }]}>
+                {locationState.status === 'LOCATION_DISABLED'
+                  ? 'Location Services Off — Tap to Enable GPS'
+                  : 'Location Permission Needed — Tap to Open Settings'}
+              </Text>
+            </TouchableOpacity>
+          )}
+
           <TouchableOpacity
             style={[styles.diagToggleRow, { borderTopColor: colors.border }]}
             onPress={() => setShowDiagnostics(!showDiagnostics)}

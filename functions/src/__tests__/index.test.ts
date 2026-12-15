@@ -80,8 +80,8 @@ describe('Phase 1: Secure Firebase Staff Account Provisioning', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
-    db = (admin.firestore as any)();
-    auth = (admin.auth as any)();
+    db = (admin as any).firestore();
+    auth = (admin as any).auth();
   });
 
   describe('normalizePhone', () => {

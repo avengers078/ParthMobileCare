@@ -17,6 +17,7 @@ export interface DeviceChangeRequest {
   newDevicePublicKey: string;
   newDeviceModel: string;
   newDevicePlatform: string;
+  requestKind?: 'device' | 'face_recovery';
   reason: string;
   status: DeviceChangeRequestStatus;
   createdAt: string;
@@ -24,6 +25,22 @@ export interface DeviceChangeRequest {
   reviewedBy?: string;
   reviewedByName?: string;
   rejectionReason?: string;
+  _syncedAt?: string;
+}
+
+export interface Branch {
+  id: string;
+  branchName: string;
+  completeAddress: string;
+  city: string;
+  state: string;
+  pinCode: string;
+  latitude?: number;
+  longitude?: number;
+  allowedRadiusMeters?: number;
+  isActive: boolean;
+  createdAt?: string;
+  updatedAt?: string;
   _syncedAt?: string;
 }
 
@@ -36,6 +53,10 @@ export interface User {
   designation: string;
   avatarUrl?: string;
   joinedDate: string;
+  currentAddress?: string;
+  dateOfBirth?: string;
+  branchId?: string;
+  updatedAt?: string;
   basicSalary: number;
   monthlyTarget: number;
   isActive: boolean;
@@ -102,6 +123,8 @@ export interface AttendanceRecord {
   verificationMethod?: 'face_recognition' | 'manual_override';
   faceVerificationScore?: number;
   deviceId?: string;
+  branchId?: string;
+  branchName?: string;
   isCorrected?: boolean;
   correctionReason?: string;
 }
@@ -218,6 +241,7 @@ export interface SecondHandPurchase {
   purchaseAmount: number;
   devicePhotos?: string[];
   deviceInspectionPhotos?: string[];
+  inspectionExceptionReason?: string;
   billImageUri?: string;
   digitalSignatureUri?: string;
   purchaseDate: string;
@@ -241,6 +265,10 @@ export interface SecondHandSale {
   rawAadhaarNumber?: string;
   aadhaarPhotoUri?: string;
   aadhaarPhotoPublicId?: string;
+  aadhaarFrontUri?: string;
+  aadhaarBackUri?: string;
+  aadhaarFrontPublicId?: string;
+  aadhaarBackPublicId?: string;
   buyerPhotoUri?: string;
   brand: string;
   model: string;
@@ -276,6 +304,10 @@ export interface SecondHandSaleKycRecord {
   rawAadhaarNumber?: string;
   aadhaarPhotoUri?: string;
   aadhaarPhotoPublicId?: string;
+  aadhaarFrontUri?: string;
+  aadhaarBackUri?: string;
+  aadhaarFrontPublicId?: string;
+  aadhaarBackPublicId?: string;
   buyerPhotoUri?: string;
   digitalSignatureUri?: string;
   recordedByStaffId: string;
@@ -296,6 +328,12 @@ export interface SalesTarget {
   achievedUnits: number;
   incentivePercent: number;
   calculatedIncentive: number;
+  incentiveStatus?: 'pending' | 'approved' | 'rejected';
+  incentiveRuleType?: 'percentage_of_sales' | 'unconfigured';
+  approvedBy?: string;
+  approvedAt?: string;
+  branchId?: string;
+  updatedAt?: string;
 }
 
 export interface SalarySlip {
@@ -303,22 +341,41 @@ export interface SalarySlip {
   staffId: string;
   staffName: string;
   designation: string;
+  branchId?: string;
+  branchName?: string;
   month: string;
   monthKey: string;
   basicSalary: number;
   salesIncentive: number;
+  incentivePercent?: number;
+  incentiveBreakdown?: string;
   attendanceBonus: number;
+  additions?: number;
+  additionReason?: string;
   deductions: number;
+  deductionReason?: string;
   netSalary: number;
   totalWorkingDays: number;
   presentDays: number;
   lateDays: number;
   salesAchieved: number;
   generatedDate: string;
+  status?: 'draft' | 'approved' | 'paid';
+  approvedAt?: string;
+  approvedBy?: string;
+  approvedByName?: string;
   isPaid: boolean;
   paidDate?: string;
+  paymentDate?: string;
   paymentMethod?: string;
   transactionRef?: string;
+  paymentReference?: string;
+  paymentNotes?: string;
+  paidByAdminId?: string;
+  paidByAdminName?: string;
+  reversalReason?: string;
+  reversedAt?: string;
+  reversedBy?: string;
 }
 
 export interface AppNotification {
@@ -341,6 +398,14 @@ export interface AppNotification {
   readBy?: string[];
   updatedAt?: string;
   _syncedAt?: string;
+  pushDelivery?: {
+    status: 'sent' | 'partial' | 'no_tokens' | 'failed' | 'pending_deployment';
+    sentAt?: string;
+    totalTokens?: number;
+    successCount?: number;
+    failureCount?: number;
+    invalidTokensRemoved?: number;
+  };
 }
 
 export interface StaffInvitation {
@@ -353,10 +418,14 @@ export interface StaffInvitation {
   designation: string;
   basicSalary: number;
   monthlyTarget: number;
+  currentAddress?: string;
+  dateOfBirth?: string;
+  branchId?: string;
   createdBy: string;
   createdByName: string;
   createdAt: string;
   expiresAt: string;
+  expiresAtTimestamp?: any;
   status: 'pending' | 'accepted' | 'revoked' | 'expired';
   acceptedAt?: string;
   acceptedByUid?: string;

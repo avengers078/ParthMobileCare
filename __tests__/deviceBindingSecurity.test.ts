@@ -91,6 +91,7 @@ describe('Phase 1: Secure Device Registration & Binding', () => {
     role: 'staff',
     designation: 'Sales Executive',
     joinedDate: '2026-01-01',
+    branchId: 'branch_1',
     basicSalary: 22000,
     monthlyTarget: 250000,
     isActive: true,
@@ -102,6 +103,21 @@ describe('Phase 1: Secure Device Registration & Binding', () => {
     mockKeychainStore.clear();
     StorageService.clearMemoryCache();
     await AsyncStorage.clear();
+    const { FirestoreSyncService } = require('../src/services/firestoreSync');
+    jest.spyOn(FirestoreSyncService, 'fetchBranches').mockResolvedValue([
+      {
+        id: 'branch_1',
+        branchName: 'Main Branch',
+        completeAddress: 'Shop 4',
+        city: 'Surat',
+        state: 'Gujarat',
+        pinCode: '395001',
+        latitude: mockShopConfig.latitude,
+        longitude: mockShopConfig.longitude,
+        allowedRadiusMeters: mockShopConfig.allowedRadiusMeters,
+        isActive: true,
+      },
+    ]);
     await DeviceSecurityService.resetLocalDeviceCredentials();
     await StorageService.saveFaceTemplate({
       id: 'tmpl_staff_test_101',

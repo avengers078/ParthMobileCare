@@ -29,8 +29,13 @@ describe('Theme Architecture & Mode Selection', () => {
     expect(THEME_COLORS.dark.text).toBe('#F9FAFB');
   });
 
-  it('switches between Light, Dark, and System Default and persists preference', async () => {
+  beforeEach(async () => {
+    await AsyncStorage.clear();
+  });
+
+  it('defaults to Light Mode on fresh install and switches/persists Light, Dark, and System', async () => {
     let capturedContext: any = null;
+    let renderer: any;
 
     const TestComponent = () => {
       capturedContext = useTheme();
@@ -38,15 +43,17 @@ describe('Theme Architecture & Mode Selection', () => {
     };
 
     await ReactTestRenderer.act(async () => {
-      ReactTestRenderer.create(
+      renderer = ReactTestRenderer.create(
         <ThemeProvider>
           <TestComponent />
         </ThemeProvider>
       );
     });
 
-    // Default mode is system
-    expect(capturedContext.themeMode).toBe('system');
+    // Default mode is light
+    expect(capturedContext.themeMode).toBe('light');
+    expect(capturedContext.isDark).toBe(false);
+    expect(capturedContext.colors.card).toBe(THEME_COLORS.light.card);
 
     // Switch to dark
     await ReactTestRenderer.act(async () => {
@@ -60,7 +67,7 @@ describe('Theme Architecture & Mode Selection', () => {
     const saved = await AsyncStorage.getItem('@pmc_theme_mode');
     expect(saved).toBe('dark');
 
-    // Switch to light
+    // Switch back to light
     await ReactTestRenderer.act(async () => {
       capturedContext.setThemeMode('light');
     });
@@ -80,6 +87,38 @@ describe('Theme Architecture & Mode Selection', () => {
     expect(capturedContext.themeMode).toBe('system');
     const savedSystem = await AsyncStorage.getItem('@pmc_theme_mode');
     expect(savedSystem).toBe('system');
+
+    await ReactTestRenderer.act(async () => {
+      renderer.unmount();
+    });
+  });
+
+  it('preserves existing saved Dark Mode preference across app restart', async () => {
+    await AsyncStorage.setItem('@pmc_theme_mode', 'dark');
+    let capturedContext: any = null;
+    let renderer: any;
+
+    const TestComponent = () => {
+      capturedContext = useTheme();
+      return null;
+    };
+
+    await ReactTestRenderer.act(async () => {
+      renderer = ReactTestRenderer.create(
+        <ThemeProvider>
+          <TestComponent />
+        </ThemeProvider>
+      );
+    });
+
+    expect(capturedContext.themeMode).toBe('dark');
+    expect(capturedContext.isDark).toBe(true);
+    expect(capturedContext.colors.card).toBe(THEME_COLORS.dark.card);
+    expect(await AsyncStorage.getItem('@pmc_theme_mode')).toBe('dark');
+
+    await ReactTestRenderer.act(async () => {
+      renderer.unmount();
+    });
   });
 });
 

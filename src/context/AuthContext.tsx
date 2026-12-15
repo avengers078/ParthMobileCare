@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useEffect, useRef, useState, useCallback, useMemo } from 'react';
+import { AppState } from 'react-native';
 import {
   EmailAuthProvider,
   onAuthStateChanged,
@@ -14,6 +15,7 @@ import { User, UserRole, AuthStatus, StaffRegistrationDraft } from '../types';
 import FirebaseService from '../services/firebase';
 import { FirestoreSyncService } from '../services/firestoreSync';
 import { StorageService } from '../services/storageService';
+import { NotificationService } from '../services/notificationService';
 import { getTodayDateString } from '../utils/format';
 
 interface AuthContextType {
@@ -312,6 +314,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const attachProfileListener = (uid: string) => {
     try {
+      cleanupProfileListener();
       const userDocRef = doc(FirebaseService.getFirestore(), 'users', uid);
       profileUnsubscribeRef.current = onSnapshot(
         userDocRef,
@@ -469,6 +472,29 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, [setupAuthSubscription]);
 
+  const currentUserRef = useRef<User | null>(currentUser);
+  currentUserRef.current = currentUser;
+
+  // Refresh auth token and sync cloud data when app returns from background
+  useEffect(() => {
+    if (!currentUser?.id || authStatus !== 'approved_staff') return;
+    if (!AppState || typeof AppState.addEventListener !== 'function') return;
+    const subscription = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        const authUser = FirebaseService.getAuth()?.currentUser;
+        if (authUser) {
+          authUser.getIdToken(false).catch(() => {});
+        }
+        if (currentUserRef.current) {
+          FirestoreSyncService.pullAllCloudToLocal(currentUserRef.current).catch((e) =>
+            console.warn('[AuthContext] Resume sync warning:', e)
+          );
+        }
+      }
+    });
+    return () => subscription?.remove?.();
+  }, [currentUser?.id, authStatus]);
+
   const retryAuth = useCallback(() => {
     setupAuthSubscription();
   }, [setupAuthSubscription]);
@@ -497,6 +523,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const logout = useCallback(async () => {
     cleanupProfileListener();
+    await NotificationService.unregisterDeviceToken(currentUserRef.current?.id).catch(() => {});
     await signOut(FirebaseService.getAuth()).catch(() => {});
     await StorageService.clearSensitiveUserData();
     setCurrentUser(null);
@@ -507,8 +534,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const updateUserProfile = useCallback(async (updated: Partial<User>) => {
     if (!currentUser) return;
-    const modified: User = { ...currentUser, ...updated, id: currentUser.id };
-    await StorageService.saveUser(modified);
+    const nowIso = new Date().toISOString();
+    const allowedSelfKeys: Array<keyof User> = ['name', 'phone', 'avatarUrl', 'currentAddress'];
+    const remotePatch: Record<string, any> = { updatedAt: nowIso };
+    for (const key of allowedSelfKeys) {
+      if (updated[key] !== undefined && updated[key] !== null) {
+        remotePatch[key] = updated[key];
+      }
+    }
+
+    const modified: User = { ...currentUser, ...updated, updatedAt: nowIso, id: currentUser.id };
+    await StorageService.saveUser(modified, false);
+    await FirestoreSyncService.syncDocument('users', currentUser.id, remotePatch);
     setCurrentUser(modified);
     await refreshUsers();
   }, [currentUser, refreshUsers]);

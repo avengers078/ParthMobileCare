@@ -260,7 +260,11 @@ export const FaceMonitoringModal: React.FC<FaceMonitoringModalProps> = ({
   const filteredStaff = staffList.filter(staff => {
     const tmpl = templatesMap[staff.id];
     const status: FaceEnrollmentStatus = tmpl
-      ? (tmpl.approvalStatus === 'pending' ? 'pending_approval' : (tmpl.approvalStatus || 'approved'))
+      ? (tmpl.approvalStatus === 'pending'
+          ? 'pending_approval'
+          : tmpl.approvalStatus === 'recovery_unsubmitted'
+          ? 'not_enrolled'
+          : (tmpl.approvalStatus || 'approved'))
       : (staff.faceEnrollmentStatus || 'not_enrolled');
 
     // Status filter
@@ -404,7 +408,11 @@ export const FaceMonitoringModal: React.FC<FaceMonitoringModalProps> = ({
             renderItem={({ item }) => {
               const tmpl = templatesMap[item.id];
               const status: FaceEnrollmentStatus = tmpl
-                ? (tmpl.approvalStatus === 'pending' ? 'pending_approval' : (tmpl.approvalStatus || 'approved'))
+                ? (tmpl.approvalStatus === 'pending'
+                    ? 'pending_approval'
+                    : tmpl.approvalStatus === 'recovery_unsubmitted'
+                    ? 'not_enrolled'
+                    : (tmpl.approvalStatus || 'approved'))
                 : (item.faceEnrollmentStatus || 'not_enrolled');
               const failedAttempts = item.failedVerificationAttempts || 0;
 

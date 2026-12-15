@@ -43,6 +43,7 @@ import {
 import { User, UserRole, SalesTarget, FaceEnrollmentStatus } from '../types';
 import { StorageService } from '../services/storageService';
 import { StaffPerformanceService } from '../services/staffPerformanceService';
+import { calculateSalesIncentive } from '../utils/payrollUtils';
 import { StaffProvisioningService } from '../services/staffProvisioningService';
 import { AuditService } from '../services/auditService';
 import { formatCurrency, getTodayDateString } from '../utils/format';
@@ -120,6 +121,8 @@ export const StaffManagementScreen: React.FC<StaffManagementScreenProps> = ({ na
     templates.forEach(t => {
       const status: FaceEnrollmentStatus = t.approvalStatus === 'pending'
         ? 'pending_approval'
+        : t.approvalStatus === 'recovery_unsubmitted'
+        ? 'not_enrolled'
         : (t.approvalStatus || (t.status === 'active' ? 'approved' : 'not_enrolled'));
       tmplMap[t.userId] = status;
       if (status === 'pending_approval') pendingCount++;
@@ -255,8 +258,9 @@ export const StaffManagementScreen: React.FC<StaffManagementScreenProps> = ({ na
         achievedAmount: 0,
         targetUnits: 15,
         achievedUnits: 0,
-        incentivePercent: 2.0,
+        incentivePercent: 0,
         calculatedIncentive: 0,
+        incentiveRuleType: 'unconfigured',
       });
 
       setAddModalVisible(false);
@@ -407,6 +411,11 @@ export const StaffManagementScreen: React.FC<StaffManagementScreenProps> = ({ na
     const currentTgt = targetsMap[selectedStaff.id];
     const monthKey = getTodayDateString().substring(0, 7);
 
+    const rawPercent = parseFloat(incentivePercent);
+    const safePercent = Number.isFinite(rawPercent) ? Math.max(0, rawPercent) : 0;
+    const ruleType = safePercent > 0 ? 'percentage_of_sales' : 'unconfigured';
+    const calc = calculateSalesIncentive(currentTgt?.achievedAmount || 0, safePercent, ruleType);
+
     const updatedTgt: SalesTarget = {
       id: currentTgt?.id || `target_${selectedStaff.id}_${monthKey}`,
       staffId: selectedStaff.id,
@@ -416,10 +425,9 @@ export const StaffManagementScreen: React.FC<StaffManagementScreenProps> = ({ na
       achievedAmount: currentTgt?.achievedAmount || 0,
       targetUnits: parseInt(targetUnits, 10) || 15,
       achievedUnits: currentTgt?.achievedUnits || 0,
-      incentivePercent: parseFloat(incentivePercent) || 2.0,
-      calculatedIncentive: Math.round(
-        ((currentTgt?.achievedAmount || 0) * (parseFloat(incentivePercent) || 2.0)) / 100
-      ),
+      incentivePercent: safePercent,
+      calculatedIncentive: calc.amount,
+      incentiveRuleType: ruleType,
     };
 
     await StaffPerformanceService.updateStaffTarget(updatedTgt);

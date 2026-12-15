@@ -36,6 +36,7 @@
  */
 
 import { describe, it, before, after, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
 import {
   initializeTestEnvironment,
   assertFails,
@@ -44,7 +45,7 @@ import {
 import * as fs from 'fs';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
-import { doc, getDoc, setDoc, updateDoc, deleteDoc, collection, query, where, orderBy, limit, getDocs } from 'firebase/firestore';
+import { doc, getDoc, setDoc, updateDoc, deleteDoc, collection, query, where, orderBy, limit, getDocs, arrayUnion, arrayRemove, runTransaction, Timestamp } from 'firebase/firestore';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -740,6 +741,129 @@ describe('Firestore Rules Real Emulator Acceptance Tests', () => {
         reason: 'Upgraded my phone to Pixel 9',
         status: 'pending',
         createdAt: '2026-11-04T12:00:00Z',
+      }));
+    });
+
+    it('25b. Staff can submit Device Binding request with explicit requestKind="device" and Face Recovery with requestKind="face_recovery" (coexistence) -> ALLOW', async () => {
+      const staffContext = testEnv.authenticatedContext('staff_ramesh', {
+        email: 'ramesh@parthmobile.com',
+      });
+      const db = staffContext.firestore();
+
+      await assertSucceeds(setDoc(doc(db, 'device_change_requests/dcr_staff_ramesh_002'), {
+        id: 'dcr_staff_ramesh_002',
+        userId: 'staff_ramesh',
+        userName: 'Ramesh Patel',
+        userEmail: 'ramesh@parthmobile.com',
+        newDeviceId: 'dev_ramesh_new_456',
+        newDeviceModel: 'Pixel 9',
+        newDevicePlatform: 'android',
+        newDevicePublicKey: 'MIIBIjANBgkqhkiG9w0BAQEFA...',
+        requestKind: 'device',
+        reason: 'Reinstalled app on Pixel 9',
+        status: 'pending',
+        createdAt: '2026-11-04T12:05:00Z',
+      }));
+
+      await assertSucceeds(setDoc(doc(db, 'device_change_requests/fcr_staff_ramesh_003'), {
+        id: 'fcr_staff_ramesh_003',
+        userId: 'staff_ramesh',
+        userName: 'Ramesh Patel',
+        userEmail: 'ramesh@parthmobile.com',
+        newDeviceId: 'dev_ramesh_new_456',
+        newDeviceModel: 'Pixel 9',
+        newDevicePlatform: 'android',
+        newDevicePublicKey: 'MIIBIjANBgkqhkiG9w0BAQEFA...',
+        requestKind: 'face_recovery',
+        reason: '[Face Recovery] Staff re-enrolled face template after reinstall',
+        status: 'pending',
+        createdAt: '2026-11-04T12:06:00Z',
+      }));
+    });
+
+    it('25c. Invalid requestKind in device_change_requests -> DENY', async () => {
+      const staffContext = testEnv.authenticatedContext('staff_ramesh', {
+        email: 'ramesh@parthmobile.com',
+      });
+      const db = staffContext.firestore();
+
+      await assertFails(setDoc(doc(db, 'device_change_requests/dcr_staff_ramesh_bad_kind'), {
+        id: 'dcr_staff_ramesh_bad_kind',
+        userId: 'staff_ramesh',
+        userName: 'Ramesh Patel',
+        userEmail: 'ramesh@parthmobile.com',
+        newDeviceId: 'dev_ramesh_new_456',
+        newDeviceModel: 'Pixel 9',
+        newDevicePlatform: 'android',
+        newDevicePublicKey: 'MIIBIjANBgkqhkiG9w0BAQEFA...',
+        requestKind: 'admin_override',
+        reason: 'Invalid kind',
+        status: 'pending',
+        createdAt: '2026-11-04T12:07:00Z',
+      }));
+    });
+
+    it('25d. Missing required fields in device_change_requests -> DENY', async () => {
+      const staffContext = testEnv.authenticatedContext('staff_ramesh', {
+        email: 'ramesh@parthmobile.com',
+      });
+      const db = staffContext.firestore();
+
+      await assertFails(setDoc(doc(db, 'device_change_requests/dcr_staff_ramesh_missing'), {
+        id: 'dcr_staff_ramesh_missing',
+        userId: 'staff_ramesh',
+        userName: 'Ramesh Patel',
+        userEmail: 'ramesh@parthmobile.com',
+        requestKind: 'device',
+        status: 'pending',
+        createdAt: '2026-11-04T12:08:00Z',
+      }));
+    });
+
+    it('25e. Unauthenticated creation in device_change_requests -> DENY', async () => {
+      const unauthDb = testEnv.unauthenticatedContext().firestore();
+
+      await assertFails(setDoc(doc(unauthDb, 'device_change_requests/dcr_unauth_001'), {
+        id: 'dcr_unauth_001',
+        userId: 'staff_ramesh',
+        userName: 'Ramesh Patel',
+        userEmail: 'ramesh@parthmobile.com',
+        newDeviceId: 'dev_unauth',
+        newDeviceModel: 'Pixel 9',
+        newDevicePlatform: 'android',
+        newDevicePublicKey: 'pk_unauth',
+        requestKind: 'device',
+        reason: 'Unauthenticated attempt',
+        status: 'pending',
+        createdAt: '2026-11-04T12:09:00Z',
+      }));
+    });
+
+    it('25f. Staff cannot approve their own device_change_requests doc -> DENY', async () => {
+      const staffContext = testEnv.authenticatedContext('staff_ramesh', {
+        email: 'ramesh@parthmobile.com',
+      });
+      const db = staffContext.firestore();
+
+      await assertSucceeds(setDoc(doc(db, 'device_change_requests/dcr_staff_ramesh_self'), {
+        id: 'dcr_staff_ramesh_self',
+        userId: 'staff_ramesh',
+        userName: 'Ramesh Patel',
+        userEmail: 'ramesh@parthmobile.com',
+        newDeviceId: 'dev_ramesh_new_456',
+        newDeviceModel: 'Pixel 9',
+        newDevicePlatform: 'android',
+        newDevicePublicKey: 'MIIBIjANBgkqhkiG9w0BAQEFA...',
+        requestKind: 'device',
+        reason: 'Self approval test',
+        status: 'pending',
+        createdAt: '2026-11-04T12:10:00Z',
+      }));
+
+      await assertFails(updateDoc(doc(db, 'device_change_requests/dcr_staff_ramesh_self'), {
+        status: 'approved',
+        reviewedBy: 'staff_ramesh',
+        reviewedAt: '2026-11-04T12:11:00Z',
       }));
     });
   });
@@ -1843,6 +1967,1477 @@ describe('Firestore Rules Real Emulator Acceptance Tests', () => {
 
       await assertFails(updateDoc(doc(db, 'notifications/notif_rejected_own'), {
         read: true,
+      }));
+    });
+  });
+
+  describe('FCM Token Registration & Profile Update Tests', () => {
+    it('79. Staff can register their own FCM token (fcmTokens + lastDeviceRegistration) -> ALLOW', async () => {
+      const staffContext = testEnv.authenticatedContext('staff_ramesh', {
+        email: 'ramesh@parthmobile.com',
+      });
+      const db = staffContext.firestore();
+
+      await assertSucceeds(updateDoc(doc(db, 'users/staff_ramesh'), {
+        fcmTokens: arrayUnion('fcm_token_ramesh_device_1'),
+        lastDeviceRegistration: '2026-12-04T08:00:00.000Z',
+      }));
+
+      // Up to 10 valid tokens is allowed
+      await assertSucceeds(updateDoc(doc(db, 'users/staff_ramesh'), {
+        fcmTokens: ['t1', 't2', 't3', 't4', 't5', 't6', 't7', 't8', 't9', 't10'],
+        lastDeviceRegistration: '2026-12-04T08:00:00.000Z',
+      }));
+    });
+
+    it('80. Staff can remove their own FCM token -> ALLOW', async () => {
+      await testEnv.withSecurityRulesDisabled(async (context: any) => {
+        const db = context.firestore();
+        await updateDoc(doc(db, 'users/staff_ramesh'), {
+          fcmTokens: ['fcm_token_ramesh_device_1', 'fcm_token_ramesh_device_2'],
+          lastDeviceRegistration: '2026-12-04T08:00:00.000Z',
+        });
+      });
+
+      const staffContext = testEnv.authenticatedContext('staff_ramesh', {
+        email: 'ramesh@parthmobile.com',
+      });
+      const db = staffContext.firestore();
+
+      await assertSucceeds(updateDoc(doc(db, 'users/staff_ramesh'), {
+        fcmTokens: arrayRemove('fcm_token_ramesh_device_1'),
+      }));
+    });
+
+    it('81. Staff cannot update another user FCM tokens -> DENY', async () => {
+      const staffContext = testEnv.authenticatedContext('staff_ramesh', {
+        email: 'ramesh@parthmobile.com',
+      });
+      const db = staffContext.firestore();
+
+      await assertFails(updateDoc(doc(db, 'users/staff_suresh'), {
+        fcmTokens: arrayUnion('hijacked_fcm_token'),
+        lastDeviceRegistration: '2026-12-04T08:00:00.000Z',
+      }));
+    });
+
+    it('82. Staff cannot modify protected account fields (role, isActive, basicSalary, monthlyTarget) while updating tokens -> DENY', async () => {
+      const staffContext = testEnv.authenticatedContext('staff_ramesh', {
+        email: 'ramesh@parthmobile.com',
+      });
+      const db = staffContext.firestore();
+
+      await assertFails(updateDoc(doc(db, 'users/staff_ramesh'), {
+        fcmTokens: arrayUnion('fcm_token_ramesh_1'),
+        role: 'admin',
+      }));
+
+      await assertFails(updateDoc(doc(db, 'users/staff_ramesh'), {
+        fcmTokens: arrayUnion('fcm_token_ramesh_1'),
+        isActive: false,
+      }));
+
+      await assertFails(updateDoc(doc(db, 'users/staff_ramesh'), {
+        fcmTokens: arrayUnion('fcm_token_ramesh_1'),
+        basicSalary: 999999,
+      }));
+
+      await assertFails(updateDoc(doc(db, 'users/staff_ramesh'), {
+        fcmTokens: arrayUnion('fcm_token_ramesh_1'),
+        monthlyTarget: 1000000,
+      }));
+    });
+
+    it('83. Invalid fcmTokens (non-list, empty/non-string/whitespace entries, > 10 entries) are rejected -> DENY', async () => {
+      const staffContext = testEnv.authenticatedContext('staff_ramesh', {
+        email: 'ramesh@parthmobile.com',
+      });
+      const db = staffContext.firestore();
+
+      // Non-list fcmTokens
+      await assertFails(updateDoc(doc(db, 'users/staff_ramesh'), {
+        fcmTokens: 'not_a_list',
+        lastDeviceRegistration: '2026-12-04T08:00:00.000Z',
+      }));
+
+      // Empty string token
+      await assertFails(updateDoc(doc(db, 'users/staff_ramesh'), {
+        fcmTokens: [''],
+        lastDeviceRegistration: '2026-12-04T08:00:00.000Z',
+      }));
+
+      // Non-string token (number)
+      await assertFails(updateDoc(doc(db, 'users/staff_ramesh'), {
+        fcmTokens: [123],
+        lastDeviceRegistration: '2026-12-04T08:00:00.000Z',
+      }));
+
+      // Non-string token mixed with valid token
+      await assertFails(updateDoc(doc(db, 'users/staff_ramesh'), {
+        fcmTokens: ['valid_token_1', 123],
+        lastDeviceRegistration: '2026-12-04T08:00:00.000Z',
+      }));
+
+      // Whitespace-containing token
+      await assertFails(updateDoc(doc(db, 'users/staff_ramesh'), {
+        fcmTokens: ['token with spaces'],
+        lastDeviceRegistration: '2026-12-04T08:00:00.000Z',
+      }));
+
+      // Oversized list (> 10 entries)
+      await assertFails(updateDoc(doc(db, 'users/staff_ramesh'), {
+        fcmTokens: ['t1', 't2', 't3', 't4', 't5', 't6', 't7', 't8', 't9', 't10', 't11'],
+        lastDeviceRegistration: '2026-12-04T08:00:00.000Z',
+      }));
+    });
+
+    it('84. Valid ISO-8601 lastDeviceRegistration succeeds and invalid timestamps are rejected -> ALLOW / DENY', async () => {
+      const staffContext = testEnv.authenticatedContext('staff_ramesh', {
+        email: 'ramesh@parthmobile.com',
+      });
+      const db = staffContext.firestore();
+
+      // Valid ISO-8601 UTC timestamp (with and without fractional seconds)
+      await assertSucceeds(updateDoc(doc(db, 'users/staff_ramesh'), {
+        fcmTokens: ['fcm_token_valid_1'],
+        lastDeviceRegistration: '2026-12-04T08:00:00.000Z',
+      }));
+      await assertSucceeds(updateDoc(doc(db, 'users/staff_ramesh'), {
+        fcmTokens: ['fcm_token_valid_1'],
+        lastDeviceRegistration: '2026-12-04T08:00:00Z',
+      }));
+
+      // Invalid timestamp formats
+      await assertFails(updateDoc(doc(db, 'users/staff_ramesh'), {
+        fcmTokens: ['t1'],
+        lastDeviceRegistration: 'not-a-timestamp',
+      }));
+
+      await assertFails(updateDoc(doc(db, 'users/staff_ramesh'), {
+        fcmTokens: ['t1'],
+        lastDeviceRegistration: '',
+      }));
+
+      await assertFails(updateDoc(doc(db, 'users/staff_ramesh'), {
+        fcmTokens: ['t1'],
+        lastDeviceRegistration: 'x'.repeat(65),
+      }));
+    });
+
+    it('85. Existing user profile updates without FCM fields continue to work -> ALLOW', async () => {
+      const staffContext = testEnv.authenticatedContext('staff_suresh', {
+        email: 'suresh@parthmobile.com',
+      });
+      const db = staffContext.firestore();
+
+      await assertSucceeds(updateDoc(doc(db, 'users/staff_suresh'), {
+        name: 'Suresh Kumar Updated',
+        phone: '9876543211',
+        avatarUrl: 'https://example.com/avatar.png',
+      }));
+    });
+
+    it('86. Existing Admin permissions remain unchanged -> ALLOW', async () => {
+      const adminContext = testEnv.authenticatedContext('admin_user', {
+        email: 'admin@parthmobile.com',
+        role: 'admin',
+      });
+      const db = adminContext.firestore();
+
+      await assertSucceeds(updateDoc(doc(db, 'users/staff_ramesh'), {
+        basicSalary: 28000,
+        monthlyTarget: 350000,
+        fcmTokens: arrayUnion('admin_managed_token'),
+      }));
+    });
+  });
+
+  describe('Branch Management & Extended Staff Registration Fields', () => {
+    const validBranchPayload = {
+      id: 'branch_1',
+      branchName: 'Parth Mobile Care - Main',
+      completeAddress: 'Shop 12, Ground Floor, City Center Mall',
+      city: 'Ahmedabad',
+      state: 'Gujarat',
+      pinCode: '380001',
+      isActive: true,
+      createdAt: '2026-12-04T10:00:00Z',
+      updatedAt: '2026-12-04T10:00:00Z',
+    };
+
+    const inactiveBranchPayload = {
+      id: 'branch_3',
+      branchName: 'Parth Mobile Care - Old Branch',
+      completeAddress: 'Shop 3, Old Market Road',
+      city: 'Surat',
+      state: 'Gujarat',
+      pinCode: '395001',
+      isActive: false,
+      createdAt: '2026-01-01T10:00:00Z',
+      updatedAt: '2026-12-01T10:00:00Z',
+    };
+
+    it('87. Admin can create, update, and delete branch_1..branch_3 records; invalid branch payloads fail -> ALLOW / DENY', async () => {
+      const adminContext = testEnv.authenticatedContext('admin_user', {
+        email: 'admin@parthmobile.com',
+        role: 'admin',
+      });
+      const db = adminContext.firestore();
+
+      await assertSucceeds(setDoc(doc(db, 'branches/branch_1'), validBranchPayload));
+      await assertSucceeds(updateDoc(doc(db, 'branches/branch_1'), {
+        branchName: 'Parth Mobile Care - Flagship',
+        updatedAt: '2026-12-04T12:00:00Z',
+      }));
+
+      // Invalid pinCode (not 6 digits)
+      await assertFails(setDoc(doc(db, 'branches/branch_2'), {
+        ...validBranchPayload,
+        id: 'branch_2',
+        pinCode: '3800',
+      }));
+
+      await assertSucceeds(deleteDoc(doc(db, 'branches/branch_1')));
+    });
+
+    it('88. Staff can read only their assigned branch and cannot list all branches or create/update/delete branches -> ALLOW / DENY', async () => {
+      await testEnv.withSecurityRulesDisabled(async (context: any) => {
+        const adminDb = context.firestore();
+        await setDoc(doc(adminDb, 'branches/branch_1'), validBranchPayload);
+        await setDoc(doc(adminDb, 'branches/branch_2'), {
+          ...validBranchPayload,
+          id: 'branch_2',
+          branchName: 'Parth Mobile Care - Branch 2',
+        });
+        await setDoc(doc(adminDb, 'users/staff_ramesh'), {
+          id: 'staff_ramesh',
+          name: 'Ramesh Patel',
+          email: 'ramesh@parthmobile.com',
+          phone: '9876543210',
+          role: 'staff',
+          designation: 'Sales Executive',
+          joinedDate: '2026-01-01',
+          basicSalary: 20000,
+          monthlyTarget: 100000,
+          isActive: true,
+          branchId: 'branch_1',
+        });
+      });
+
+      const staffContext = testEnv.authenticatedContext('staff_ramesh', {
+        email: 'ramesh@parthmobile.com',
+      });
+      const db = staffContext.firestore();
+
+      await assertSucceeds(getDoc(doc(db, 'branches/branch_1')));
+      await assertFails(getDoc(doc(db, 'branches/branch_2')));
+      await assertFails(getDocs(collection(db, 'branches')));
+
+      await assertFails(setDoc(doc(db, 'branches/branch_2'), {
+        ...validBranchPayload,
+        id: 'branch_2',
+      }));
+      await assertFails(updateDoc(doc(db, 'branches/branch_1'), {
+        branchName: 'Hijacked Branch',
+      }));
+      await assertFails(deleteDoc(doc(db, 'branches/branch_1')));
+    });
+
+    it('89. Staff self-registration with valid active branchId, currentAddress, dateOfBirth succeeds; inactive or non-existent branchId fails -> ALLOW / DENY', async () => {
+      await testEnv.withSecurityRulesDisabled(async (context: any) => {
+        const adminDb = context.firestore();
+        await setDoc(doc(adminDb, 'branches/branch_1'), validBranchPayload);
+        await setDoc(doc(adminDb, 'branches/branch_3'), inactiveBranchPayload);
+      });
+
+      const newCandidate = testEnv.authenticatedContext('candidate_branch_1', {
+        email: 'candidate_branch_1@parthmobile.com',
+        email_verified: true,
+      });
+      const db1 = newCandidate.firestore();
+
+      await assertSucceeds(setDoc(doc(db1, 'users/candidate_branch_1'), {
+        ...getValidRegistrationPayload('candidate_branch_1', 'candidate_branch_1@parthmobile.com'),
+        branchId: 'branch_1',
+        currentAddress: '42 Satellite Road, Ahmedabad, Gujarat',
+        dateOfBirth: '1998-05-14',
+        updatedAt: '2026-12-04T12:00:00Z',
+      }));
+
+      // Inactive branchId -> DENY
+      const inactiveCandidate = testEnv.authenticatedContext('candidate_branch_2', {
+        email: 'candidate_branch_2@parthmobile.com',
+        email_verified: true,
+      });
+      await assertFails(setDoc(doc(inactiveCandidate.firestore(), 'users/candidate_branch_2'), {
+        ...getValidRegistrationPayload('candidate_branch_2', 'candidate_branch_2@parthmobile.com'),
+        branchId: 'branch_3',
+        currentAddress: '42 Satellite Road, Ahmedabad, Gujarat',
+        dateOfBirth: '1998-05-14',
+      }));
+
+      // Non-existent branchId -> DENY
+      const missingCandidate = testEnv.authenticatedContext('candidate_branch_3', {
+        email: 'candidate_branch_3@parthmobile.com',
+        email_verified: true,
+      });
+      await assertFails(setDoc(doc(missingCandidate.firestore(), 'users/candidate_branch_3'), {
+        ...getValidRegistrationPayload('candidate_branch_3', 'candidate_branch_3@parthmobile.com'),
+        branchId: 'branch_does_not_exist',
+        currentAddress: '42 Satellite Road, Ahmedabad, Gujarat',
+        dateOfBirth: '1998-05-14',
+      }));
+
+      // Invalid dateOfBirth format -> DENY
+      await assertFails(setDoc(doc(missingCandidate.firestore(), 'users/candidate_branch_3'), {
+        ...getValidRegistrationPayload('candidate_branch_3', 'candidate_branch_3@parthmobile.com'),
+        branchId: 'branch_1',
+        currentAddress: '42 Satellite Road, Ahmedabad, Gujarat',
+        dateOfBirth: '14-05-1998',
+      }));
+    });
+
+    it('90. Approved staff cannot modify branchId or dateOfBirth, can update currentAddress/updatedAt, while Admin can reassign branchId -> ALLOW / DENY', async () => {
+      await testEnv.withSecurityRulesDisabled(async (context: any) => {
+        const adminDb = context.firestore();
+        await setDoc(doc(adminDb, 'branches/branch_1'), validBranchPayload);
+        await setDoc(doc(adminDb, 'branches/branch_2'), {
+          ...validBranchPayload,
+          id: 'branch_2',
+          branchName: 'Parth Mobile Care - West',
+        });
+      });
+
+      const staffContext = testEnv.authenticatedContext('staff_ramesh', {
+        email: 'ramesh@parthmobile.com',
+      });
+      const staffDb = staffContext.firestore();
+
+      // Staff can update currentAddress and updatedAt
+      await assertSucceeds(updateDoc(doc(staffDb, 'users/staff_ramesh'), {
+        currentAddress: '101 Navrangpura, Ahmedabad, Gujarat',
+        updatedAt: '2026-12-04T12:30:00Z',
+      }));
+
+      // Staff cannot modify branchId
+      await assertFails(updateDoc(doc(staffDb, 'users/staff_ramesh'), {
+        branchId: 'branch_2',
+      }));
+
+      // Staff cannot modify dateOfBirth
+      await assertFails(updateDoc(doc(staffDb, 'users/staff_ramesh'), {
+        dateOfBirth: '1995-01-01',
+      }));
+
+      // Admin can reassign branchId and update dateOfBirth
+      const adminContext = testEnv.authenticatedContext('admin_user', {
+        email: 'admin@parthmobile.com',
+        role: 'admin',
+      });
+      await assertSucceeds(updateDoc(doc(adminContext.firestore(), 'users/staff_ramesh'), {
+        branchId: 'branch_2',
+        dateOfBirth: '1995-01-01',
+        updatedAt: '2026-12-04T12:45:00Z',
+      }));
+    });
+
+    it('91. Legacy staff profile updates without branchId/currentAddress/dateOfBirth continue to work -> ALLOW', async () => {
+      const staffContext = testEnv.authenticatedContext('staff_suresh', {
+        email: 'suresh@parthmobile.com',
+      });
+      const db = staffContext.firestore();
+
+      await assertSucceeds(updateDoc(doc(db, 'users/staff_suresh'), {
+        name: 'Suresh Kumar Legacy Update',
+        phone: '9876543222',
+      }));
+    });
+
+    it('92. Rejects branch_4, arbitrary branch IDs, and mismatched data.id !== branchId -> DENY', async () => {
+      const adminContext = testEnv.authenticatedContext('admin_user', {
+        email: 'admin@parthmobile.com',
+        role: 'admin',
+      });
+      const db = adminContext.firestore();
+
+      // 4th branch slot -> DENY
+      await assertFails(setDoc(doc(db, 'branches/branch_4'), {
+        ...validBranchPayload,
+        id: 'branch_4',
+      }));
+
+      // Arbitrary branch ID -> DENY
+      await assertFails(setDoc(doc(db, 'branches/branch_custom_123'), {
+        ...validBranchPayload,
+        id: 'branch_custom_123',
+      }));
+
+      // Mismatched id field -> DENY
+      await assertFails(setDoc(doc(db, 'branches/branch_2'), {
+        ...validBranchPayload,
+        id: 'branch_1',
+      }));
+    });
+
+    it('93. Inactive branch occupies its slot and cannot be bypassed by creating branch_4 -> DENY', async () => {
+      const adminContext = testEnv.authenticatedContext('admin_user', {
+        email: 'admin@parthmobile.com',
+        role: 'admin',
+      });
+      const db = adminContext.firestore();
+
+      await assertSucceeds(setDoc(doc(db, 'branches/branch_1'), validBranchPayload));
+      await assertSucceeds(setDoc(doc(db, 'branches/branch_2'), {
+        ...validBranchPayload,
+        id: 'branch_2',
+      }));
+      await assertSucceeds(setDoc(doc(db, 'branches/branch_3'), inactiveBranchPayload));
+
+      await assertFails(setDoc(doc(db, 'branches/branch_4'), {
+        ...validBranchPayload,
+        id: 'branch_4',
+      }));
+    });
+
+    it('94. Admin can create staff_invitations with currentAddress, dateOfBirth, and active branchId; inactive/missing branchId fails -> ALLOW / DENY', async () => {
+      await testEnv.withSecurityRulesDisabled(async (context: any) => {
+        const adminDb = context.firestore();
+        await setDoc(doc(adminDb, 'branches/branch_1'), validBranchPayload);
+        await setDoc(doc(adminDb, 'branches/branch_3'), inactiveBranchPayload);
+      });
+
+      const adminContext = testEnv.authenticatedContext('admin_user', {
+        email: 'admin@parthmobile.com',
+        role: 'admin',
+      });
+      const db = adminContext.firestore();
+      const futureDate = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+      const futureIso = futureDate.toISOString();
+      const futureTs = Timestamp.fromDate(futureDate);
+
+      await assertSucceeds(setDoc(doc(db, 'staff_invitations/PMC-INV-TEST-0001'), {
+        id: 'PMC-INV-TEST-0001',
+        token: 'PMC-INV-TEST-0001',
+        name: 'Invited Staff One',
+        email: 'invited1@parthmobile.com',
+        phone: '9876501234',
+        role: 'staff',
+        designation: 'Sales Executive',
+        basicSalary: 20000,
+        monthlyTarget: 200000,
+        currentAddress: '15 CG Road, Ahmedabad',
+        dateOfBirth: '1997-08-15',
+        branchId: 'branch_1',
+        createdBy: 'admin_user',
+        createdByName: 'Admin User',
+        createdAt: '2026-12-04T10:00:00Z',
+        expiresAt: futureIso,
+        expiresAtTimestamp: futureTs,
+        status: 'pending',
+      }));
+
+      // Inactive branchId -> DENY
+      await assertFails(setDoc(doc(db, 'staff_invitations/PMC-INV-TEST-0002'), {
+        id: 'PMC-INV-TEST-0002',
+        token: 'PMC-INV-TEST-0002',
+        name: 'Invited Staff Two',
+        email: 'invited2@parthmobile.com',
+        phone: '9876501235',
+        role: 'staff',
+        designation: 'Sales Executive',
+        currentAddress: '16 CG Road, Ahmedabad',
+        dateOfBirth: '1997-08-15',
+        branchId: 'branch_3',
+        createdBy: 'admin_user',
+        createdAt: '2026-12-04T10:00:00Z',
+        expiresAt: futureIso,
+        expiresAtTimestamp: futureTs,
+        status: 'pending',
+      }));
+    });
+
+    it('95. Invited staff can atomically accept their invitation via transaction, transferring profile fields -> ALLOW', async () => {
+      const futureDate = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+      const futureIso = futureDate.toISOString();
+      const futureTs = Timestamp.fromDate(futureDate);
+      await testEnv.withSecurityRulesDisabled(async (context: any) => {
+        const adminDb = context.firestore();
+        await setDoc(doc(adminDb, 'branches/branch_1'), validBranchPayload);
+        await setDoc(doc(adminDb, 'staff_invitations/PMC-INV-ACCEPT-01'), {
+          id: 'PMC-INV-ACCEPT-01',
+          token: 'PMC-INV-ACCEPT-01',
+          name: 'Neha Verma',
+          email: 'neha@parthmobile.com',
+          phone: '9876511111',
+          role: 'staff',
+          designation: 'Sales Executive',
+          basicSalary: 22000,
+          monthlyTarget: 250000,
+          currentAddress: '88 Prahlad Nagar, Ahmedabad',
+          dateOfBirth: '1999-03-21',
+          branchId: 'branch_1',
+          createdBy: 'admin_user',
+          createdAt: '2026-12-04T10:00:00Z',
+          expiresAt: futureIso,
+          expiresAtTimestamp: futureTs,
+          status: 'pending',
+        });
+      });
+
+      const invitedCtx = testEnv.authenticatedContext('staff_neha_uid', {
+        email: 'neha@parthmobile.com',
+      });
+      const db = invitedCtx.firestore();
+      const nowIso = new Date().toISOString();
+
+      await assertSucceeds(runTransaction(db, async (tx: any) => {
+        tx.set(doc(db, 'users/staff_neha_uid'), {
+          id: 'staff_neha_uid',
+          name: 'Neha Verma',
+          email: 'neha@parthmobile.com',
+          phone: '9876511111',
+          role: 'staff',
+          designation: 'Sales Executive',
+          currentAddress: '88 Prahlad Nagar, Ahmedabad',
+          dateOfBirth: '1999-03-21',
+          branchId: 'branch_1',
+          basicSalary: 0,
+          monthlyTarget: 0,
+          joinedDate: '2026-12-04',
+          updatedAt: nowIso,
+          isActive: true,
+          hasFaceRegistered: false,
+          faceEnrollmentStatus: 'not_enrolled',
+          createdBy: 'admin_user',
+          createdAt: nowIso,
+          passwordSetupStatus: 'completed',
+          invitationToken: 'PMC-INV-ACCEPT-01',
+        });
+        tx.update(doc(db, 'staff_invitations/PMC-INV-ACCEPT-01'), {
+          status: 'accepted',
+          acceptedAt: nowIso,
+          acceptedByUid: 'staff_neha_uid',
+        });
+      }));
+    });
+
+    it('96. Invitation acceptance blocks wrong-email users, token reuse, role escalation, salary tampering, and forged branchId -> DENY', async () => {
+      const futureDate = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+      const futureIso = futureDate.toISOString();
+      const futureTs = Timestamp.fromDate(futureDate);
+      await testEnv.withSecurityRulesDisabled(async (context: any) => {
+        const adminDb = context.firestore();
+        await setDoc(doc(adminDb, 'branches/branch_1'), validBranchPayload);
+        await setDoc(doc(adminDb, 'branches/branch_2'), {
+          ...validBranchPayload,
+          id: 'branch_2',
+        });
+        await setDoc(doc(adminDb, 'staff_invitations/PMC-INV-SEC-01'), {
+          id: 'PMC-INV-SEC-01',
+          token: 'PMC-INV-SEC-01',
+          name: 'Karan Shah',
+          email: 'karan@parthmobile.com',
+          phone: '9876522222',
+          role: 'staff',
+          designation: 'Sales Executive',
+          currentAddress: '10 Maninagar, Ahmedabad',
+          dateOfBirth: '1996-11-10',
+          branchId: 'branch_1',
+          createdBy: 'admin_user',
+          createdAt: '2026-12-04T10:00:00Z',
+          expiresAt: futureIso,
+          expiresAtTimestamp: futureTs,
+          status: 'pending',
+        });
+      });
+
+      const nowIso = new Date().toISOString();
+
+      // 1. Different email user tries to accept Karan's invitation -> DENY
+      const wrongCtx = testEnv.authenticatedContext('wrong_user_uid', {
+        email: 'attacker@parthmobile.com',
+      });
+      await assertFails(runTransaction(wrongCtx.firestore(), async (tx: any) => {
+        tx.set(doc(wrongCtx.firestore(), 'users/wrong_user_uid'), {
+          id: 'wrong_user_uid',
+          name: 'Karan Shah',
+          email: 'attacker@parthmobile.com',
+          phone: '9876522222',
+          role: 'staff',
+          designation: 'Sales Executive',
+          currentAddress: '10 Maninagar, Ahmedabad',
+          dateOfBirth: '1996-11-10',
+          branchId: 'branch_1',
+          basicSalary: 0,
+          monthlyTarget: 0,
+          joinedDate: '2026-12-04',
+          isActive: true,
+          createdBy: 'admin_user',
+          createdAt: nowIso,
+          passwordSetupStatus: 'completed',
+          invitationToken: 'PMC-INV-SEC-01',
+        });
+        tx.update(doc(wrongCtx.firestore(), 'staff_invitations/PMC-INV-SEC-01'), {
+          status: 'accepted',
+          acceptedAt: nowIso,
+          acceptedByUid: 'wrong_user_uid',
+        });
+      }));
+
+      // 2. Role escalation to admin -> DENY
+      const karanCtx = testEnv.authenticatedContext('karan_uid', {
+        email: 'karan@parthmobile.com',
+      });
+      await assertFails(runTransaction(karanCtx.firestore(), async (tx: any) => {
+        tx.set(doc(karanCtx.firestore(), 'users/karan_uid'), {
+          id: 'karan_uid',
+          name: 'Karan Shah',
+          email: 'karan@parthmobile.com',
+          phone: '9876522222',
+          role: 'admin',
+          designation: 'Sales Executive',
+          currentAddress: '10 Maninagar, Ahmedabad',
+          dateOfBirth: '1996-11-10',
+          branchId: 'branch_1',
+          basicSalary: 0,
+          monthlyTarget: 0,
+          joinedDate: '2026-12-04',
+          isActive: true,
+          createdBy: 'admin_user',
+          createdAt: nowIso,
+          passwordSetupStatus: 'completed',
+          invitationToken: 'PMC-INV-SEC-01',
+        });
+        tx.update(doc(karanCtx.firestore(), 'staff_invitations/PMC-INV-SEC-01'), {
+          status: 'accepted',
+          acceptedAt: nowIso,
+          acceptedByUid: 'karan_uid',
+        });
+      }));
+
+      // 3. Forged branchId (branch_2 instead of branch_1) -> DENY
+      await assertFails(runTransaction(karanCtx.firestore(), async (tx: any) => {
+        tx.set(doc(karanCtx.firestore(), 'users/karan_uid'), {
+          id: 'karan_uid',
+          name: 'Karan Shah',
+          email: 'karan@parthmobile.com',
+          phone: '9876522222',
+          role: 'staff',
+          designation: 'Sales Executive',
+          currentAddress: '10 Maninagar, Ahmedabad',
+          dateOfBirth: '1996-11-10',
+          branchId: 'branch_2',
+          basicSalary: 0,
+          monthlyTarget: 0,
+          joinedDate: '2026-12-04',
+          isActive: true,
+          createdBy: 'admin_user',
+          createdAt: nowIso,
+          passwordSetupStatus: 'completed',
+          invitationToken: 'PMC-INV-SEC-01',
+        });
+        tx.update(doc(karanCtx.firestore(), 'staff_invitations/PMC-INV-SEC-01'), {
+          status: 'accepted',
+          acceptedAt: nowIso,
+          acceptedByUid: 'karan_uid',
+        });
+      }));
+    });
+
+    it('97. Server-side invitation expiry enforces expiresAtTimestamp and rejects missing, malformed, past-expired, and tampered expiry -> DENY', async () => {
+      const pastDate = new Date(Date.now() - 24 * 60 * 60 * 1000);
+      const pastIso = pastDate.toISOString();
+      const pastTs = Timestamp.fromDate(pastDate);
+      const futureIso = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+
+      const adminCtx = testEnv.authenticatedContext('admin_user', {
+        email: 'admin@parthmobile.com',
+        role: 'admin',
+      });
+      const adminDb = adminCtx.firestore();
+
+      // 1. Admin cannot create invitation missing expiresAtTimestamp -> DENY
+      await assertFails(setDoc(doc(adminDb, 'staff_invitations/PMC-INV-EXP-MISSING'), {
+        id: 'PMC-INV-EXP-MISSING',
+        token: 'PMC-INV-EXP-MISSING',
+        name: 'Missing Expiry',
+        email: 'missing@parthmobile.com',
+        phone: '9876533331',
+        role: 'staff',
+        designation: 'Sales Executive',
+        createdBy: 'admin_user',
+        createdAt: '2026-12-04T10:00:00Z',
+        expiresAt: futureIso,
+        status: 'pending',
+      }));
+
+      // 2. Admin cannot create invitation with malformed string expiresAtTimestamp -> DENY
+      await assertFails(setDoc(doc(adminDb, 'staff_invitations/PMC-INV-EXP-BAD'), {
+        id: 'PMC-INV-EXP-BAD',
+        token: 'PMC-INV-EXP-BAD',
+        name: 'Bad Expiry',
+        email: 'bad@parthmobile.com',
+        phone: '9876533332',
+        role: 'staff',
+        designation: 'Sales Executive',
+        createdBy: 'admin_user',
+        createdAt: '2026-12-04T10:00:00Z',
+        expiresAt: futureIso,
+        expiresAtTimestamp: futureIso,
+        status: 'pending',
+      }));
+
+      // 3. Admin cannot create already-expired invitation -> DENY
+      await assertFails(setDoc(doc(adminDb, 'staff_invitations/PMC-INV-EXP-PAST-CREATE'), {
+        id: 'PMC-INV-EXP-PAST-CREATE',
+        token: 'PMC-INV-EXP-PAST-CREATE',
+        name: 'Past Expiry',
+        email: 'past@parthmobile.com',
+        phone: '9876533333',
+        role: 'staff',
+        designation: 'Sales Executive',
+        createdBy: 'admin_user',
+        createdAt: '2026-12-04T10:00:00Z',
+        expiresAt: pastIso,
+        expiresAtTimestamp: pastTs,
+        status: 'pending',
+      }));
+
+      // Seed an expired invitation and a legacy invitation (missing expiresAtTimestamp) with rules disabled
+      await testEnv.withSecurityRulesDisabled(async (context: any) => {
+        const rawDb = context.firestore();
+        await setDoc(doc(rawDb, 'branches/branch_1'), validBranchPayload);
+        await setDoc(doc(rawDb, 'staff_invitations/PMC-INV-EXPIRED-01'), {
+          id: 'PMC-INV-EXPIRED-01',
+          token: 'PMC-INV-EXPIRED-01',
+          name: 'Expired Staff',
+          email: 'expired_staff@parthmobile.com',
+          phone: '9876533334',
+          role: 'staff',
+          designation: 'Sales Executive',
+          branchId: 'branch_1',
+          createdBy: 'admin_user',
+          createdAt: '2026-12-01T10:00:00Z',
+          expiresAt: futureIso, // tampered future ISO string, but past Timestamp
+          expiresAtTimestamp: pastTs,
+          status: 'pending',
+        });
+        await setDoc(doc(rawDb, 'staff_invitations/PMC-INV-LEGACY-01'), {
+          id: 'PMC-INV-LEGACY-01',
+          token: 'PMC-INV-LEGACY-01',
+          name: 'Legacy Staff',
+          email: 'legacy_staff@parthmobile.com',
+          phone: '9876533335',
+          role: 'staff',
+          designation: 'Sales Executive',
+          createdBy: 'admin_user',
+          createdAt: '2026-12-01T10:00:00Z',
+          expiresAt: futureIso,
+          status: 'pending',
+        });
+      });
+
+      const expiredCtx = testEnv.authenticatedContext('expired_uid', {
+        email: 'expired_staff@parthmobile.com',
+      });
+      const expiredDb = expiredCtx.firestore();
+      const nowIso = new Date().toISOString();
+
+      // 4. Non-admin cannot read expired invitation -> DENY
+      await assertFails(getDoc(doc(expiredDb, 'staff_invitations/PMC-INV-EXPIRED-01')));
+
+      // 5. Staff cannot accept expired invitation even if client bypasses ISO check -> DENY
+      await assertFails(runTransaction(expiredDb, async (tx: any) => {
+        tx.set(doc(expiredDb, 'users/expired_uid'), {
+          id: 'expired_uid',
+          name: 'Expired Staff',
+          email: 'expired_staff@parthmobile.com',
+          phone: '9876533334',
+          role: 'staff',
+          designation: 'Sales Executive',
+          branchId: 'branch_1',
+          basicSalary: 0,
+          monthlyTarget: 0,
+          joinedDate: '2026-12-05',
+          isActive: true,
+          createdBy: 'admin_user',
+          createdAt: nowIso,
+          passwordSetupStatus: 'completed',
+          invitationToken: 'PMC-INV-EXPIRED-01',
+        });
+        tx.update(doc(expiredDb, 'staff_invitations/PMC-INV-EXPIRED-01'), {
+          status: 'accepted',
+          acceptedAt: nowIso,
+          acceptedByUid: 'expired_uid',
+        });
+      }));
+
+      // 6. Staff cannot tamper with expiresAtTimestamp during acceptance -> DENY
+      await assertFails(updateDoc(doc(expiredDb, 'staff_invitations/PMC-INV-EXPIRED-01'), {
+        expiresAtTimestamp: Timestamp.fromDate(new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)),
+        status: 'accepted',
+        acceptedAt: nowIso,
+        acceptedByUid: 'expired_uid',
+      }));
+
+      // 7. Unmigrated legacy invitation without expiresAtTimestamp cannot bypass server-side expiry -> DENY
+      const legacyCtx = testEnv.authenticatedContext('legacy_uid', {
+        email: 'legacy_staff@parthmobile.com',
+      });
+      await assertFails(getDoc(doc(legacyCtx.firestore(), 'staff_invitations/PMC-INV-LEGACY-01')));
+    });
+
+    it('98. Unauthenticated registration can query active branches only; inactive branches remain hidden -> ALLOW / DENY', async () => {
+      await testEnv.withSecurityRulesDisabled(async (context: any) => {
+        const rawDb = context.firestore();
+        await setDoc(doc(rawDb, 'branches/branch_1'), {
+          ...validBranchPayload,
+          latitude: 23.032588,
+          longitude: 72.661115,
+          allowedRadiusMeters: 50,
+        });
+        await setDoc(doc(rawDb, 'branches/branch_3'), inactiveBranchPayload);
+      });
+
+      const unauthDb = testEnv.unauthenticatedContext().firestore();
+      await assertSucceeds(getDocs(query(collection(unauthDb, 'branches'), where('isActive', '==', true))));
+      await assertFails(getDoc(doc(unauthDb, 'branches/branch_3')));
+    });
+
+    it('99. Branch geofence bounds validation allows valid coordinates/radius and rejects invalid ones -> ALLOW / DENY', async () => {
+      const adminDb = testEnv.authenticatedContext('admin_user', {
+        email: 'admin@parthmobile.com',
+        role: 'admin',
+      }).firestore();
+
+      await assertSucceeds(setDoc(doc(adminDb, 'branches/branch_1'), {
+        ...validBranchPayload,
+        latitude: 23.032588,
+        longitude: 72.661115,
+        allowedRadiusMeters: 50,
+      }));
+
+      // Invalid latitude (> 90) -> DENY
+      await assertFails(setDoc(doc(adminDb, 'branches/branch_2'), {
+        ...validBranchPayload,
+        id: 'branch_2',
+        latitude: 95,
+        longitude: 72.661115,
+        allowedRadiusMeters: 50,
+      }));
+
+      // Invalid radius (< 5) -> DENY
+      await assertFails(setDoc(doc(adminDb, 'branches/branch_2'), {
+        ...validBranchPayload,
+        id: 'branch_2',
+        latitude: 23.032588,
+        longitude: 72.661115,
+        allowedRadiusMeters: 2,
+      }));
+    });
+
+    it('100. Staff attendance punch-in and punch-out require active assigned branch and block spoofed branchId -> ALLOW / DENY', async () => {
+      const todayStr = new Date().toISOString().slice(0, 10);
+      await testEnv.withSecurityRulesDisabled(async (context: any) => {
+        const rawDb = context.firestore();
+        await setDoc(doc(rawDb, 'branches/branch_1'), {
+          ...validBranchPayload,
+          latitude: 23.032588,
+          longitude: 72.661115,
+          allowedRadiusMeters: 50,
+        });
+        await setDoc(doc(rawDb, 'branches/branch_3'), inactiveBranchPayload);
+        await setDoc(doc(rawDb, 'users/staff_ramesh'), {
+          id: 'staff_ramesh',
+          name: 'Ramesh Patel',
+          email: 'ramesh@parthmobile.com',
+          phone: '9876543210',
+          role: 'staff',
+          designation: 'Senior Sales Executive',
+          joinedDate: '2026-02-01',
+          branchId: 'branch_1',
+          basicSalary: 25000,
+          monthlyTarget: 300000,
+          isActive: true,
+          registrationStatus: 'approved',
+          hasFaceRegistered: true,
+          faceEnrollmentStatus: 'approved',
+          deviceBindingStatus: 'approved',
+          deviceId: 'dev_ramesh_123',
+          createdAt: '2026-02-01T00:00:00Z',
+          createdBy: 'admin_user',
+        });
+      });
+
+      const rameshDb = testEnv.authenticatedContext('staff_ramesh', {
+        email: 'ramesh@parthmobile.com',
+      }).firestore();
+
+      // Valid punch-in for assigned active branch_1 -> ALLOW
+      await assertSucceeds(setDoc(doc(rameshDb, `attendance/att_staff_ramesh_${todayStr}`), {
+        id: `att_staff_ramesh_${todayStr}`,
+        userId: 'staff_ramesh',
+        userName: 'Ramesh Patel',
+        userRole: 'staff',
+        date: todayStr,
+        status: 'present',
+        totalHours: 0,
+        isLate: false,
+        isEarlyExit: false,
+        punchInTime: '10:05:00',
+        deviceId: 'dev_ramesh_123',
+        branchId: 'branch_1',
+        branchName: 'Parth Mobile Care - Main',
+      }));
+
+      // Spoofed branchId in a different attendance doc -> DENY
+      await assertFails(setDoc(doc(rameshDb, 'attendance/att_staff_ramesh_2026-12-06'), {
+        id: 'att_staff_ramesh_2026-12-06',
+        userId: 'staff_ramesh',
+        userName: 'Ramesh Patel',
+        userRole: 'staff',
+        date: '2026-12-06',
+        status: 'present',
+        totalHours: 0,
+        isLate: false,
+        isEarlyExit: false,
+        punchInTime: '10:05:00',
+        deviceId: 'dev_ramesh_123',
+        branchId: 'branch_3',
+      }));
+
+      // Deactivate branch_1 -> punch-out must be denied by rules
+      await testEnv.withSecurityRulesDisabled(async (context: any) => {
+        await updateDoc(doc(context.firestore(), 'branches/branch_1'), { isActive: false });
+      });
+
+      await assertFails(updateDoc(doc(rameshDb, `attendance/att_staff_ramesh_${todayStr}`), {
+        punchOutTime: '19:00:00',
+        totalHours: 8.9,
+        isEarlyExit: false,
+        deviceId: 'dev_ramesh_123',
+      }));
+    });
+
+    it('101. Legacy open attendance record without branchId can punch out when branch is active, and Admin manual correction with auditCorrection succeeds -> ALLOW', async () => {
+      const legacyDate = '2026-12-03';
+      await testEnv.withSecurityRulesDisabled(async (context: any) => {
+        const rawDb = context.firestore();
+        await setDoc(doc(rawDb, 'branches/branch_1'), {
+          ...validBranchPayload,
+          latitude: 23.032588,
+          longitude: 72.661115,
+          allowedRadiusMeters: 50,
+        });
+        await setDoc(doc(rawDb, 'users/staff_ramesh'), {
+          id: 'staff_ramesh',
+          name: 'Ramesh Patel',
+          email: 'ramesh@parthmobile.com',
+          phone: '9876543210',
+          role: 'staff',
+          designation: 'Senior Sales Executive',
+          joinedDate: '2026-02-01',
+          branchId: 'branch_1',
+          basicSalary: 25000,
+          monthlyTarget: 300000,
+          isActive: true,
+          registrationStatus: 'approved',
+          hasFaceRegistered: true,
+          faceEnrollmentStatus: 'approved',
+          deviceBindingStatus: 'approved',
+          deviceId: 'dev_ramesh_123',
+          createdAt: '2026-02-01T00:00:00Z',
+          createdBy: 'admin_user',
+        });
+        await setDoc(doc(rawDb, `attendance/att_staff_ramesh_${legacyDate}`), {
+          id: `att_staff_ramesh_${legacyDate}`,
+          userId: 'staff_ramesh',
+          userName: 'Ramesh Patel',
+          userRole: 'staff',
+          date: legacyDate,
+          status: 'present',
+          totalHours: 0,
+          isLate: false,
+          isEarlyExit: false,
+          punchInTime: '10:00:00',
+          deviceId: 'dev_ramesh_123',
+        });
+      });
+
+      const rameshDb = testEnv.authenticatedContext('staff_ramesh', {
+        email: 'ramesh@parthmobile.com',
+      }).firestore();
+
+      // Legacy open record punch-out without adding branchId/branchName succeeds
+      await assertSucceeds(updateDoc(doc(rameshDb, `attendance/att_staff_ramesh_${legacyDate}`), {
+        punchOutTime: '19:15:00',
+        totalHours: 9.25,
+        isEarlyExit: false,
+        deviceId: 'dev_ramesh_123',
+      }));
+
+      // Admin manual override with auditCorrection succeeds
+      const adminDb = testEnv.authenticatedContext('admin_user', {
+        email: 'admin@parthmobile.com',
+        role: 'admin',
+      }).firestore();
+      await assertSucceeds(updateDoc(doc(adminDb, `attendance/att_staff_ramesh_${legacyDate}`), {
+        punchOutTime: '19:30:00',
+        verificationMethod: 'manual_override',
+        auditCorrection: {
+          correctedBy: 'Admin User',
+          correctedAt: '2026-12-03T20:00:00Z',
+          reason: 'Employee forgot to punch out before leaving branch',
+        },
+      }));
+    });
+  });
+
+  describe('Salary, Payroll Locking & Incentives Security', () => {
+    it('102. Staff can read only their own sales_targets; cannot read other staff targets or modify any target -> ALLOW / DENY', async () => {
+      const adminDb = testEnv.authenticatedContext('admin_user', {
+        email: 'admin@parthmobile.com',
+        role: 'admin',
+      }).firestore();
+
+      await assertSucceeds(setDoc(doc(adminDb, 'sales_targets/target_staff_ramesh_2026-12'), {
+        id: 'target_staff_ramesh_2026-12',
+        staffId: 'staff_ramesh',
+        staffName: 'Ramesh Patel',
+        month: '2026-12',
+        targetAmount: 200000,
+        achievedAmount: 150000,
+        targetUnits: 15,
+        achievedUnits: 10,
+        incentivePercent: 2,
+        calculatedIncentive: 3000,
+        incentiveStatus: 'approved',
+        incentiveRuleType: 'percentage_of_sales',
+      }));
+
+      await assertSucceeds(setDoc(doc(adminDb, 'sales_targets/target_staff_suresh_2026-12'), {
+        id: 'target_staff_suresh_2026-12',
+        staffId: 'staff_suresh',
+        staffName: 'Suresh Kumar',
+        month: '2026-12',
+        targetAmount: 150000,
+        achievedAmount: 50000,
+        targetUnits: 10,
+        achievedUnits: 4,
+        incentivePercent: 1.5,
+        calculatedIncentive: 750,
+      }));
+
+      const rameshDb = testEnv.authenticatedContext('staff_ramesh', {
+        email: 'ramesh@parthmobile.com',
+      }).firestore();
+
+      // Own target -> ALLOW
+      await assertSucceeds(getDoc(doc(rameshDb, 'sales_targets/target_staff_ramesh_2026-12')));
+      // Other staff target -> DENY
+      await assertFails(getDoc(doc(rameshDb, 'sales_targets/target_staff_suresh_2026-12')));
+      // Staff cannot modify own target/incentive -> DENY
+      await assertFails(updateDoc(doc(rameshDb, 'sales_targets/target_staff_ramesh_2026-12'), {
+        incentivePercent: 10,
+        calculatedIncentive: 15000,
+      }));
+    });
+
+    it('103. Staff can read only their own salary_slips; cannot read others or modify salary/payment status -> ALLOW / DENY', async () => {
+      const adminDb = testEnv.authenticatedContext('admin_user', {
+        email: 'admin@parthmobile.com',
+        role: 'admin',
+      }).firestore();
+
+      await assertSucceeds(setDoc(doc(adminDb, 'salary_slips/slip_staff_ramesh_2026-12'), {
+        id: 'slip_staff_ramesh_2026-12',
+        staffId: 'staff_ramesh',
+        staffName: 'Ramesh Patel',
+        designation: 'Senior Sales Executive',
+        branchId: 'branch_1',
+        branchName: 'Parth Mobile Care - Main',
+        month: 'December 2026',
+        monthKey: '2026-12',
+        basicSalary: 25000,
+        salesIncentive: 3000,
+        incentivePercent: 2,
+        incentiveBreakdown: '2% of ₹1,50,000 sales',
+        attendanceBonus: 0,
+        additions: 0,
+        deductions: 0,
+        netSalary: 28000,
+        totalWorkingDays: 26,
+        presentDays: 25,
+        lateDays: 0,
+        salesAchieved: 150000,
+        generatedDate: '2026-12-05',
+        status: 'draft',
+        isPaid: false,
+      }));
+
+      await assertSucceeds(setDoc(doc(adminDb, 'salary_slips/slip_staff_suresh_2026-12'), {
+        id: 'slip_staff_suresh_2026-12',
+        staffId: 'staff_suresh',
+        staffName: 'Suresh Kumar',
+        designation: 'Sales Executive',
+        month: 'December 2026',
+        monthKey: '2026-12',
+        basicSalary: 20000,
+        salesIncentive: 0,
+        attendanceBonus: 0,
+        deductions: 0,
+        netSalary: 20000,
+        totalWorkingDays: 26,
+        presentDays: 22,
+        lateDays: 1,
+        salesAchieved: 50000,
+        generatedDate: '2026-12-05',
+        status: 'draft',
+        isPaid: false,
+      }));
+
+      const rameshDb = testEnv.authenticatedContext('staff_ramesh', {
+        email: 'ramesh@parthmobile.com',
+      }).firestore();
+
+      await assertSucceeds(getDoc(doc(rameshDb, 'salary_slips/slip_staff_ramesh_2026-12')));
+      await assertFails(getDoc(doc(rameshDb, 'salary_slips/slip_staff_suresh_2026-12')));
+      await assertFails(updateDoc(doc(rameshDb, 'salary_slips/slip_staff_ramesh_2026-12'), {
+        netSalary: 99999,
+        isPaid: true,
+      }));
+    });
+
+    it('104. Payroll locking blocks silent overwrite of approved/paid slips and permits payment confirmation or audited reversal -> ALLOW / DENY', async () => {
+      const adminDb = testEnv.authenticatedContext('admin_user', {
+        email: 'admin@parthmobile.com',
+        role: 'admin',
+      }).firestore();
+
+      await assertSucceeds(setDoc(doc(adminDb, 'salary_slips/slip_staff_ramesh_2026-12'), {
+        id: 'slip_staff_ramesh_2026-12',
+        staffId: 'staff_ramesh',
+        staffName: 'Ramesh Patel',
+        designation: 'Senior Sales Executive',
+        month: 'December 2026',
+        monthKey: '2026-12',
+        basicSalary: 25000,
+        salesIncentive: 3000,
+        attendanceBonus: 0,
+        deductions: 0,
+        netSalary: 28000,
+        totalWorkingDays: 26,
+        presentDays: 25,
+        lateDays: 0,
+        salesAchieved: 150000,
+        generatedDate: '2026-12-05',
+        status: 'draft',
+        isPaid: false,
+      }));
+
+      // Approve slip
+      await assertSucceeds(updateDoc(doc(adminDb, 'salary_slips/slip_staff_ramesh_2026-12'), {
+        status: 'approved',
+        approvedAt: '2026-12-05T10:00:00Z',
+        approvedBy: 'admin_user',
+      }));
+
+      // Silent overwrite of approved slip's salary without reversalReason -> DENY
+      await assertFails(updateDoc(doc(adminDb, 'salary_slips/slip_staff_ramesh_2026-12'), {
+        basicSalary: 30000,
+        netSalary: 33000,
+      }));
+
+      // Tampering with additions during payment confirmation -> DENY
+      await assertFails(updateDoc(doc(adminDb, 'salary_slips/slip_staff_ramesh_2026-12'), {
+        status: 'paid',
+        isPaid: true,
+        additions: 5000,
+        paidDate: '2026-12-05',
+      }));
+
+      // Confirm payment (approved -> paid) preserving amounts -> ALLOW
+      await assertSucceeds(updateDoc(doc(adminDb, 'salary_slips/slip_staff_ramesh_2026-12'), {
+        status: 'paid',
+        isPaid: true,
+        paidDate: '2026-12-05',
+        paymentDate: '2026-12-05',
+        paymentMethod: 'Bank Transfer',
+        transactionRef: 'UTR123456',
+      }));
+
+      // Silent overwrite of paid slip -> DENY
+      await assertFails(updateDoc(doc(adminDb, 'salary_slips/slip_staff_ramesh_2026-12'), {
+        netSalary: 35000,
+      }));
+
+      // Audited reversal with reversalReason >= 5 chars -> ALLOW
+      await assertSucceeds(updateDoc(doc(adminDb, 'salary_slips/slip_staff_ramesh_2026-12'), {
+        status: 'draft',
+        isPaid: false,
+        reversalReason: 'Correcting approved incentive calculation',
+        reversedAt: '2026-12-05T11:00:00Z',
+        reversedBy: 'Admin User',
+      }));
+    });
+
+    it('105. Admin can query payroll collections & write/read audit_logs; unauthenticated user is denied -> ALLOW / DENY', async () => {
+      const adminDb = testEnv.authenticatedContext('admin_user', {
+        email: 'admin@parthmobile.com',
+        role: 'admin',
+      }).firestore();
+      const unauthDb = testEnv.unauthenticatedContext().firestore();
+
+      // Admin can query sales_targets and salary_slips by month
+      await assertSucceeds(getDocs(query(collection(adminDb, 'sales_targets'), where('month', '==', '2026-12'))));
+      await assertSucceeds(getDocs(query(collection(adminDb, 'salary_slips'), where('monthKey', '==', '2026-12'))));
+
+      // Admin can create & read audit_logs
+      await assertSucceeds(setDoc(doc(adminDb, 'audit_logs/audit_payroll_1'), {
+        id: 'audit_payroll_1',
+        adminId: 'admin_user',
+        adminName: 'Parth Patel',
+        actionType: 'salary_slip_generated',
+        targetRecordId: 'slip_staff_ramesh_2026-12',
+        timestamp: '2026-12-05T11:00:00Z',
+      }));
+      await assertSucceeds(getDocs(collection(adminDb, 'audit_logs')));
+
+      // Unauthenticated user cannot read/list/create/delete payroll or audit_logs
+      await assertFails(getDocs(collection(unauthDb, 'sales_targets')));
+      await assertFails(getDocs(collection(unauthDb, 'salary_slips')));
+      await assertFails(getDocs(collection(unauthDb, 'audit_logs')));
+      await assertFails(setDoc(doc(unauthDb, 'salary_slips/unauth_slip'), {
+        id: 'unauth_slip',
+        staffId: 'staff_ramesh',
+      }));
+    });
+
+    it('106. Staff cannot list all payroll records, create/delete targets or slips, or access audit_logs -> DENY', async () => {
+      const rameshDb = testEnv.authenticatedContext('staff_ramesh', {
+        email: 'ramesh@parthmobile.com',
+      }).firestore();
+
+      await assertFails(getDocs(collection(rameshDb, 'sales_targets')));
+      await assertFails(getDocs(collection(rameshDb, 'salary_slips')));
+      await assertFails(getDocs(collection(rameshDb, 'audit_logs')));
+      await assertFails(setDoc(doc(rameshDb, 'sales_targets/target_staff_ramesh_2027-01'), {
+        id: 'target_staff_ramesh_2027-01',
+        staffId: 'staff_ramesh',
+        staffName: 'Ramesh Patel',
+        month: '2027-01',
+        targetAmount: 100000,
+        achievedAmount: 0,
+        targetUnits: 10,
+        achievedUnits: 0,
+        incentivePercent: 5,
+        calculatedIncentive: 0,
+      }));
+      await assertFails(deleteDoc(doc(rameshDb, 'salary_slips/slip_staff_ramesh_2026-12')));
+      await assertFails(setDoc(doc(rameshDb, 'audit_logs/staff_audit_1'), {
+        id: 'staff_audit_1',
+        adminId: 'staff_ramesh',
+        adminName: 'Ramesh Patel',
+        actionType: 'salary_slip_approved',
+        targetRecordId: 'slip_staff_ramesh_2026-12',
+        timestamp: '2026-12-05T11:00:00Z',
+      }));
+    });
+
+    it('107. Admin can update staff profile with serverTimestamp createdAt/updatedAt (Edit Staff Profile) -> ALLOW', async () => {
+      await testEnv.withSecurityRulesDisabled(async (ctx: any) => {
+        const db = ctx.firestore();
+        await setDoc(doc(db, 'users/staff_provisioned'), {
+          id: 'staff_provisioned',
+          name: 'Chetan Luhar',
+          email: 'chetan@parthmobile.com',
+          phone: '6355725247',
+          role: 'staff',
+          designation: 'Sales Executive',
+          joinedDate: '2026-01-15',
+          basicSalary: 70000,
+          monthlyTarget: 0,
+          isActive: true,
+          deviceId: 'dev_chetan_1',
+          fcmTokens: ['fcm_tok_1'],
+          createdAt: Timestamp.fromDate(new Date('2026-01-15T10:00:00Z')),
+          updatedAt: Timestamp.fromDate(new Date('2026-01-15T10:00:00Z')),
+          createdBy: 'admin_user',
+        });
+      });
+
+      const adminDb = testEnv.authenticatedContext('admin_user', {
+        email: 'admin@parthmobile.com',
+        role: 'admin',
+      }).firestore();
+
+      await assertSucceeds(updateDoc(doc(adminDb, 'users/staff_provisioned'), {
+        name: 'Chetan Luhar',
+        phone: '6355725247',
+        designation: 'Sales Executive',
+        role: 'staff',
+        basicSalary: 70000,
+        dateOfBirth: '2004-09-25',
+        currentAddress: 'Nikol, Ahmedabad',
+        updatedAt: '2026-12-05T14:40:00.000Z',
+      }));
+
+      const updatedSnap = await getDoc(doc(adminDb, 'users/staff_provisioned'));
+      assert.equal(updatedSnap.data()?.deviceId, 'dev_chetan_1');
+      assert.deepEqual(updatedSnap.data()?.fcmTokens, ['fcm_tok_1']);
+    });
+
+    it('108. Staff self-profile update works with Timestamp createdAt while blocking role/salary/other-staff edits -> ALLOW / DENY', async () => {
+      await testEnv.withSecurityRulesDisabled(async (ctx: any) => {
+        const db = ctx.firestore();
+        await setDoc(doc(db, 'users/staff_provisioned'), {
+          id: 'staff_provisioned',
+          name: 'Chetan Luhar',
+          email: 'chetan@parthmobile.com',
+          phone: '6355725247',
+          role: 'staff',
+          designation: 'Sales Executive',
+          joinedDate: '2026-01-15',
+          basicSalary: 70000,
+          monthlyTarget: 0,
+          isActive: true,
+          deviceId: 'dev_chetan_1',
+          fcmTokens: ['fcm_tok_1'],
+          createdAt: Timestamp.fromDate(new Date('2026-01-15T10:00:00Z')),
+          updatedAt: Timestamp.fromDate(new Date('2026-01-15T10:00:00Z')),
+          createdBy: 'admin_user',
+        });
+      });
+
+      const staffDb = testEnv.authenticatedContext('staff_provisioned', {
+        email: 'chetan@parthmobile.com',
+      }).firestore();
+
+      // Permitted self-service profile update
+      await assertSucceeds(updateDoc(doc(staffDb, 'users/staff_provisioned'), {
+        currentAddress: 'Nikol Road, Ahmedabad',
+        updatedAt: '2026-12-05T14:45:00.000Z',
+      }));
+
+      // Cannot escalate role or salary
+      await assertFails(updateDoc(doc(staffDb, 'users/staff_provisioned'), {
+        role: 'admin',
+        basicSalary: 999999,
+      }));
+
+      // Cannot modify another staff member
+      await assertFails(updateDoc(doc(staffDb, 'users/staff_ramesh'), {
+        currentAddress: 'Hacked Address',
+      }));
+    });
+
+    it('109. Branch read permissions: Admin reads all; Staff reads only assigned branch (active or inactive); unauthenticated reads active only -> ALLOW / DENY', async () => {
+      await testEnv.withSecurityRulesDisabled(async (ctx: any) => {
+        const db = ctx.firestore();
+        await setDoc(doc(db, 'branches/branch_1'), {
+          id: 'branch_1',
+          branchName: 'Parth Mobile Care - Nikol',
+          completeAddress: 'Shop 1, Nikol Road',
+          city: 'Ahmedabad',
+          state: 'Gujarat',
+          pinCode: '382350',
+          latitude: 23.032588,
+          longitude: 72.661115,
+          allowedRadiusMeters: 50,
+          isActive: true,
+        });
+        await setDoc(doc(db, 'branches/branch_2'), {
+          id: 'branch_2',
+          branchName: 'Parth Mobile Care - Bapunagar',
+          completeAddress: 'Shop 2, Bapunagar',
+          city: 'Ahmedabad',
+          state: 'Gujarat',
+          pinCode: '380024',
+          latitude: 23.04,
+          longitude: 72.63,
+          allowedRadiusMeters: 50,
+          isActive: false,
+        });
+        await setDoc(doc(db, 'users/staff_ramesh'), {
+          id: 'staff_ramesh',
+          name: 'Ramesh Patel',
+          email: 'ramesh@parthmobile.com',
+          phone: '9876543210',
+          role: 'staff',
+          designation: 'Sales Executive',
+          joinedDate: '2026-01-01',
+          basicSalary: 20000,
+          monthlyTarget: 100000,
+          isActive: true,
+          branchId: 'branch_2',
+        });
+      });
+
+      const unauthDb = testEnv.unauthenticatedContext().firestore();
+      const staffDb = testEnv.authenticatedContext('staff_ramesh', {
+        email: 'ramesh@parthmobile.com',
+      }).firestore();
+      const adminDb = testEnv.authenticatedContext('admin_user', {
+        email: 'admin@parthmobile.com',
+        role: 'admin',
+      }).firestore();
+
+      // Unauthenticated can read active branch, but NOT inactive branch
+      await assertSucceeds(getDoc(doc(unauthDb, 'branches/branch_1')));
+      await assertFails(getDoc(doc(unauthDb, 'branches/branch_2')));
+
+      // Authenticated staff (assigned to inactive branch_2) can read ONLY branch_2, NOT active branch_1
+      await assertSucceeds(getDoc(doc(staffDb, 'branches/branch_2')));
+      await assertFails(getDoc(doc(staffDb, 'branches/branch_1')));
+
+      // Admin can read both active and inactive branches
+      await assertSucceeds(getDoc(doc(adminDb, 'branches/branch_1')));
+      await assertSucceeds(getDoc(doc(adminDb, 'branches/branch_2')));
+
+      // Non-admin cannot create/update/delete branches
+      await assertFails(updateDoc(doc(staffDb, 'branches/branch_2'), { branchName: 'Tampered' }));
+      await assertFails(deleteDoc(doc(staffDb, 'branches/branch_2')));
+    });
+
+    it('110. Legacy pending staff_invitations without expiresAtTimestamp are blocked for recipients while Admin can revoke -> ALLOW / DENY', async () => {
+      await testEnv.withSecurityRulesDisabled(async (ctx: any) => {
+        const db = ctx.firestore();
+        await setDoc(doc(db, 'staff_invitations/legacy_tok_1'), {
+          id: 'legacy_tok_1',
+          token: 'legacy_tok_1',
+          name: 'Legacy Staff',
+          email: 'legacy@parthmobile.com',
+          phone: '9876500001',
+          role: 'staff',
+          designation: 'Sales Executive',
+          basicSalary: 15000,
+          monthlyTarget: 100000,
+          status: 'pending',
+          createdAt: '2026-01-01T00:00:00Z',
+          expiresAt: '2027-01-01T00:00:00Z',
+          invitedBy: 'admin_user',
+          invitedByName: 'Parth Patel',
+        });
+      });
+
+      const unauthDb = testEnv.unauthenticatedContext().firestore();
+      const recipientDb = testEnv.authenticatedContext('legacy_uid', {
+        email: 'legacy@parthmobile.com',
+        email_verified: true,
+      }).firestore();
+      const adminDb = testEnv.authenticatedContext('admin_user', {
+        email: 'admin@parthmobile.com',
+        role: 'admin',
+      }).firestore();
+
+      // Unauthenticated & recipient cannot read or accept legacy invitation without expiresAtTimestamp
+      await assertFails(getDoc(doc(unauthDb, 'staff_invitations/legacy_tok_1')));
+      await assertFails(getDoc(doc(recipientDb, 'staff_invitations/legacy_tok_1')));
+
+      // Admin can still read and revoke legacy invitation
+      await assertSucceeds(getDoc(doc(adminDb, 'staff_invitations/legacy_tok_1')));
+      await assertSucceeds(updateDoc(doc(adminDb, 'staff_invitations/legacy_tok_1'), {
+        status: 'revoked',
       }));
     });
   });

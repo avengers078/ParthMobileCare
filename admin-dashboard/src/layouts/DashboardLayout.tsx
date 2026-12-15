@@ -144,7 +144,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
     return () => {
       window.removeEventListener('pmc-notifications-updated', handleUnreadUpdate);
     };
-  }, [currentTab]);
+  }, []);
 
   const navGroups: NavGroup[] = [
     {
@@ -351,6 +351,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
               <button
                 onClick={handleLogoutClick}
                 title="Sign Out"
+                aria-label="Sign Out"
                 className="w-7 h-7 flex items-center justify-center text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 rounded-lg hover:bg-white dark:hover:bg-[#1C2A42] transition-colors shrink-0 ml-0.5"
               >
                 <LogOut className="w-3.5 h-3.5 shrink-0" />
@@ -401,6 +402,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
             <button
               onClick={() => setMode(mode === 'dark' ? 'light' : mode === 'light' ? 'system' : 'dark')}
               title={`Theme: ${mode} (Click to switch)`}
+              aria-label={`Switch theme (current: ${mode})`}
               className="w-9 h-9 inline-flex items-center justify-center text-slate-500 dark:text-[#94A3B8] hover:bg-slate-100 dark:hover:bg-[#17243A] rounded-xl transition-colors"
             >
               {mode === 'dark' ? (
@@ -417,6 +419,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
               onClick={() => onTabChange('notifications')}
               className="relative w-9 h-9 inline-flex items-center justify-center text-slate-500 dark:text-[#94A3B8] hover:bg-slate-100 dark:hover:bg-[#17243A] rounded-xl transition-colors"
               title="Announcements & Alerts"
+              aria-label="Announcements & Alerts"
             >
               <Bell className="w-4 h-4 shrink-0" />
               {unreadNotifications > 0 && (

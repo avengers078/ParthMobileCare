@@ -52,6 +52,7 @@ describe('PARTH MOBILE CARE — PERMANENT FACE ENROLLMENT & CLOUDINARY STORAGE A
     role: 'staff',
     designation: 'Senior Technician',
     joinedDate: '2026-10-15',
+    branchId: 'branch_1',
     basicSalary: 25000,
     monthlyTarget: 300000,
     isActive: true,
@@ -69,6 +70,21 @@ describe('PARTH MOBILE CARE — PERMANENT FACE ENROLLMENT & CLOUDINARY STORAGE A
     jest.clearAllMocks();
     StorageService.clearMemoryCache();
     await AsyncStorage.clear();
+    const { FirestoreSyncService } = require('../src/services/firestoreSync');
+    jest.spyOn(FirestoreSyncService, 'fetchBranches').mockResolvedValue([
+      {
+        id: 'branch_1',
+        branchName: 'Main Branch',
+        completeAddress: 'Shop 4',
+        city: 'Surat',
+        state: 'Gujarat',
+        pinCode: '395001',
+        latitude: mockShopConfig.latitude,
+        longitude: mockShopConfig.longitude,
+        allowedRadiusMeters: mockShopConfig.allowedRadiusMeters,
+        isActive: true,
+      },
+    ]);
   });
 
   describe('1. Five Canonical Biometric Enrollment Lifecycle States', () => {

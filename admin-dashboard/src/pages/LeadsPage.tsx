@@ -17,6 +17,7 @@ import {
   RotateCcw,
   Sparkles,
   Camera,
+  ChevronDown,
 } from 'lucide-react';
 import { ApiService } from '../services/api';
 import { getISTDateString } from '../utils/dateUtils';
@@ -40,6 +41,7 @@ import { useAuth } from '../context/AuthContext';
 import { CustomerLead, LeadStatus, User } from '../types';
 import { NavigationParams } from '../utils/notificationRouter';
 import { getFriendlyAdminErrorMessage } from '../utils/errorHandler';
+import { DEFAULT_PAGE_SIZE, paginateItems } from '../utils/pagination';
 
 interface LeadsPageProps {
   initialParams?: NavigationParams | null;
@@ -49,9 +51,13 @@ interface LeadsPageProps {
 export const LeadsPage: React.FC<LeadsPageProps> = ({ initialParams, onClearParams }) => {
   const { currentUser } = useAuth();
   const { showSuccess, showError } = useToast();
-  const [leads, setLeads] = useState<CustomerLead[]>([]);
-  const [users, setUsers] = useState<User[]>([]);
-  const [loading, setLoading] = useState(true);
+  const cachedLeads = ApiService.getStaleCache<CustomerLead[]>('leads');
+  const cachedUsers = ApiService.getStaleCache<User[]>('users');
+  const hasCachedLeads = Boolean(cachedLeads && cachedUsers);
+
+  const [leads, setLeads] = useState<CustomerLead[]>(() => cachedLeads ?? []);
+  const [users, setUsers] = useState<User[]>(() => cachedUsers ?? []);
+  const [loading, setLoading] = useState(!hasCachedLeads);
   const [refreshing, setRefreshing] = useState(false);
 
   // Filters & Search
@@ -62,7 +68,7 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({ initialParams, onClearPara
 
   // Pagination
   const [currentPage, setCurrentPage] = useState(1);
-  const [pageSize, setPageSize] = useState(15);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
 
   // Modals
   const [addModalOpen, setAddModalOpen] = useState(false);
@@ -92,7 +98,7 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({ initialParams, onClearPara
     if (isManual && refreshing) return;
     if (isManual) {
       setRefreshing(true);
-    } else {
+    } else if (!hasCachedLeads) {
       setLoading(true);
     }
     try {
@@ -412,10 +418,10 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({ initialParams, onClearPara
   }, [leads, search, filterStatus, filterStaff, filterSource]);
 
   // Paginated records
-  const paginatedLeads = useMemo(() => {
-    const start = (currentPage - 1) * pageSize;
-    return filtered.slice(start, start + pageSize);
-  }, [filtered, currentPage, pageSize]);
+  const paginatedLeads = useMemo(
+    () => paginateItems(filtered, currentPage, pageSize),
+    [filtered, currentPage, pageSize]
+  );
 
   // Export prepared data
   const exportData = useMemo(() => {
@@ -666,25 +672,32 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({ initialParams, onClearPara
 
                       <td className="py-3.5 px-4">
                         {/* Quick inline status switcher */}
-                        <select
-                          value={lead.status}
-                          onChange={e => handleInlineStatusChange(lead, e.target.value as LeadStatus)}
-                          className="text-[11px] font-bold rounded-lg px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-1 focus:ring-brand-500"
-                        >
-                          <option value="new">NEW</option>
-                          <option value="follow_up">FOLLOW-UP</option>
-                          <option value="interested">INTERESTED</option>
-                          <option value="purchased">PURCHASED</option>
-                          <option value="lost">LOST</option>
-                        </select>
+                        <div className="relative inline-flex items-center">
+                          <select
+                            aria-label="Lead status"
+                            value={lead.status}
+                            onChange={e => handleInlineStatusChange(lead, e.target.value as LeadStatus)}
+                            className="appearance-none text-[11px] font-bold rounded-lg pl-2.5 pr-7 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-1 focus:ring-brand-500 cursor-pointer"
+                          >
+                            <option value="new">NEW</option>
+                            <option value="follow_up">FOLLOW-UP</option>
+                            <option value="interested">INTERESTED</option>
+                            <option value="purchased">PURCHASED</option>
+                            <option value="lost">LOST</option>
+                          </select>
+                          <ChevronDown className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400" />
+                        </div>
                       </td>
 
                       <td className="py-3.5 px-4">
                         {lead.followUpDate ? (
                           <div>
                             <div className="flex items-center space-x-1 text-slate-700 dark:text-slate-300 font-medium">
-                              <Calendar className="w-3.5 h-3.5 text-slate-400" />
-                              <span>{lead.followUpDate}</span>
+                              <Calendar className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                              <span>
+                                {lead.followUpDate}
+                                {lead.followUpTime ? ` • ${lead.followUpTime}` : ''}
+                              </span>
                             </div>
                             {isOverdue && (
                               <span className="inline-block mt-0.5 text-[10px] font-bold text-rose-600">
@@ -878,7 +891,7 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({ initialParams, onClearPara
                 <Camera className="w-3.5 h-3.5 text-brand-600" />
                 Device Damage / Repair Photos ({((selectedLead.inquiryPhotos || selectedLead.repairPhotos) || []).length})
               </span>
-              <div className="grid grid-cols-4 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                 {((selectedLead.inquiryPhotos || selectedLead.repairPhotos) || []).map((imgUrl, idx) => (
                   <a
                     key={idx}
@@ -1043,7 +1056,7 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({ initialParams, onClearPara
                 <Camera className="w-3.5 h-3.5 text-brand-600" />
                 Device Damage / Repair Photos ({((selectedLead.inquiryPhotos || selectedLead.repairPhotos) || []).length})
               </span>
-              <div className="grid grid-cols-4 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                 {((selectedLead.inquiryPhotos || selectedLead.repairPhotos) || []).map((imgUrl, idx) => (
                   <a
                     key={idx}

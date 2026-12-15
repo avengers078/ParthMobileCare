@@ -1,3 +1,5 @@
+import { extractDeviceInspectionPhotos } from '../utils/purchasePhotos';
+import { calculateSalesIncentive } from '../utils/payrollUtils';
 import {
   collection,
   doc,
@@ -6,18 +8,25 @@ import {
   setDoc,
   updateDoc,
   deleteDoc,
+  runTransaction,
   query,
   orderBy,
   limit,
+  startAfter,
+  documentId,
   where,
   Timestamp,
   writeBatch,
   deleteField,
   onSnapshot,
+  type Query,
+  type QueryDocumentSnapshot,
 } from 'firebase/firestore';
-import { db, auth, FIRESTORE_COLLECTIONS } from './firebase';
+import { db, auth, functions, FIRESTORE_COLLECTIONS } from './firebase';
+import { httpsCallable } from 'firebase/functions';
 import {
   User,
+  Branch,
   AttendanceRecord,
   CustomerLead,
   MobilePriceItem,
@@ -59,10 +68,25 @@ export class ApiService {
     const entry = memoryCache.get(key);
     if (!entry) return null;
     if (Date.now() - entry.timestamp > entry.ttl) {
-      memoryCache.delete(key);
       return null;
     }
     return entry.data as T;
+  }
+
+  static getStaleCache<T>(key: string): T | null {
+    const entry = memoryCache.get(key);
+    return entry ? (entry.data as T) : null;
+  }
+
+  static getCachedPurchaseKycMap(purchaseIds: string[]): Record<string, SecondHandKycRecord | null> {
+    const map: Record<string, SecondHandKycRecord | null> = {};
+    for (const id of purchaseIds) {
+      const entry = memoryCache.get(`purchase_kyc_${id}`);
+      if (entry) {
+        map[id] = entry.data as SecondHandKycRecord | null;
+      }
+    }
+    return map;
   }
 
   static setCache<T>(key: string, data: T, ttlMs = 30000): void {
@@ -98,7 +122,7 @@ export class ApiService {
       return inFlightRequests.get(key) as Promise<T>;
     }
 
-    const promise = fetcher()
+    const promise = this.withRetry(() => fetcher(), `cachedFetch(${key})`)
       .then(result => {
         this.setCache(key, result, ttlMs);
         inFlightRequests.delete(key);
@@ -113,6 +137,83 @@ export class ApiService {
     return promise;
   }
 
+  private static isTransientError(err: any): boolean {
+    const code = String(err?.code || '').toLowerCase();
+    const msg = String(err?.message || '').toLowerCase();
+    if (
+      code.includes('permission-denied') ||
+      code.includes('unauthenticated') ||
+      code.includes('invalid-argument') ||
+      code.includes('not-found') ||
+      code.includes('already-exists')
+    ) {
+      return false;
+    }
+    return (
+      code.includes('unavailable') ||
+      code.includes('deadline-exceeded') ||
+      code.includes('resource-exhausted') ||
+      code.includes('aborted') ||
+      code.includes('internal') ||
+      msg.includes('network') ||
+      msg.includes('timeout') ||
+      msg.includes('timed out')
+    );
+  }
+
+  static async withRetry<T>(fn: () => Promise<T>, label = 'api', maxAttempts = 3, timeoutMs = 15000): Promise<T> {
+    let lastErr: any;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      let timeoutId: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const timeoutPromise = new Promise<never>((_, reject) => {
+          timeoutId = setTimeout(() => reject(new Error(`${label} timed out after ${timeoutMs}ms`)), timeoutMs);
+        });
+        return await Promise.race([fn(), timeoutPromise]);
+      } catch (err: any) {
+        lastErr = err;
+        if (!this.isTransientError(err) || attempt === maxAttempts) {
+          throw err;
+        }
+        const delay = 400 * Math.pow(2, attempt - 1) + Math.floor(Math.random() * 200);
+        await new Promise<void>(r => setTimeout(r, delay));
+      } finally {
+        if (timeoutId) clearTimeout(timeoutId);
+      }
+    }
+    throw lastErr;
+  }
+
+  /**
+   * Cursor-based Firestore pagination using startAfter() so large collections
+   * are fetched in bounded pages without silent truncation.
+   */
+  static async fetchAllPaginated<T>(
+    baseQuery: Query<any>,
+    pageSize: number,
+    mapper: (id: string, data: any) => T,
+    maxPages = 50
+  ): Promise<T[]> {
+    const allItems: T[] = [];
+    let lastDoc: QueryDocumentSnapshot<any> | null = null;
+
+    for (let page = 0; page < maxPages; page++) {
+      const pagedQuery: Query<any> = lastDoc
+        ? query(baseQuery, startAfter(lastDoc), limit(pageSize))
+        : query(baseQuery, limit(pageSize));
+      const snap: any = await getDocs(pagedQuery);
+      snap.docs.forEach((d: any) => {
+        allItems.push(mapper(d.id, d.data()));
+      });
+      if (snap.docs.length < pageSize) {
+        break;
+      }
+      lastDoc = snap.docs[snap.docs.length - 1];
+    }
+
+    return allItems;
+  }
+
   // --- Secure Spark-Compatible Invitation Workflow ---
   static async createStaffInvitation(
     data: {
@@ -123,6 +224,9 @@ export class ApiService {
       designation?: string;
       basicSalary?: number;
       monthlyTarget?: number;
+      currentAddress?: string;
+      dateOfBirth?: string;
+      branchId?: string;
     },
     adminUser: { id: string; name: string }
   ): Promise<StaffInvitation> {
@@ -132,7 +236,7 @@ export class ApiService {
     const now = new Date();
     const expiresAt = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000); // 7-day validity
 
-    const invitation: StaffInvitation = {
+    const invitation: StaffInvitation = cleanPayload({
       id: token,
       token,
       name: data.name.trim(),
@@ -142,12 +246,16 @@ export class ApiService {
       designation: data.designation?.trim() || 'Sales Executive',
       basicSalary: Number(data.basicSalary) || 20000,
       monthlyTarget: Number(data.monthlyTarget) || 200000,
+      currentAddress: data.currentAddress?.trim(),
+      dateOfBirth: data.dateOfBirth?.trim(),
+      branchId: data.branchId?.trim(),
       createdBy: adminUser.id,
       createdByName: adminUser.name,
       createdAt: now.toISOString(),
       expiresAt: expiresAt.toISOString(),
+      expiresAtTimestamp: Timestamp.fromDate(expiresAt),
       status: 'pending',
-    };
+    });
 
     await setDoc(doc(db, 'staff_invitations', token), invitation);
 
@@ -163,11 +271,11 @@ export class ApiService {
     return invitation;
   }
 
-  static async getStaffInvitations(forceRefresh = false): Promise<StaffInvitation[]> {
+  static async getStaffInvitations(forceRefresh = false, pageSize = 200): Promise<StaffInvitation[]> {
     return this.cachedFetch('invitations', 20000, forceRefresh, async () => {
       try {
-        const snap = await getDocs(query(collection(db, 'staff_invitations'), orderBy('createdAt', 'desc')));
-        return snap.docs.map(d => ({ ...d.data(), id: d.id } as StaffInvitation));
+        const baseQ = query(collection(db, 'staff_invitations'), orderBy('createdAt', 'desc'));
+        return await this.fetchAllPaginated(baseQ, pageSize, (id, data) => ({ ...data, id } as StaffInvitation));
       } catch (e) {
         console.warn('Could not fetch invitations:', e);
         return [];
@@ -225,24 +333,48 @@ export class ApiService {
   }
 
   // --- Users & Staff Directory ---
-  static async getUsers(forceRefresh = false): Promise<User[]> {
+  static async getUsers(forceRefresh = false, pageSize = 250): Promise<User[]> {
     return this.cachedFetch('users', 30000, forceRefresh, async () => {
-      const snap = await getDocs(collection(db, FIRESTORE_COLLECTIONS.USERS));
-      return snap.docs.map(d => ({ ...d.data(), id: d.id } as User));
+      const baseQ = query(collection(db, FIRESTORE_COLLECTIONS.USERS), orderBy(documentId()));
+      return this.fetchAllPaginated(baseQ, pageSize, (id, data) => ({ ...data, id } as User));
     });
   }
 
-  static async saveUser(user: User, adminUser?: { id: string; name: string }): Promise<void> {
-    const { updatedAt, ...userData } = user as any;
+  static async saveUser(user: User, adminUser?: { id: string; name: string }, salaryChangeReason?: string): Promise<void> {
     const adminId = auth.currentUser?.uid || adminUser?.id;
     const adminName = adminUser?.name || auth.currentUser?.displayName || 'Administrator';
+    const nowIso = new Date().toISOString();
 
-    const payload = cleanPayload({
-      ...userData,
-      _syncedAt: new Date().toISOString(),
-    });
+    const userRef = doc(db, FIRESTORE_COLLECTIONS.USERS, user.id);
+    const existingSnap = await getDoc(userRef).catch(() => null);
+    const existingData = existingSnap && existingSnap.exists() ? (existingSnap.data() as Partial<User>) : null;
 
-    await setDoc(doc(db, FIRESTORE_COLLECTIONS.USERS, user.id), payload, { merge: true });
+    const cleanUser: Record<string, any> = {};
+    for (const [k, v] of Object.entries(user)) {
+      if (v !== undefined && v !== null) {
+        cleanUser[k] = v;
+      }
+    }
+    const payload: Record<string, any> = {
+      ...cleanUser,
+      updatedAt: typeof user.updatedAt === 'string' && user.updatedAt ? user.updatedAt : nowIso,
+      _syncedAt: nowIso,
+    };
+
+    if (existingData) {
+      if (user.currentAddress === undefined && 'currentAddress' in existingData) {
+        payload.currentAddress = deleteField();
+      }
+      if (user.dateOfBirth === undefined && 'dateOfBirth' in existingData) {
+        payload.dateOfBirth = deleteField();
+      }
+      if (user.branchId === undefined && 'branchId' in existingData) {
+        payload.branchId = deleteField();
+      }
+      await updateDoc(userRef, payload);
+    } else {
+      await setDoc(userRef, payload, { merge: true });
+    }
 
     this.invalidateCache('users');
 
@@ -255,6 +387,29 @@ export class ApiService {
         targetRecordTitle: user.name,
         details: `Updated staff profile: ${user.designation}, Salary: ₹${user.basicSalary}, Target: ₹${user.monthlyTarget}`,
       });
+
+      if (
+        existingData &&
+        (Number(existingData.basicSalary ?? 0) !== Number(user.basicSalary ?? 0) ||
+          Number(existingData.monthlyTarget ?? 0) !== Number(user.monthlyTarget ?? 0))
+      ) {
+        await this.logAdminAction({
+          adminId,
+          adminName,
+          actionType: 'salary_config_updated',
+          targetRecordId: user.id,
+          targetRecordTitle: user.name,
+          details: `Salary config updated for ${user.name}: Basic ₹${existingData.basicSalary ?? 0} → ₹${user.basicSalary}, Target ₹${existingData.monthlyTarget ?? 0} → ₹${user.monthlyTarget}${salaryChangeReason ? ` | Reason: ${salaryChangeReason}` : ''}`,
+          beforeValue: {
+            basicSalary: Number(existingData.basicSalary ?? 0),
+            monthlyTarget: Number(existingData.monthlyTarget ?? 0),
+          },
+          afterValue: {
+            basicSalary: Number(user.basicSalary ?? 0),
+            monthlyTarget: Number(user.monthlyTarget ?? 0),
+          },
+        });
+      }
     }
   }
 
@@ -267,8 +422,8 @@ export class ApiService {
   ): () => void {
     const colRef = collection(db, FIRESTORE_COLLECTIONS.USERS);
     return onSnapshot(colRef, (snap) => {
-      this.invalidateCache('users');
       const users = snap.docs.map(d => ({ ...d.data(), id: d.id } as User));
+      this.setCache('users', users, 30000);
       onUpdate(users);
     }, (err) => {
       console.warn('[AdminApi] Users snapshot error:', err);
@@ -285,8 +440,8 @@ export class ApiService {
   ): () => void {
     const colRef = collection(db, 'staff_invitations');
     return onSnapshot(colRef, (snap) => {
-      this.invalidateCache('staff_invitations');
       const invitations = snap.docs.map(d => ({ ...d.data(), id: d.id } as StaffInvitation));
+      this.setCache('invitations', invitations, 20000);
       onUpdate(invitations);
     }, (err) => {
       console.warn('[AdminApi] Staff invitations snapshot error:', err);
@@ -303,8 +458,8 @@ export class ApiService {
   ): () => void {
     const colRef = collection(db, FIRESTORE_COLLECTIONS.DEVICE_CHANGE_REQUESTS);
     return onSnapshot(colRef, (snap) => {
-      this.invalidateCache('deviceChangeRequests');
       const requests = snap.docs.map(d => ({ ...d.data(), id: d.id } as DeviceChangeRequest));
+      this.setCache('device_requests', requests, 20000);
       onUpdate(requests);
     }, (err) => {
       console.warn('[AdminApi] Device change requests snapshot error:', err);
@@ -339,8 +494,8 @@ export class ApiService {
       limit(limitCount)
     );
     return onSnapshot(q, (snap) => {
-      this.invalidateCache('attendance');
       const records = snap.docs.map(d => ({ ...d.data(), id: d.id } as AttendanceRecord));
+      this.setCache(`attendance_${limitCount}`, records, 20000);
       onUpdate(records);
     }, (err) => {
       console.warn('[AdminApi] Attendance snapshot error:', err);
@@ -378,11 +533,10 @@ export class ApiService {
   }
 
   // --- Leads ---
-  static async getLeads(forceRefresh = false): Promise<CustomerLead[]> {
+  static async getLeads(forceRefresh = false, pageSize = 500): Promise<CustomerLead[]> {
     return this.cachedFetch('leads', 30000, forceRefresh, async () => {
-      const q = query(collection(db, FIRESTORE_COLLECTIONS.LEADS), orderBy('createdAt', 'desc'));
-      const snap = await getDocs(q);
-      return snap.docs.map(d => ({ ...d.data(), id: d.id } as CustomerLead));
+      const baseQ = query(collection(db, FIRESTORE_COLLECTIONS.LEADS), orderBy('createdAt', 'desc'));
+      return this.fetchAllPaginated(baseQ, pageSize, (id, data) => ({ ...data, id } as CustomerLead));
     });
   }
 
@@ -395,8 +549,8 @@ export class ApiService {
   ): () => void {
     const q = query(collection(db, FIRESTORE_COLLECTIONS.LEADS), orderBy('createdAt', 'desc'));
     return onSnapshot(q, (snap) => {
-      this.invalidateCache('leads');
       const leads = snap.docs.map(d => ({ ...d.data(), id: d.id } as CustomerLead));
+      this.setCache('leads', leads, 30000);
       onUpdate(leads);
     }, (err) => {
       console.warn('[AdminApi] Leads snapshot error:', err);
@@ -440,10 +594,10 @@ export class ApiService {
   }
 
   // --- Mobile Prices ---
-  static async getMobilePrices(forceRefresh = false): Promise<MobilePriceItem[]> {
+  static async getMobilePrices(forceRefresh = false, pageSize = 500): Promise<MobilePriceItem[]> {
     return this.cachedFetch('prices', 60000, forceRefresh, async () => {
-      const snap = await getDocs(collection(db, FIRESTORE_COLLECTIONS.MOBILE_PRICES));
-      return snap.docs.map(d => ({ ...d.data(), id: d.id } as MobilePriceItem));
+      const baseQ = query(collection(db, FIRESTORE_COLLECTIONS.MOBILE_PRICES), orderBy(documentId()));
+      return this.fetchAllPaginated(baseQ, pageSize, (id, data) => ({ ...data, id } as MobilePriceItem));
     });
   }
 
@@ -456,8 +610,8 @@ export class ApiService {
   ): () => void {
     const colRef = collection(db, FIRESTORE_COLLECTIONS.MOBILE_PRICES);
     return onSnapshot(colRef, (snap) => {
-      this.invalidateCache('prices');
       const prices = snap.docs.map(d => ({ ...d.data(), id: d.id } as MobilePriceItem));
+      this.setCache('prices', prices, 60000);
       onUpdate(prices);
     }, (err) => {
       console.warn('[AdminApi] Mobile prices snapshot error:', err);
@@ -528,7 +682,7 @@ export class ApiService {
   private static mapPurchaseListDoc(id: string, data: Record<string, any>): SecondHandPurchase {
     const customerName = data.customerName || data.sellerName || data.customer || '';
     const phone = data.phone || data.sellerPhone || data.contact || '';
-    const deviceInspectionPhotos: string[] = data.deviceInspectionPhotos || data.devicePhotos || [];
+    const deviceInspectionPhotos = extractDeviceInspectionPhotos(data);
     const billImageUri: string = data.billImageUri || '';
 
     return {
@@ -542,21 +696,22 @@ export class ApiService {
     } as SecondHandPurchase;
   }
 
-  static async getSecondHandPurchases(forceRefresh = false): Promise<SecondHandPurchase[]> {
+  static async getSecondHandPurchases(forceRefresh = false, pageSize = 300): Promise<SecondHandPurchase[]> {
     return this.cachedFetch('purchases', 30000, forceRefresh, async () => {
-      const q = query(collection(db, FIRESTORE_COLLECTIONS.SECOND_HAND_PURCHASES), orderBy('purchaseDate', 'desc'));
-      const snap = await getDocs(q);
-      return snap.docs.map(d => this.mapPurchaseListDoc(d.id, d.data()));
+      const baseQ = query(collection(db, FIRESTORE_COLLECTIONS.SECOND_HAND_PURCHASES), orderBy('purchaseDate', 'desc'));
+      return this.fetchAllPaginated(baseQ, pageSize, (id, data) => this.mapPurchaseListDoc(id, data));
     });
   }
 
-  static async getSecondHandPurchaseKyc(purchaseId: string): Promise<SecondHandKycRecord | null> {
+  static async getSecondHandPurchaseKyc(purchaseId: string, forceRefresh = false): Promise<SecondHandKycRecord | null> {
     try {
-      const snap = await getDoc(doc(db, FIRESTORE_COLLECTIONS.SECOND_HAND_PURCHASES, purchaseId, 'kyc_sensitive', 'record'));
-      if (snap.exists()) {
-        return snap.data() as SecondHandKycRecord;
-      }
-      return null;
+      return await this.cachedFetch(`purchase_kyc_${purchaseId}`, 60000, forceRefresh, async () => {
+        const snap = await getDoc(doc(db, FIRESTORE_COLLECTIONS.SECOND_HAND_PURCHASES, purchaseId, 'kyc_sensitive', 'record'));
+        if (snap.exists()) {
+          return snap.data() as SecondHandKycRecord;
+        }
+        return null;
+      });
     } catch (e) {
       console.warn('[AdminApi] Failed to fetch KYC record:', e);
       return null;
@@ -647,6 +802,7 @@ export class ApiService {
     }
 
     this.invalidateCache('purchases');
+    this.invalidateCache(`purchase_kyc_${purchase.id}`);
 
     if (adminUser) {
       await this.logAdminAction({
@@ -661,21 +817,22 @@ export class ApiService {
   }
 
   // --- Second Hand Sales ---
-  static async getSecondHandSales(forceRefresh = false): Promise<SecondHandSale[]> {
+  static async getSecondHandSales(forceRefresh = false, pageSize = 300): Promise<SecondHandSale[]> {
     return this.cachedFetch('sales', 30000, forceRefresh, async () => {
-      const q = query(collection(db, FIRESTORE_COLLECTIONS.SECOND_HAND_SALES), orderBy('saleDate', 'desc'));
-      const snap = await getDocs(q);
-      return snap.docs.map(d => ({ ...d.data(), id: d.id } as SecondHandSale));
+      const baseQ = query(collection(db, FIRESTORE_COLLECTIONS.SECOND_HAND_SALES), orderBy('saleDate', 'desc'));
+      return this.fetchAllPaginated(baseQ, pageSize, (id, data) => ({ ...data, id } as SecondHandSale));
     });
   }
 
-  static async getSecondHandSaleKyc(saleId: string): Promise<SecondHandSaleKycRecord | null> {
+  static async getSecondHandSaleKyc(saleId: string, forceRefresh = false): Promise<SecondHandSaleKycRecord | null> {
     try {
-      const snap = await getDoc(doc(db, FIRESTORE_COLLECTIONS.SECOND_HAND_SALES, saleId, 'kyc_sensitive', 'record'));
-      if (snap.exists()) {
-        return snap.data() as SecondHandSaleKycRecord;
-      }
-      return null;
+      return await this.cachedFetch(`sale_kyc_${saleId}`, 60000, forceRefresh, async () => {
+        const snap = await getDoc(doc(db, FIRESTORE_COLLECTIONS.SECOND_HAND_SALES, saleId, 'kyc_sensitive', 'record'));
+        if (snap.exists()) {
+          return snap.data() as SecondHandSaleKycRecord;
+        }
+        return null;
+      });
     } catch (e) {
       console.warn('[AdminApi] Failed to fetch Sale KYC record:', e);
       return null;
@@ -694,7 +851,7 @@ export class ApiService {
     return onSnapshot(q, (snap) => {
       try {
         const purchases = snap.docs.map(d => this.mapPurchaseListDoc(d.id, d.data()));
-        this.invalidateCache('purchases');
+        this.setCache('purchases', purchases, 30000);
         onUpdate(purchases);
       } catch (err) {
         console.warn('[AdminApi] Error processing purchase snapshot:', err);
@@ -718,7 +875,7 @@ export class ApiService {
     return onSnapshot(q, (snap) => {
       try {
         const sales = snap.docs.map(d => ({ ...d.data(), id: d.id } as SecondHandSale));
-        this.invalidateCache('sales');
+        this.setCache('sales', sales, 30000);
         onUpdate(sales);
       } catch (err) {
         console.warn('[AdminApi] Error processing sale snapshot:', err);
@@ -786,6 +943,7 @@ export class ApiService {
     }
 
     this.invalidateCache('sales');
+    this.invalidateCache(`sale_kyc_${sale.id}`);
     this.invalidateCache('purchases');
 
     if (adminUser) {
@@ -824,8 +982,8 @@ export class ApiService {
     const colRef = collection(db, FIRESTORE_COLLECTIONS.SALES_TARGETS);
     const q = monthKey ? query(colRef, where('month', '==', monthKey)) : colRef;
     return onSnapshot(q, (snap) => {
-      this.invalidateCache('targets');
       const targets = snap.docs.map(d => ({ ...d.data(), id: d.id } as SalesTarget));
+      this.setCache(`targets_${monthKey || 'all'}`, targets, 30000);
       onUpdate(targets);
     }, (err) => {
       console.warn('[AdminApi] Sales targets snapshot error:', err);
@@ -834,11 +992,21 @@ export class ApiService {
   }
 
   static async saveSalesTarget(target: SalesTarget, adminUser?: { id: string; name: string }): Promise<void> {
+    const nowIso = new Date().toISOString();
+    const ruleType = target.incentiveRuleType || (target.incentivePercent > 0 ? 'percentage_of_sales' : 'unconfigured');
+    const calc = calculateSalesIncentive(target.achievedAmount, target.incentivePercent, ruleType);
     const payload = cleanPayload({
       ...target,
-      _syncedAt: new Date().toISOString(),
+      incentiveRuleType: ruleType,
+      calculatedIncentive: calc.amount,
+      updatedAt: nowIso,
+      _syncedAt: nowIso,
     });
-    await setDoc(doc(db, FIRESTORE_COLLECTIONS.SALES_TARGETS, target.id), payload, { merge: true });
+    const targetRef = doc(db, FIRESTORE_COLLECTIONS.SALES_TARGETS, target.id);
+    const prevSnap = await getDoc(targetRef).catch(() => null);
+    const prevData = prevSnap && prevSnap.exists() ? prevSnap.data() : null;
+
+    await setDoc(targetRef, payload, { merge: true });
     this.invalidateCache('targets');
 
     if (adminUser) {
@@ -848,7 +1016,9 @@ export class ApiService {
         actionType: 'sales_target_assigned',
         targetRecordId: target.id,
         targetRecordTitle: `${target.staffName} (${target.month})`,
-        details: `Assigned Target: ₹${target.targetAmount}, Incentive: ${target.incentivePercent}%`,
+        details: `Assigned Target: ₹${target.targetAmount}, Incentive: ${target.incentivePercent}% (${calc.breakdown}) | Status: ${target.incentiveStatus || 'pending'}`,
+        beforeValue: prevData ? { targetAmount: prevData.targetAmount, incentivePercent: prevData.incentivePercent, calculatedIncentive: prevData.calculatedIncentive, incentiveStatus: prevData.incentiveStatus } : undefined,
+        afterValue: { targetAmount: payload.targetAmount, incentivePercent: payload.incentivePercent, calculatedIncentive: payload.calculatedIncentive, incentiveStatus: payload.incentiveStatus || 'pending' },
       });
     }
   }
@@ -877,8 +1047,8 @@ export class ApiService {
     const colRef = collection(db, FIRESTORE_COLLECTIONS.SALARY_SLIPS);
     const q = monthKey ? query(colRef, where('monthKey', '==', monthKey)) : colRef;
     return onSnapshot(q, (snap) => {
-      this.invalidateCache('slips');
       const slips = snap.docs.map(d => ({ ...d.data(), id: d.id } as SalarySlip));
+      this.setCache(`slips_${monthKey || 'all'}`, slips, 30000);
       onUpdate(slips);
     }, (err) => {
       console.warn('[AdminApi] Salary slips snapshot error:', err);
@@ -887,11 +1057,26 @@ export class ApiService {
   }
 
   static async saveSalarySlip(slip: SalarySlip, adminUser?: { id: string; name: string }): Promise<void> {
-    const payload = cleanPayload({
-      ...slip,
-      _syncedAt: new Date().toISOString(),
+    const nowIso = new Date().toISOString();
+    const slipRef = doc(db, FIRESTORE_COLLECTIONS.SALARY_SLIPS, slip.id);
+
+    await runTransaction(db, async (tx) => {
+      const existingSnap = await tx.get(slipRef);
+      if (existingSnap.exists()) {
+        const existing = existingSnap.data() as SalarySlip;
+        if (existing.isPaid || existing.status === 'paid' || existing.status === 'approved') {
+          throw new Error('This salary slip is already approved or paid and is locked. Use Reverse / Unlock with a reason before editing.');
+        }
+      }
+
+      const payload = cleanPayload({
+        ...slip,
+        status: slip.status || (slip.isPaid ? 'paid' : 'draft'),
+        _syncedAt: nowIso,
+      });
+      tx.set(slipRef, payload, { merge: true });
     });
-    await setDoc(doc(db, FIRESTORE_COLLECTIONS.SALARY_SLIPS, slip.id), payload, { merge: true });
+
     this.invalidateCache('slips');
 
     if (adminUser) {
@@ -901,7 +1086,163 @@ export class ApiService {
         actionType: 'salary_slip_generated',
         targetRecordId: slip.id,
         targetRecordTitle: `${slip.staffName} (${slip.monthKey})`,
-        details: `Net Salary: ₹${slip.netSalary}, Basic: ₹${slip.basicSalary}, Deductions: ₹${slip.deductions}`,
+        details: `Net Salary: ₹${slip.netSalary}, Basic: ₹${slip.basicSalary}, Incentive: ₹${slip.salesIncentive}, Deductions: ₹${slip.deductions}`,
+      });
+    }
+  }
+
+  static async approveSalarySlip(slipId: string, adminUser: { id: string; name: string }): Promise<void> {
+    const nowIso = new Date().toISOString();
+    const slipRef = doc(db, FIRESTORE_COLLECTIONS.SALARY_SLIPS, slipId);
+    let slipData: SalarySlip | null = null;
+
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(slipRef);
+      if (!snap.exists()) {
+        throw new Error('Salary slip not found.');
+      }
+      const existing = snap.data() as SalarySlip;
+      if (existing.isPaid || existing.status === 'paid') {
+        throw new Error('Salary slip is already marked as paid.');
+      }
+      if (existing.status === 'approved') {
+        throw new Error('Salary slip is already approved.');
+      }
+      slipData = existing;
+      tx.update(slipRef, {
+        status: 'approved',
+        approvedAt: nowIso,
+        approvedBy: adminUser.id,
+        approvedByName: adminUser.name,
+        _syncedAt: nowIso,
+      });
+    });
+
+    this.invalidateCache('slips');
+    if (slipData) {
+      await this.logAdminAction({
+        adminId: adminUser.id,
+        adminName: adminUser.name,
+        actionType: 'salary_slip_approved',
+        targetRecordId: slipId,
+        targetRecordTitle: `${(slipData as SalarySlip).staffName} (${(slipData as SalarySlip).monthKey})`,
+        details: `Approved payroll slip for Net ₹${(slipData as SalarySlip).netSalary}`,
+      });
+    }
+  }
+
+  static async confirmSalaryPayment(
+    slipId: string,
+    payment: { paidDate: string; paymentMethod: 'Bank Transfer' | 'UPI' | 'Cash'; transactionRef?: string; paymentNotes?: string },
+    adminUser: { id: string; name: string }
+  ): Promise<void> {
+    const nowIso = new Date().toISOString();
+    const slipRef = doc(db, FIRESTORE_COLLECTIONS.SALARY_SLIPS, slipId);
+    let slipData: SalarySlip | null = null;
+
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(slipRef);
+      if (!snap.exists()) {
+        throw new Error('Salary slip not found.');
+      }
+      const existing = snap.data() as SalarySlip;
+      if (existing.isPaid || existing.status === 'paid') {
+        throw new Error('Salary slip is already marked as paid.');
+      }
+      slipData = existing;
+      tx.update(slipRef, cleanPayload({
+        status: 'paid',
+        isPaid: true,
+        paidDate: payment.paidDate,
+        paymentDate: payment.paidDate,
+        paymentMethod: payment.paymentMethod,
+        transactionRef: payment.transactionRef?.trim() || undefined,
+        paymentReference: payment.transactionRef?.trim() || undefined,
+        paymentNotes: payment.paymentNotes?.trim() || undefined,
+        paidByAdminId: adminUser.id,
+        paidByAdminName: adminUser.name,
+        _syncedAt: nowIso,
+      }));
+    });
+
+    this.invalidateCache('slips');
+    if (slipData) {
+      await this.logAdminAction({
+        adminId: adminUser.id,
+        adminName: adminUser.name,
+        actionType: 'salary_payment_confirmed',
+        targetRecordId: slipId,
+        targetRecordTitle: `${(slipData as SalarySlip).staffName} (${(slipData as SalarySlip).monthKey})`,
+        details: `Disbursed ₹${(slipData as SalarySlip).netSalary} via ${payment.paymentMethod} on ${payment.paidDate}${payment.transactionRef ? ` (Ref: ${payment.transactionRef})` : ''}`,
+      });
+    }
+  }
+
+  static async reverseSalarySlip(slipId: string, reason: string, adminUser: { id: string; name: string }): Promise<void> {
+    const cleanReason = reason.trim();
+    if (cleanReason.length < 5) {
+      throw new Error('A reversal reason (minimum 5 characters) is required.');
+    }
+    const nowIso = new Date().toISOString();
+    const slipRef = doc(db, FIRESTORE_COLLECTIONS.SALARY_SLIPS, slipId);
+    let prevSlip: SalarySlip | null = null;
+
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(slipRef);
+      if (!snap.exists()) {
+        throw new Error('Salary slip not found.');
+      }
+      const existing = snap.data() as SalarySlip;
+      if (!existing.isPaid && (!existing.status || existing.status === 'draft')) {
+        throw new Error('Salary slip is already in draft state and cannot be reversed again.');
+      }
+      prevSlip = existing;
+      tx.update(slipRef, {
+        status: 'draft',
+        isPaid: false,
+        paidDate: deleteField(),
+        paymentDate: deleteField(),
+        paymentMethod: deleteField(),
+        transactionRef: deleteField(),
+        paymentReference: deleteField(),
+        paymentNotes: deleteField(),
+        paidByAdminId: deleteField(),
+        paidByAdminName: deleteField(),
+        reversalReason: cleanReason,
+        reversedAt: nowIso,
+        reversedBy: adminUser.name,
+        _syncedAt: nowIso,
+      });
+    });
+
+    this.invalidateCache('slips');
+    if (prevSlip) {
+      const prev = prevSlip as SalarySlip;
+      const prevPaidDate = prev.paidDate || prev.paymentDate;
+      const prevRef = prev.transactionRef || prev.paymentReference;
+      await this.logAdminAction({
+        adminId: adminUser.id,
+        adminName: adminUser.name,
+        actionType: 'salary_slip_reversed',
+        targetRecordId: slipId,
+        targetRecordTitle: `${prev.staffName} (${prev.monthKey})`,
+        details: `Reversed/unlocked payroll slip to draft. Reason: ${cleanReason}${prev.isPaid ? ` | Previous payment: ₹${prev.netSalary} via ${prev.paymentMethod || 'N/A'} on ${prevPaidDate || 'N/A'}${prevRef ? ` (Ref: ${prevRef})` : ''}` : ''}`,
+        beforeValue: cleanPayload({
+          status: prev.status || (prev.isPaid ? 'paid' : 'draft'),
+          isPaid: prev.isPaid,
+          netSalary: prev.netSalary,
+          approvedAt: prev.approvedAt,
+          approvedBy: prev.approvedBy,
+          paidDate: prev.paidDate,
+          paymentDate: prev.paymentDate,
+          paymentMethod: prev.paymentMethod,
+          transactionRef: prev.transactionRef,
+          paymentReference: prev.paymentReference,
+          paymentNotes: prev.paymentNotes,
+          paidByAdminId: prev.paidByAdminId,
+          paidByAdminName: prev.paidByAdminName,
+        }),
+        afterValue: { status: 'draft', isPaid: false, reversalReason: cleanReason, reversedAt: nowIso, reversedBy: adminUser.name },
       });
     }
   }
@@ -932,8 +1273,8 @@ export class ApiService {
   ): () => void {
     const q = query(collection(db, FIRESTORE_COLLECTIONS.NOTIFICATIONS), orderBy('timestamp', 'desc'), limit(100));
     return onSnapshot(q, (snap) => {
-      this.invalidateCache('notifications');
       const notifs = snap.docs.map(d => ({ ...d.data(), id: d.id } as AppNotification));
+      this.setCache('notifications', notifs, 20000);
       onUpdate(notifs);
     }, (err) => {
       console.warn('[AdminApi] Notifications snapshot error:', err);
@@ -1008,6 +1349,21 @@ export class ApiService {
     await setDoc(doc(db, FIRESTORE_COLLECTIONS.NOTIFICATIONS, notifId), notification);
     this.invalidateCache('notifications');
 
+    if (finalStatus === 'published') {
+      const delivery = await this.dispatchAdminPushNotification({
+        notificationId: notifId,
+        title: notification.title,
+        body: notification.body,
+        priority: notification.priority,
+        targetAudience: notification.targetAudience,
+        targetStaffIds: notification.targetStaffIds,
+        expiryDate: notification.expiryDate,
+      });
+      if (delivery) {
+        notification.pushDelivery = delivery;
+      }
+    }
+
     await this.logAdminAction({
       adminId: adminUser.id,
       adminName: adminUser.name,
@@ -1018,6 +1374,47 @@ export class ApiService {
     });
 
     return notification;
+  }
+
+  private static async dispatchAdminPushNotification(payload: {
+    notificationId: string;
+    title: string;
+    body: string;
+    priority?: 'normal' | 'high' | 'urgent';
+    targetAudience?: 'all' | 'specific_staff';
+    targetStaffIds?: string[];
+    expiryDate?: string;
+  }): Promise<AppNotification['pushDelivery'] | null> {
+    try {
+      const callable = httpsCallable(functions, 'sendAdminNotification');
+      const res: any = await callable(payload);
+      const data = res?.data;
+      if (data && data.status) {
+        const delivery: AppNotification['pushDelivery'] = {
+          status: data.status,
+          sentAt: data.sentAt,
+          totalTokens: data.totalTokens ?? 0,
+          successCount: data.successCount ?? 0,
+          failureCount: data.failureCount ?? 0,
+          invalidTokensRemoved: data.invalidTokensRemoved ?? 0,
+        };
+        this.invalidateCache('notifications');
+        return delivery;
+      }
+      return null;
+    } catch {
+      const fallback: AppNotification['pushDelivery'] = {
+        status: 'pending_deployment',
+        sentAt: new Date().toISOString(),
+      };
+      await setDoc(
+        doc(db, FIRESTORE_COLLECTIONS.NOTIFICATIONS, payload.notificationId),
+        { pushDelivery: fallback },
+        { merge: true }
+      ).catch(() => {});
+      this.invalidateCache('notifications');
+      return fallback;
+    }
   }
 
   static async updateAnnouncement(
@@ -1075,6 +1472,18 @@ export class ApiService {
 
     await setDoc(doc(db, FIRESTORE_COLLECTIONS.NOTIFICATIONS, id), updatePayload, { merge: true });
     this.invalidateCache('notifications');
+
+    if (updatePayload.status === 'published' && updatePayload.title && updatePayload.body) {
+      await this.dispatchAdminPushNotification({
+        notificationId: id,
+        title: updatePayload.title,
+        body: updatePayload.body,
+        priority: updatePayload.priority || 'normal',
+        targetAudience: updatePayload.targetAudience || 'all',
+        targetStaffIds: updatePayload.targetStaffIds || [],
+        expiryDate: updatePayload.expiryDate || '',
+      });
+    }
 
     await this.logAdminAction({
       adminId: adminUser.id,
@@ -1185,6 +1594,140 @@ export class ApiService {
     }
   }
 
+  // --- Branches (Centralized Store Branches, Max 3) ---
+  static async getBranches(forceRefresh = false): Promise<Branch[]> {
+    return this.cachedFetch('branches', 60000, forceRefresh, async () => {
+      const snap = await getDocs(query(collection(db, FIRESTORE_COLLECTIONS.BRANCHES), orderBy(documentId())));
+      return snap.docs.map(d => ({ ...d.data(), id: d.id } as Branch));
+    });
+  }
+
+  static subscribeToBranches(
+    onUpdate: (branches: Branch[]) => void,
+    onError?: (error: any) => void
+  ): () => void {
+    const q = query(collection(db, FIRESTORE_COLLECTIONS.BRANCHES), orderBy(documentId()));
+    return onSnapshot(q, (snap) => {
+      const branches = snap.docs.map(d => ({ ...d.data(), id: d.id } as Branch));
+      this.setCache('branches', branches, 60000);
+      onUpdate(branches);
+    }, (err) => {
+      console.warn('[AdminApi] Branches snapshot error:', err);
+      onError?.(err);
+    });
+  }
+
+  static async saveBranch(branch: Branch, adminUser?: { id: string; name: string }): Promise<void> {
+    const BRANCH_SLOTS = ['branch_1', 'branch_2', 'branch_3'] as const;
+    const nowIso = new Date().toISOString();
+    const isEditing = Boolean(branch.id && BRANCH_SLOTS.includes(branch.id as any));
+
+    if (branch.id && !isEditing) {
+      throw new Error('Invalid branch slot ID. Only branch_1, branch_2, and branch_3 are permitted.');
+    }
+
+    const lat = Number(branch.latitude);
+    const lng = Number(branch.longitude);
+    const radius = Number(branch.allowedRadiusMeters ?? 50);
+    if (!Number.isFinite(lat) || lat < -90 || lat > 90) {
+      throw new Error('Branch latitude must be between -90 and 90.');
+    }
+    if (!Number.isFinite(lng) || lng < -180 || lng > 180) {
+      throw new Error('Branch longitude must be between -180 and 180.');
+    }
+    if (lat === 0 && lng === 0) {
+      throw new Error('Enter valid branch GPS coordinates.');
+    }
+    if (!Number.isFinite(radius) || radius < 5 || radius > 5000) {
+      throw new Error('Allowed geofence radius must be between 5 and 5000 meters.');
+    }
+
+    const basePayload = cleanPayload({
+      ...branch,
+      branchName: branch.branchName.trim(),
+      completeAddress: branch.completeAddress.trim(),
+      city: branch.city.trim(),
+      state: branch.state.trim(),
+      pinCode: branch.pinCode.trim(),
+      latitude: lat,
+      longitude: lng,
+      allowedRadiusMeters: Math.round(radius),
+      createdAt: branch.createdAt || nowIso,
+      updatedAt: nowIso,
+      _syncedAt: nowIso,
+    });
+
+    const savedId = await runTransaction(db, async (tx) => {
+      if (isEditing) {
+        const branchRef = doc(db, FIRESTORE_COLLECTIONS.BRANCHES, branch.id);
+        const existingSnap = await tx.get(branchRef);
+        if (!existingSnap.exists()) {
+          throw new Error(`Branch slot ${branch.id} does not exist.`);
+        }
+        tx.set(branchRef, { ...basePayload, id: branch.id }, { merge: true });
+        return branch.id;
+      }
+
+      const slotSnaps = await Promise.all(
+        BRANCH_SLOTS.map(slotId => tx.get(doc(db, FIRESTORE_COLLECTIONS.BRANCHES, slotId)))
+      );
+      const freeIndex = slotSnaps.findIndex(snap => !snap.exists());
+      if (freeIndex === -1) {
+        throw new Error('Maximum of 3 branches allowed. Edit an existing branch instead.');
+      }
+
+      const freeSlotId = BRANCH_SLOTS[freeIndex];
+      tx.set(doc(db, FIRESTORE_COLLECTIONS.BRANCHES, freeSlotId), {
+        ...basePayload,
+        id: freeSlotId,
+      });
+      return freeSlotId;
+    });
+
+    this.invalidateCache('branches');
+
+    if (adminUser) {
+      await this.logAdminAction({
+        adminId: adminUser.id,
+        adminName: adminUser.name,
+        actionType: 'branch_saved' as any,
+        targetRecordId: savedId,
+        targetRecordTitle: basePayload.branchName,
+        details: `${isEditing ? 'Updated' : 'Created'} branch ${basePayload.branchName} (${basePayload.city}, ${basePayload.pinCode}) | Active: ${basePayload.isActive}`,
+      });
+    }
+  }
+
+  static async deleteBranch(branchId: string, adminUser?: { id: string; name: string }): Promise<void> {
+    const [assignedSnap, pendingInvSnap, attendanceSnap] = await Promise.all([
+      getDocs(query(collection(db, FIRESTORE_COLLECTIONS.USERS), where('branchId', '==', branchId), limit(1))),
+      getDocs(query(collection(db, 'staff_invitations'), where('branchId', '==', branchId), where('status', '==', 'pending'), limit(1))),
+      getDocs(query(collection(db, FIRESTORE_COLLECTIONS.ATTENDANCE), where('branchId', '==', branchId), limit(1))),
+    ]);
+    if (!assignedSnap.empty) {
+      throw new Error('Cannot delete branch while staff members are assigned to it. Reassign affected staff first.');
+    }
+    if (!pendingInvSnap.empty) {
+      throw new Error('Cannot delete branch while pending staff invitations reference it. Revoke pending invitations first.');
+    }
+    if (!attendanceSnap.empty) {
+      throw new Error('Cannot delete branch with historical attendance records. Deactivate the branch instead.');
+    }
+
+    await deleteDoc(doc(db, FIRESTORE_COLLECTIONS.BRANCHES, branchId));
+    this.invalidateCache('branches');
+
+    if (adminUser) {
+      await this.logAdminAction({
+        adminId: adminUser.id,
+        adminName: adminUser.name,
+        actionType: 'branch_deleted' as any,
+        targetRecordId: branchId,
+        details: `Deleted branch ID: ${branchId}`,
+      });
+    }
+  }
+
   // --- Administrative Audit Logs ---
   static async logAdminAction(entry: {
     adminId: string;
@@ -1290,7 +1833,11 @@ export class ApiService {
     const nowIso = new Date().toISOString();
     const batch = writeBatch(db);
 
-    // 1. Update user profile with the new device binding
+    const isFaceRecovery = request.requestKind
+      ? request.requestKind === 'face_recovery'
+      : (request.reason || '').startsWith('[Face Recovery]');
+
+    // 1. Update user profile with the new device binding (and face approval only if this is a Face Recovery request)
     const userRef = doc(db, FIRESTORE_COLLECTIONS.USERS, request.userId);
     batch.update(userRef, {
       deviceId: request.newDeviceId,
@@ -1301,6 +1848,15 @@ export class ApiService {
       deviceApprovedAt: nowIso,
       deviceApprovedBy: admin.name || admin.id,
       deviceRejectionReason: deleteField(),
+      ...(isFaceRecovery
+        ? {
+            faceEnrollmentStatus: 'approved',
+            hasFaceRegistered: true,
+            faceApprovedAt: nowIso,
+            faceApprovedBy: admin.name || admin.id,
+            faceRejectionReason: deleteField(),
+          }
+        : {}),
     });
 
     // 2. Mark the change request as approved
@@ -1315,6 +1871,7 @@ export class ApiService {
     // Commit atomically
     await batch.commit();
     this.invalidateCache('users');
+    this.invalidateCache('device_requests');
 
     // 3. Log audit entry
     await this.logAdminAction({
@@ -1341,6 +1898,8 @@ export class ApiService {
       reviewedBy: admin.id,
       reviewedByName: admin.name,
     });
+    this.invalidateCache('device_requests');
+    this.invalidateCache('users');
 
     await this.logAdminAction({
       adminId: admin.id,
@@ -1434,6 +1993,7 @@ export class ApiService {
     params: {
       basicSalary: number;
       monthlyTarget: number;
+      branchId?: string;
     },
     admin: { id: string; name: string }
   ): Promise<void> {
@@ -1445,15 +2005,17 @@ export class ApiService {
     }
     const userData = snap.data();
 
-    await updateDoc(userRef, {
+    await updateDoc(userRef, cleanPayload({
       registrationStatus: 'approved',
       isActive: true,
       basicSalary: Number(params.basicSalary) || 0,
       monthlyTarget: Number(params.monthlyTarget) || 0,
+      ...(params.branchId ? { branchId: params.branchId } : {}),
+      updatedAt: nowIso,
       approvedAt: nowIso,
       approvedBy: admin.id,
       approvedByName: admin.name || admin.id,
-      rejectionReason: null,
+      rejectionReason: deleteField(),
       faceEnrollmentStatus: 'approved',
       hasFaceRegistered: true,
       faceApprovedAt: nowIso,
@@ -1461,7 +2023,7 @@ export class ApiService {
       deviceBindingStatus: 'approved',
       deviceApprovedAt: nowIso,
       deviceApprovedBy: admin.name || admin.id,
-    });
+    }));
     this.invalidateCache('users');
 
     await this.logAdminAction({

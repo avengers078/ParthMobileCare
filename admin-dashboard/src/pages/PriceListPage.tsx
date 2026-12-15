@@ -36,12 +36,16 @@ import { useToast } from '../context/ToastContext';
 import { exportToExcel, parseExcelFile } from '../utils/exportUtils';
 import { getFriendlyAdminErrorMessage } from '../utils/errorHandler';
 import { MobilePriceItem } from '../types';
+import { DEFAULT_PAGE_SIZE, paginateItems } from '../utils/pagination';
 
 export const PriceListPage: React.FC = () => {
   const { currentUser } = useAuth();
   const { showSuccess, showError } = useToast();
-  const [prices, setPrices] = useState<MobilePriceItem[]>([]);
-  const [loading, setLoading] = useState(true);
+  const cachedPrices = ApiService.getStaleCache<MobilePriceItem[]>('prices');
+  const hasCachedPrices = Boolean(cachedPrices);
+
+  const [prices, setPrices] = useState<MobilePriceItem[]>(() => cachedPrices ?? []);
+  const [loading, setLoading] = useState(!hasCachedPrices);
   const [refreshing, setRefreshing] = useState(false);
 
   // Filters & Search
@@ -50,7 +54,7 @@ export const PriceListPage: React.FC = () => {
 
   // Pagination
   const [currentPage, setCurrentPage] = useState(1);
-  const [pageSize, setPageSize] = useState(15);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
 
   // Modals
   const [addModalOpen, setAddModalOpen] = useState(false);
@@ -85,7 +89,7 @@ export const PriceListPage: React.FC = () => {
     if (isManual && refreshing) return;
     if (isManual) {
       setRefreshing(true);
-    } else {
+    } else if (!hasCachedPrices) {
       setLoading(true);
     }
     try {
@@ -412,10 +416,10 @@ export const PriceListPage: React.FC = () => {
     });
   }, [prices, search, selectedBrand]);
 
-  const paginatedPrices = useMemo(() => {
-    const start = (currentPage - 1) * pageSize;
-    return filtered.slice(start, start + pageSize);
-  }, [filtered, currentPage, pageSize]);
+  const paginatedPrices = useMemo(
+    () => paginateItems(filtered, currentPage, pageSize),
+    [filtered, currentPage, pageSize]
+  );
 
   // Export prepared data
   const exportData = useMemo(() => {

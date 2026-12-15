@@ -36,13 +36,25 @@ import {
 
 export const ReportsPage: React.FC = () => {
   const { showSuccess, showError } = useToast();
-  const [sales, setSales] = useState<SecondHandSale[]>([]);
-  const [purchases, setPurchases] = useState<SecondHandPurchase[]>([]);
-  const [leads, setLeads] = useState<CustomerLead[]>([]);
-  const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
-  const [users, setUsers] = useState<User[]>([]);
-  const [targets, setTargets] = useState<SalesTarget[]>([]);
-  const [loading, setLoading] = useState(true);
+  const cachedSales = ApiService.getStaleCache<SecondHandSale[]>('sales');
+  const cachedPurchases = ApiService.getStaleCache<SecondHandPurchase[]>('purchases');
+  const cachedLeads = ApiService.getStaleCache<CustomerLead[]>('leads');
+  const cachedAttendance = ApiService.getStaleCache<AttendanceRecord[]>('attendance_300');
+  const cachedUsers = ApiService.getStaleCache<User[]>('users');
+  const cachedTargets = ApiService.getStaleCache<SalesTarget[]>('targets_all');
+  const hasCachedReports = Boolean(
+    cachedSales && cachedPurchases && cachedLeads && cachedAttendance && cachedUsers && cachedTargets
+  );
+
+  const [sales, setSales] = useState<SecondHandSale[]>(() => cachedSales ?? []);
+  const [purchases, setPurchases] = useState<SecondHandPurchase[]>(() => cachedPurchases ?? []);
+  const [leads, setLeads] = useState<CustomerLead[]>(() => cachedLeads ?? []);
+  const [attendance, setAttendance] = useState<AttendanceRecord[]>(() => cachedAttendance ?? []);
+  const [users, setUsers] = useState<User[]>(() =>
+    (cachedUsers ?? []).filter(user => user.isActive !== false && user.role === 'staff')
+  );
+  const [targets, setTargets] = useState<SalesTarget[]>(() => cachedTargets ?? []);
+  const [loading, setLoading] = useState(!hasCachedReports);
   const [refreshing, setRefreshing] = useState(false);
 
   // Active Report Category Tab
@@ -58,7 +70,7 @@ export const ReportsPage: React.FC = () => {
     if (isManual && refreshing) return;
     if (isManual) {
       setRefreshing(true);
-    } else {
+    } else if (!hasCachedReports) {
       setLoading(true);
     }
     try {

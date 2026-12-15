@@ -11,6 +11,8 @@ vi.mock('firebase/firestore', () => ({
   query: vi.fn((...args) => ({ args })),
   orderBy: vi.fn((field, dir) => ({ field, dir })),
   limit: vi.fn((n) => ({ n })),
+  startAfter: vi.fn((cursor) => ({ cursor })),
+  documentId: vi.fn(() => '__name__'),
   where: vi.fn((f, op, v) => ({ f, op, v })),
   getDocs: (...args: any[]) => getDocsMock(...args),
   getDoc: (...args: any[]) => getDocMock(...args),
@@ -103,7 +105,44 @@ describe('BUG-06, BUG-07 & BUG-08: ApiService Performance & Error Propagation', 
     getDocsMock.mockRejectedValueOnce({ code: 'permission-denied', message: 'Missing permissions' });
     await expect(ApiService.getAdminAuditLogs(50, true)).rejects.toMatchObject({ code: 'permission-denied' });
 
-    getDocsMock.mockRejectedValueOnce({ code: 'unavailable', message: 'Network unavailable' });
+    getDocsMock.mockRejectedValue({ code: 'unavailable', message: 'Network unavailable' });
     await expect(ApiService.getDeviceChangeRequests(true)).rejects.toMatchObject({ code: 'unavailable' });
+  });
+
+  it('Reliability: ApiService.withRetry recovers from transient unavailable errors and never retries permission-denied', async () => {
+    let transientCount = 0;
+    const okResult = await ApiService.withRetry(async () => {
+      transientCount++;
+      if (transientCount < 2) {
+        throw { code: 'unavailable', message: 'Transient hiccup' };
+      }
+      return 'recovered';
+    }, 'test-recovery');
+
+    expect(okResult).toBe('recovered');
+    expect(transientCount).toBe(2);
+
+    let permCount = 0;
+    await expect(
+      ApiService.withRetry(async () => {
+        permCount++;
+        throw { code: 'permission-denied', message: 'Forbidden' };
+      }, 'test-perm')
+    ).rejects.toMatchObject({ code: 'permission-denied' });
+    expect(permCount).toBe(1);
+  });
+
+  it('Pagination: fetchAllPaginated uses startAfter cursor to retrieve records across multiple pages without truncation', async () => {
+    const doc1 = { id: 'pur_1', data: () => ({ brand: 'Apple', model: 'iPhone 15', purchaseAmount: 50000, purchaseDate: '2026-11-30' }) };
+    const doc2 = { id: 'pur_2', data: () => ({ brand: 'Samsung', model: 'S24', purchaseAmount: 45000, purchaseDate: '2026-11-29' }) };
+    const doc3 = { id: 'pur_3', data: () => ({ brand: 'Vivo', model: 'V30', purchaseAmount: 20000, purchaseDate: '2026-11-28' }) };
+
+    getDocsMock
+      .mockResolvedValueOnce({ docs: [doc1, doc2] }) // Page 1 (size 2 == pageSize, triggers next page)
+      .mockResolvedValueOnce({ docs: [doc3] });       // Page 2 (size 1 < pageSize, stops)
+
+    const allPurchases = await ApiService.getSecondHandPurchases(true, 2);
+    expect(getDocsMock).toHaveBeenCalledTimes(2);
+    expect(allPurchases.map(p => p.id)).toEqual(['pur_1', 'pur_2', 'pur_3']);
   });
 });

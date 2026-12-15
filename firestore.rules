@@ -2,8 +2,38 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
+    // 15. branches/{branchId}
+    //    - id: string (1-64 chars)
+    //    - branchName: string (2-100 chars)
+    //    - completeAddress: string (5-300 chars)
+    //    - city: string (2-80 chars)
+    //    - state: string (2-80 chars)
+    //    - pinCode: string (6 digits: ^\d{6}$)
+    //    - latitude: number (optional, -90 to 90)
+    //    - longitude: number (optional, -180 to 180)
+    //    - allowedRadiusMeters: number (optional, 5 to 5000)
+    //    - isActive: bool
+    //    - createdAt: string (optional, 0-64 chars)
+    //    - updatedAt: string (optional, 0-64 chars)
+    //    - _syncedAt: string (optional, 0-50 chars)
+    //
     // ===============================================================
     // Assumed Data Model
+    // 15. branches/{branchId}
+    //    - id: string (1-64 chars)
+    //    - branchName: string (2-100 chars)
+    //    - completeAddress: string (5-300 chars)
+    //    - city: string (2-80 chars)
+    //    - state: string (2-80 chars)
+    //    - pinCode: string (6 digits: ^\d{6}$)
+    //    - latitude: number (optional, -90 to 90)
+    //    - longitude: number (optional, -180 to 180)
+    //    - allowedRadiusMeters: number (optional, 5 to 5000)
+    //    - isActive: bool
+    //    - createdAt: string (optional, 0-64 chars)
+    //    - updatedAt: string (optional, 0-64 chars)
+    //    - _syncedAt: string (optional, 0-50 chars)
+    //
     // ===============================================================
     //
     // 1. users/{userId}
@@ -17,9 +47,18 @@ service cloud.firestore {
     //    - joinedDate: string (1-50 chars)
     //    - basicSalary: number (>= 0, immutable for self-update)
     //    - monthlyTarget: number (>= 0, immutable for self-update)
+    //    - latitude: number (optional, -90 to 90)
+    //    - longitude: number (optional, -180 to 180)
+    //    - allowedRadiusMeters: number (optional, 5 to 5000)
     //    - isActive: bool
     //    - hasFaceRegistered: bool (optional)
     //    - faceRegistrationDate: string (optional, 0-50 chars)
+    //    - fcmTokens: list (optional, max 10 items, each 1-512 chars without whitespace)
+    //    - lastDeviceRegistration: string (optional, ISO-8601 UTC timestamp)
+    //    - branchId: string (optional, 1-64 chars, immutable for staff self-update)
+    //    - currentAddress: string (optional, 5-300 chars)
+    //    - dateOfBirth: string (optional, YYYY-MM-DD, immutable for staff self-update)
+    //    - updatedAt: string (optional, 0-64 chars)
     //    - _syncedAt: string (optional, 0-50 chars)
     //
     // 2. attendance/{attendanceId}
@@ -43,6 +82,10 @@ service cloud.firestore {
     //    - faceLivenessScore: number (optional)
     //    - faceVerificationTokenId: string (optional, 0-100 chars)
     //    - deviceId: string (optional, 0-100 chars)
+    //    - branchId: string (optional, 1-64 chars, immutable for staff self-update)
+    //    - currentAddress: string (optional, 5-300 chars)
+    //    - dateOfBirth: string (optional, YYYY-MM-DD, immutable for staff self-update)
+    //    - updatedAt: string (optional, 0-64 chars)
     //    - _syncedAt: string (optional, 0-50 chars)
     //
     // 3. leads/{leadId}
@@ -62,6 +105,10 @@ service cloud.firestore {
     //    - createdAt: string (1-50 chars, immutable on update)
     //    - updatedAt: string (1-50 chars)
     //    - history: list (max 100 items)
+    //    - branchId: string (optional, 1-64 chars, immutable for staff self-update)
+    //    - currentAddress: string (optional, 5-300 chars)
+    //    - dateOfBirth: string (optional, YYYY-MM-DD, immutable for staff self-update)
+    //    - updatedAt: string (optional, 0-64 chars)
     //    - _syncedAt: string (optional, 0-50 chars)
     //
     // 4. mobile_prices/{priceId}
@@ -75,6 +122,10 @@ service cloud.firestore {
     //    - inStock: bool (optional)
     //    - updatedAt: string (1-50 chars)
     //    - priceHistory: list (max 100 items)
+    //    - branchId: string (optional, 1-64 chars, immutable for staff self-update)
+    //    - currentAddress: string (optional, 5-300 chars)
+    //    - dateOfBirth: string (optional, YYYY-MM-DD, immutable for staff self-update)
+    //    - updatedAt: string (optional, 0-64 chars)
     //    - _syncedAt: string (optional, 0-50 chars)
     //
     // 5. second_hand_purchases/{purchaseId}
@@ -99,6 +150,12 @@ service cloud.firestore {
     //    - purchasedByStaffName: string (1-100 chars)
     //    - status: string ('in_stock' | 'sold')
     //    - notes: string (optional, 0-1000 chars)
+    //    - deviceInspectionPhotos: list (optional, max 4 strings, 1-500 chars each)
+    //    - inspectionExceptionReason: string (optional, 0-300 chars)
+    //    - branchId: string (optional, 1-64 chars, immutable for staff self-update)
+    //    - currentAddress: string (optional, 5-300 chars)
+    //    - dateOfBirth: string (optional, YYYY-MM-DD, immutable for staff self-update)
+    //    - updatedAt: string (optional, 0-64 chars)
     //    - _syncedAt: string (optional, 0-50 chars)
     //
     // 6. second_hand_sales/{saleId}
@@ -127,6 +184,10 @@ service cloud.firestore {
     //    - paymentMethod: string ('Cash' | 'UPI' | 'Card' | 'Bank Transfer')
     //    - warrantyMonths: number (optional, >= 0)
     //    - notes: string (optional, 0-1000 chars)
+    //    - branchId: string (optional, 1-64 chars, immutable for staff self-update)
+    //    - currentAddress: string (optional, 5-300 chars)
+    //    - dateOfBirth: string (optional, YYYY-MM-DD, immutable for staff self-update)
+    //    - updatedAt: string (optional, 0-64 chars)
     //    - _syncedAt: string (optional, 0-50 chars)
     //
     // 7. sales_targets/{targetId}
@@ -140,6 +201,12 @@ service cloud.firestore {
     //    - achievedUnits: number (>= 0)
     //    - incentivePercent: number (>= 0)
     //    - calculatedIncentive: number (>= 0)
+    //    - incentiveStatus: string (optional, 'pending' | 'approved' | 'rejected')
+    //    - incentiveRuleType: string (optional, 'percentage_of_sales' | 'unconfigured')
+    //    - approvedBy: string (optional, 0-100 chars)
+    //    - approvedAt: string (optional, 0-64 chars)
+    //    - branchId: string (optional, 0-64 chars)
+    //    - updatedAt: string (optional, 0-64 chars)
     //    - _syncedAt: string (optional, 0-50 chars)
     //
     // 8. salary_slips/{slipId}
@@ -147,19 +214,41 @@ service cloud.firestore {
     //    - staffId: string (1-100 chars)
     //    - staffName: string (1-100 chars)
     //    - designation: string (1-100 chars)
+    //    - branchId: string (optional, 0-64 chars)
+    //    - branchName: string (optional, 0-100 chars)
     //    - month: string (1-50 chars)
     //    - monthKey: string (1-20 chars, e.g. YYYY-MM)
     //    - basicSalary: number (>= 0)
     //    - salesIncentive: number (>= 0)
+    //    - incentivePercent: number (optional, >= 0)
+    //    - incentiveBreakdown: string (optional, 0-500 chars)
     //    - attendanceBonus: number (>= 0)
+    //    - additions: number (optional, >= 0)
+    //    - additionReason: string (optional, 0-300 chars)
     //    - deductions: number (>= 0)
+    //    - deductionReason: string (optional, 0-300 chars)
     //    - netSalary: number (>= 0)
     //    - totalWorkingDays: number (>= 0)
     //    - presentDays: number (>= 0)
     //    - lateDays: number (>= 0)
     //    - salesAchieved: number (>= 0)
     //    - generatedDate: string (1-50 chars)
+    //    - status: string (optional, 'draft' | 'approved' | 'paid')
+    //    - approvedAt: string (optional, 0-64 chars)
+    //    - approvedBy: string (optional, 0-100 chars)
+    //    - approvedByName: string (optional, 0-100 chars)
     //    - isPaid: bool
+    //    - paidDate: string (optional, 0-50 chars)
+    //    - paymentDate: string (optional, 0-64 chars)
+    //    - paymentMethod: string (optional, 0-50 chars)
+    //    - transactionRef: string (optional, 0-100 chars)
+    //    - paymentReference: string (optional, 0-100 chars)
+    //    - paymentNotes: string (optional, 0-500 chars)
+    //    - paidByAdminId: string (optional, 0-100 chars)
+    //    - paidByAdminName: string (optional, 0-100 chars)
+    //    - reversalReason: string (optional, 0-500 chars)
+    //    - reversedAt: string (optional, 0-64 chars)
+    //    - reversedBy: string (optional, 0-100 chars)
     //    - _syncedAt: string (optional, 0-50 chars)
     //
     // 9. notifications/{notificationId}
@@ -171,6 +260,10 @@ service cloud.firestore {
     //    - timestamp: string (1-50 chars)
     //    - read: bool
     //    - relatedId: string (optional, 0-100 chars)
+    //    - branchId: string (optional, 1-64 chars, immutable for staff self-update)
+    //    - currentAddress: string (optional, 5-300 chars)
+    //    - dateOfBirth: string (optional, YYYY-MM-DD, immutable for staff self-update)
+    //    - updatedAt: string (optional, 0-64 chars)
     //    - _syncedAt: string (optional, 0-50 chars)
     //
     // 10. shop_config/{configId}
@@ -186,18 +279,71 @@ service cloud.firestore {
     //    - allowedRadiusMeters: number (>= 0)
     //    - openingTime: string (1-20 chars)
     //    - closingTime: string (1-20 chars)
+    //    - branchId: string (optional, 1-64 chars, immutable for staff self-update)
+    //    - currentAddress: string (optional, 5-300 chars)
+    //    - dateOfBirth: string (optional, YYYY-MM-DD, immutable for staff self-update)
+    //    - updatedAt: string (optional, 0-64 chars)
     //    - _syncedAt: string (optional, 0-50 chars)
     //
     // 11. _connection_test/{testDocId}
     //    - test: bool
     //    - source: string (optional, 0-100 chars)
     //    - testedAt: string (optional, 0-50 chars)
+    //    - branchId: string (optional, 1-64 chars, immutable for staff self-update)
+    //    - currentAddress: string (optional, 5-300 chars)
+    //    - dateOfBirth: string (optional, YYYY-MM-DD, immutable for staff self-update)
+    //    - updatedAt: string (optional, 0-64 chars)
+    //    - _syncedAt: string (optional, 0-50 chars)
+    //
+    // 15. branches/{branchId}
+    //    - id: string (1-64 chars)
+    //    - branchName: string (2-100 chars)
+    //    - completeAddress: string (5-300 chars)
+    //    - city: string (2-80 chars)
+    //    - state: string (2-80 chars)
+    //    - pinCode: string (6 digits: ^\d{6}$)
+    //    - latitude: number (optional, -90 to 90)
+    //    - longitude: number (optional, -180 to 180)
+    //    - allowedRadiusMeters: number (optional, 5 to 5000)
+    //    - isActive: bool
+    //    - createdAt: string (optional, 0-64 chars)
+    //    - updatedAt: string (optional, 0-64 chars)
     //    - _syncedAt: string (optional, 0-50 chars)
     //
     // ===============================================================
 
+    // 15. branches/{branchId}
+    //    - id: string (1-64 chars)
+    //    - branchName: string (2-100 chars)
+    //    - completeAddress: string (5-300 chars)
+    //    - city: string (2-80 chars)
+    //    - state: string (2-80 chars)
+    //    - pinCode: string (6 digits: ^\d{6}$)
+    //    - latitude: number (optional, -90 to 90)
+    //    - longitude: number (optional, -180 to 180)
+    //    - allowedRadiusMeters: number (optional, 5 to 5000)
+    //    - isActive: bool
+    //    - createdAt: string (optional, 0-64 chars)
+    //    - updatedAt: string (optional, 0-64 chars)
+    //    - _syncedAt: string (optional, 0-50 chars)
+    //
     // ===============================================================
     // Helper Functions
+    // 15. branches/{branchId}
+    //    - id: string (1-64 chars)
+    //    - branchName: string (2-100 chars)
+    //    - completeAddress: string (5-300 chars)
+    //    - city: string (2-80 chars)
+    //    - state: string (2-80 chars)
+    //    - pinCode: string (6 digits: ^\d{6}$)
+    //    - latitude: number (optional, -90 to 90)
+    //    - longitude: number (optional, -180 to 180)
+    //    - allowedRadiusMeters: number (optional, 5 to 5000)
+    //    - isActive: bool
+    //    - createdAt: string (optional, 0-64 chars)
+    //    - updatedAt: string (optional, 0-64 chars)
+    //    - _syncedAt: string (optional, 0-50 chars)
+    //
     // ===============================================================
 
     function isAuthenticated() {
@@ -217,11 +363,11 @@ service cloud.firestore {
     }
 
     function isAdmin() {
+      let path = /databases/$(database)/documents/users/$(request.auth.uid);
       return isAuthenticated() &&
-        userDocExists() &&
-        ('role' in getUserData()) &&
-        getUserData().role == 'admin' &&
-        getUserData().isActive == true;
+        exists(path) &&
+        get(path).data.get('role', '') == 'admin' &&
+        get(path).data.get('isActive', false) == true;
     }
 
     function isManagerOrAdmin() {
@@ -242,11 +388,62 @@ service cloud.firestore {
              email.matches('^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$');
     }
 
+    function isValidFcmTokenList(tokens) {
+      let n = tokens.size();
+      return tokens is list &&
+             n <= 10 &&
+             (n < 1 || (tokens[0] is string && tokens[0].matches('^\\S{1,512}$'))) &&
+             (n < 2 || (tokens[1] is string && tokens[1].matches('^\\S{1,512}$'))) &&
+             (n < 3 || (tokens[2] is string && tokens[2].matches('^\\S{1,512}$'))) &&
+             (n < 4 || (tokens[3] is string && tokens[3].matches('^\\S{1,512}$'))) &&
+             (n < 5 || (tokens[4] is string && tokens[4].matches('^\\S{1,512}$'))) &&
+             (n < 6 || (tokens[5] is string && tokens[5].matches('^\\S{1,512}$'))) &&
+             (n < 7 || (tokens[6] is string && tokens[6].matches('^\\S{1,512}$'))) &&
+             (n < 8 || (tokens[7] is string && tokens[7].matches('^\\S{1,512}$'))) &&
+             (n < 9 || (tokens[8] is string && tokens[8].matches('^\\S{1,512}$'))) &&
+             (n < 10 || (tokens[9] is string && tokens[9].matches('^\\S{1,512}$')));
+    }
+
+    function isValidIsoTimestamp(ts) {
+      return ts is string &&
+             ts.matches('^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,6})?Z$');
+    }
+
+    // 15. branches/{branchId}
+    //    - id: string (1-64 chars)
+    //    - branchName: string (2-100 chars)
+    //    - completeAddress: string (5-300 chars)
+    //    - city: string (2-80 chars)
+    //    - state: string (2-80 chars)
+    //    - pinCode: string (6 digits: ^\d{6}$)
+    //    - latitude: number (optional, -90 to 90)
+    //    - longitude: number (optional, -180 to 180)
+    //    - allowedRadiusMeters: number (optional, 5 to 5000)
+    //    - isActive: bool
+    //    - createdAt: string (optional, 0-64 chars)
+    //    - updatedAt: string (optional, 0-64 chars)
+    //    - _syncedAt: string (optional, 0-50 chars)
+    //
     // ===============================================================
     // Domain Validators (Validator Function Pattern)
+    // 15. branches/{branchId}
+    //    - id: string (1-64 chars)
+    //    - branchName: string (2-100 chars)
+    //    - completeAddress: string (5-300 chars)
+    //    - city: string (2-80 chars)
+    //    - state: string (2-80 chars)
+    //    - pinCode: string (6 digits: ^\d{6}$)
+    //    - latitude: number (optional, -90 to 90)
+    //    - longitude: number (optional, -180 to 180)
+    //    - allowedRadiusMeters: number (optional, 5 to 5000)
+    //    - isActive: bool
+    //    - createdAt: string (optional, 0-64 chars)
+    //    - updatedAt: string (optional, 0-64 chars)
+    //    - _syncedAt: string (optional, 0-50 chars)
+    //
     // ===============================================================
 
-    function isValidUser(data) {
+    function isValidUserFields(data, checkFcm) {
       let allowed = [
         'id', 'name', 'email', 'phone', 'role', 'designation', 'avatarUrl',
         'joinedDate', 'basicSalary', 'monthlyTarget', 'isActive',
@@ -258,7 +455,9 @@ service cloud.firestore {
         'deviceId', 'devicePublicKey', 'deviceModel', 'devicePlatform',
         'deviceBindingStatus', 'deviceRegisteredAt', 'deviceApprovedAt', 'deviceApprovedBy',
         'deviceRejectionReason', 'approvedAt', 'approvedBy', 'approvedByName',
-        'rejectedAt', 'rejectedBy', 'rejectedByName', 'rejectionReason', '_syncedAt'
+        'rejectedAt', 'rejectedBy', 'rejectedByName', 'rejectionReason',
+        'fcmTokens', 'lastDeviceRegistration',
+        'currentAddress', 'dateOfBirth', 'branchId', 'updatedAt', '_syncedAt'
       ];
       let required = ['id', 'name', 'email', 'phone', 'role', 'designation', 'joinedDate', 'basicSalary', 'monthlyTarget', 'isActive'];
 
@@ -285,15 +484,81 @@ service cloud.firestore {
              (!('faceEnrollmentStatus' in data) || data.faceEnrollmentStatus in ['not_enrolled', 'pending_review', 'pending', 'pending_approval', 'pending_recovery', 'approved', 'rejected']) &&
              (!('hasFaceRegistered' in data) || data.hasFaceRegistered is bool) &&
              (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 500000)) &&
-             (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 50)) &&
+             (!('createdAt' in data) || data.createdAt is timestamp || (data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 50)) &&
              (!('createdBy' in data) || (data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 100)) &&
              (!('_syncedAt' in data) || (data._syncedAt is string && data._syncedAt.size() >= 1 && data._syncedAt.size() <= 50)) &&
              (!('failedVerificationAttempts' in data) || (data.failedVerificationAttempts is number && data.failedVerificationAttempts >= 0)) &&
-             (!('faceDescriptor' in data) || data.faceDescriptor is list);
+             (!('faceDescriptor' in data) || data.faceDescriptor is list) &&
+             (!checkFcm || !('fcmTokens' in data) || isValidFcmTokenList(data.fcmTokens)) &&
+             (!('lastDeviceRegistration' in data) || isValidIsoTimestamp(data.lastDeviceRegistration)) &&
+             (!('currentAddress' in data) || (data.currentAddress is string && data.currentAddress.size() >= 5 && data.currentAddress.size() <= 300)) &&
+             (!('dateOfBirth' in data) || (data.dateOfBirth is string && data.dateOfBirth.matches('^\\d{4}-\\d{2}-\\d{2}$'))) &&
+             (!('branchId' in data) || (data.branchId is string && data.branchId.size() >= 1 && data.branchId.size() <= 64)) &&
+             (!('updatedAt' in data) || data.updatedAt is timestamp || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
+
+    function isValidUser(data) {
+      return isValidUserFields(data, true);
+    }
+
+    function isUnexpiredInvitation(data) {
+      return 'expiresAtTimestamp' in data &&
+             data.expiresAtTimestamp is timestamp &&
+             request.time < data.expiresAtTimestamp;
+    }
+
+    function matchesValidPendingInvitation(data) {
+      let inv = get(/databases/$(database)/documents/staff_invitations/$(data.invitationToken));
+      let afterInv = getAfter(/databases/$(database)/documents/staff_invitations/$(data.invitationToken));
+      return exists(/databases/$(database)/documents/staff_invitations/$(data.invitationToken)) &&
+             inv.data.status == 'pending' &&
+             inv.data.role == 'staff' &&
+             inv.data.email == request.auth.token.email &&
+             isUnexpiredInvitation(inv.data) &&
+             data.name == inv.data.name &&
+             data.phone == inv.data.phone &&
+             (!('currentAddress' in inv.data) || data.currentAddress == inv.data.currentAddress) &&
+             (!('dateOfBirth' in inv.data) || data.dateOfBirth == inv.data.dateOfBirth) &&
+             (
+               !('branchId' in inv.data) ||
+               (
+                 data.branchId == inv.data.branchId &&
+                 exists(/databases/$(database)/documents/branches/$(data.branchId)) &&
+                 get(/databases/$(database)/documents/branches/$(data.branchId)).data.isActive == true
+               )
+             ) &&
+             afterInv.data.status == 'accepted' &&
+             afterInv.data.acceptedByUid == request.auth.uid;
+    }
+
+    function isValidInvitationUserCreate(userId, data) {
+      return isAuthenticated() &&
+             isOwner(userId) &&
+             data.id == request.auth.uid &&
+             data.email == request.auth.token.email &&
+             data.role == 'staff' &&
+             data.basicSalary == 0 &&
+             data.monthlyTarget == 0 &&
+             data.isActive == true &&
+             'invitationToken' in data &&
+             data.invitationToken is string &&
+             data.invitationToken.size() >= 1 &&
+             data.invitationToken.size() <= 100 &&
+             data.keys().hasOnly([
+               'id', 'name', 'email', 'phone', 'role', 'designation', 'avatarUrl',
+               'joinedDate', 'basicSalary', 'monthlyTarget', 'isActive',
+               'registrationStatus', 'emailVerified', 'faceEnrollmentStatus',
+               'faceModelVersion', 'faceRegistrationDate', 'hasFaceRegistered', 'faceDescriptor',
+               'deviceId', 'deviceModel', 'devicePlatform', 'deviceRegisteredAt',
+               'deviceBindingStatus', 'devicePublicKey', 'createdAt', 'createdBy',
+               'passwordSetupStatus', 'invitationToken',
+               'currentAddress', 'dateOfBirth', 'branchId', 'updatedAt', '_syncedAt'
+             ]) &&
+             matchesValidPendingInvitation(data);
     }
 
     function isValidAttendance(data) {
-      let allowed = ['id', 'userId', 'userName', 'userRole', 'date', 'timestamp', 'punchInTime', 'punchInCoords', 'punchOutTime', 'punchOutCoords', 'status', 'totalHours', 'isLate', 'isEarlyExit', 'notes', 'verificationMethod', 'faceVerificationScore', 'faceLivenessScore', 'faceVerificationTokenId', 'deviceId', '_syncedAt'];
+      let allowed = ['id', 'userId', 'userName', 'userRole', 'date', 'timestamp', 'punchInTime', 'punchInCoords', 'punchOutTime', 'punchOutCoords', 'status', 'totalHours', 'isLate', 'isEarlyExit', 'notes', 'verificationMethod', 'faceVerificationScore', 'faceLivenessScore', 'faceVerificationTokenId', 'deviceId', 'branchId', 'branchName', 'auditCorrection', '_syncedAt'];
       let required = ['id', 'userId', 'userName', 'userRole', 'date', 'status', 'totalHours', 'isLate', 'isEarlyExit'];
 
       return data.keys().hasOnly(allowed) &&
@@ -318,6 +583,9 @@ service cloud.firestore {
              (!('faceLivenessScore' in data) || data.faceLivenessScore is number) &&
              isValidOptionalString('faceVerificationTokenId', data, 0, 100) &&
              isValidOptionalString('deviceId', data, 0, 100) &&
+             isValidOptionalString('branchId', data, 1, 64) &&
+             isValidOptionalString('branchName', data, 1, 100) &&
+             (!('auditCorrection' in data) || (data.auditCorrection is map && data.auditCorrection.keys().hasAll(['correctedBy', 'correctedAt', 'reason']) && data.auditCorrection.correctedBy is string && data.auditCorrection.correctedAt is string && data.auditCorrection.reason is string && data.auditCorrection.reason.size() >= 1)) &&
              isValidOptionalString('_syncedAt', data, 0, 50);
     }
 
@@ -378,7 +646,8 @@ service cloud.firestore {
       let allowed = [
         'id', 'brand', 'model', 'ram', 'storage', 'imei', 'condition', 'purchaseAmount',
         'purchaseDate', 'purchaseTime', 'purchasedByStaffId', 'purchasedByStaffName',
-        'status', 'notes', 'hasSensitiveKyc', '_syncedAt'
+        'status', 'notes', 'hasSensitiveKyc', 'deviceInspectionPhotos',
+        'inspectionExceptionReason', '_syncedAt'
       ];
       let required = [
         'id', 'brand', 'model', 'imei', 'condition', 'purchaseAmount',
@@ -402,6 +671,18 @@ service cloud.firestore {
              data.status in ['in_stock', 'sold'] &&
              isValidOptionalString('notes', data, 0, 1000) &&
              (!('hasSensitiveKyc' in data) || data.hasSensitiveKyc is bool) &&
+             (
+               !('deviceInspectionPhotos' in data) ||
+               (
+                 data.deviceInspectionPhotos is list &&
+                 data.deviceInspectionPhotos.size() <= 4 &&
+                 (data.deviceInspectionPhotos.size() < 1 || isValidString(data.deviceInspectionPhotos[0], 1, 500)) &&
+                 (data.deviceInspectionPhotos.size() < 2 || isValidString(data.deviceInspectionPhotos[1], 1, 500)) &&
+                 (data.deviceInspectionPhotos.size() < 3 || isValidString(data.deviceInspectionPhotos[2], 1, 500)) &&
+                 (data.deviceInspectionPhotos.size() < 4 || isValidString(data.deviceInspectionPhotos[3], 1, 500))
+               )
+             ) &&
+             isValidOptionalString('inspectionExceptionReason', data, 0, 300) &&
              isValidOptionalString('_syncedAt', data, 0, 50);
     }
 
@@ -490,9 +771,10 @@ service cloud.firestore {
     function isValidSecondHandSaleKyc(data) {
       let allowed = [
         'id', 'saleId', 'buyerName', 'phone', 'alternatePhone', 'address',
-        'aadhaarNumber', 'rawAadhaarNumber', 'aadhaarPhotoUri', 'buyerPhotoUri', 'digitalSignatureUri',
+        'aadhaarNumber', 'rawAadhaarNumber', 'aadhaarPhotoUri', 'aadhaarFrontUri', 'aadhaarBackUri',
+        'buyerPhotoUri', 'digitalSignatureUri',
         'recordedByStaffId', 'recordedByStaffName', 'recordedAt', 'createdAt', '_syncedAt',
-        'aadhaarPhotoPublicId'
+        'aadhaarPhotoPublicId', 'aadhaarFrontPublicId', 'aadhaarBackPublicId'
       ];
       let required = ['id', 'saleId', 'buyerName', 'phone', 'address', 'aadhaarNumber', 'recordedByStaffId', 'recordedByStaffName'];
 
@@ -508,6 +790,10 @@ service cloud.firestore {
              isValidOptionalString('rawAadhaarNumber', data, 0, 20) &&
              isValidOptionalString('aadhaarPhotoUri', data, 0, 500000) &&
              isValidOptionalString('aadhaarPhotoPublicId', data, 0, 500) &&
+             isValidOptionalString('aadhaarFrontUri', data, 0, 500000) &&
+             isValidOptionalString('aadhaarFrontPublicId', data, 0, 500) &&
+             isValidOptionalString('aadhaarBackUri', data, 0, 500000) &&
+             isValidOptionalString('aadhaarBackPublicId', data, 0, 500) &&
              isValidOptionalString('buyerPhotoUri', data, 0, 500000) &&
              isValidOptionalString('digitalSignatureUri', data, 0, 500000) &&
              isValidString(data.recordedByStaffId, 1, 100) &&
@@ -518,8 +804,16 @@ service cloud.firestore {
     }
 
     function isValidSalesTarget(data) {
-      let allowed = ['id', 'staffId', 'staffName', 'month', 'targetAmount', 'achievedAmount', 'targetUnits', 'achievedUnits', 'incentivePercent', 'calculatedIncentive', '_syncedAt'];
-      let required = ['id', 'staffId', 'staffName', 'month', 'targetAmount', 'achievedAmount', 'targetUnits', 'achievedUnits', 'incentivePercent', 'calculatedIncentive'];
+      let allowed = [
+        'id', 'staffId', 'staffName', 'month', 'targetAmount', 'achievedAmount',
+        'targetUnits', 'achievedUnits', 'incentivePercent', 'calculatedIncentive',
+        'incentiveStatus', 'incentiveRuleType', 'approvedBy', 'approvedAt',
+        'branchId', 'updatedAt', '_syncedAt'
+      ];
+      let required = [
+        'id', 'staffId', 'staffName', 'month', 'targetAmount', 'achievedAmount',
+        'targetUnits', 'achievedUnits', 'incentivePercent', 'calculatedIncentive'
+      ];
 
       return data.keys().hasOnly(allowed) &&
              data.keys().hasAll(required) &&
@@ -533,17 +827,33 @@ service cloud.firestore {
              data.achievedUnits is number && data.achievedUnits >= 0 &&
              data.incentivePercent is number && data.incentivePercent >= 0 &&
              data.calculatedIncentive is number && data.calculatedIncentive >= 0 &&
+             (!('incentiveStatus' in data) || (data.incentiveStatus is string && data.incentiveStatus in ['pending', 'approved', 'rejected'])) &&
+             (!('incentiveRuleType' in data) || (data.incentiveRuleType is string && data.incentiveRuleType in ['percentage_of_sales', 'unconfigured'])) &&
+             isValidOptionalString('approvedBy', data, 0, 100) &&
+             isValidOptionalString('approvedAt', data, 0, 64) &&
+             isValidOptionalString('branchId', data, 0, 64) &&
+             isValidOptionalString('updatedAt', data, 0, 64) &&
              isValidOptionalString('_syncedAt', data, 0, 50);
     }
 
     function isValidSalarySlip(data) {
       let allowed = [
+        'id', 'staffId', 'staffName', 'designation', 'branchId', 'branchName',
+        'month', 'monthKey', 'basicSalary', 'salesIncentive', 'incentivePercent',
+        'incentiveBreakdown', 'attendanceBonus', 'additions', 'additionReason',
+        'deductions', 'deductionReason', 'netSalary', 'totalWorkingDays',
+        'presentDays', 'lateDays', 'salesAchieved', 'generatedDate', 'status',
+        'approvedAt', 'approvedBy', 'approvedByName', 'isPaid', 'paidDate',
+        'paymentDate', 'paymentMethod', 'transactionRef', 'paymentReference',
+        'paymentNotes', 'paidByAdminId', 'paidByAdminName', 'reversalReason',
+        'reversedAt', 'reversedBy', '_syncedAt'
+      ];
+      let required = [
         'id', 'staffId', 'staffName', 'designation', 'month', 'monthKey',
         'basicSalary', 'salesIncentive', 'attendanceBonus', 'deductions',
-        'netSalary', 'totalWorkingDays', 'presentDays', 'lateDays', 'salesAchieved',
-        'generatedDate', 'isPaid', 'paidDate', 'paymentMethod', 'transactionRef', '_syncedAt'
+        'netSalary', 'totalWorkingDays', 'presentDays', 'lateDays',
+        'salesAchieved', 'generatedDate', 'isPaid'
       ];
-      let required = ['id', 'staffId', 'staffName', 'designation', 'month', 'monthKey', 'basicSalary', 'salesIncentive', 'attendanceBonus', 'deductions', 'netSalary', 'totalWorkingDays', 'presentDays', 'lateDays', 'salesAchieved', 'generatedDate', 'isPaid'];
 
       return data.keys().hasOnly(allowed) &&
              data.keys().hasAll(required) &&
@@ -551,22 +861,41 @@ service cloud.firestore {
              isValidString(data.staffId, 1, 100) &&
              isValidString(data.staffName, 1, 100) &&
              isValidString(data.designation, 1, 100) &&
+             isValidOptionalString('branchId', data, 0, 64) &&
+             isValidOptionalString('branchName', data, 0, 100) &&
              isValidString(data.month, 1, 50) &&
              isValidString(data.monthKey, 1, 20) &&
              data.basicSalary is number && data.basicSalary >= 0 &&
              data.salesIncentive is number && data.salesIncentive >= 0 &&
+             (!('incentivePercent' in data) || (data.incentivePercent is number && data.incentivePercent >= 0)) &&
+             isValidOptionalString('incentiveBreakdown', data, 0, 500) &&
              data.attendanceBonus is number && data.attendanceBonus >= 0 &&
+             (!('additions' in data) || (data.additions is number && data.additions >= 0)) &&
+             isValidOptionalString('additionReason', data, 0, 300) &&
              data.deductions is number && data.deductions >= 0 &&
+             isValidOptionalString('deductionReason', data, 0, 300) &&
              data.netSalary is number && data.netSalary >= 0 &&
              data.totalWorkingDays is number && data.totalWorkingDays >= 0 &&
              data.presentDays is number && data.presentDays >= 0 &&
              data.lateDays is number && data.lateDays >= 0 &&
              data.salesAchieved is number && data.salesAchieved >= 0 &&
              isValidString(data.generatedDate, 1, 50) &&
+             (!('status' in data) || (data.status is string && data.status in ['draft', 'approved', 'paid'])) &&
+             isValidOptionalString('approvedAt', data, 0, 64) &&
+             isValidOptionalString('approvedBy', data, 0, 100) &&
+             isValidOptionalString('approvedByName', data, 0, 100) &&
              data.isPaid is bool &&
              isValidOptionalString('paidDate', data, 0, 50) &&
+             isValidOptionalString('paymentDate', data, 0, 64) &&
              isValidOptionalString('paymentMethod', data, 0, 50) &&
              isValidOptionalString('transactionRef', data, 0, 100) &&
+             isValidOptionalString('paymentReference', data, 0, 100) &&
+             isValidOptionalString('paymentNotes', data, 0, 500) &&
+             isValidOptionalString('paidByAdminId', data, 0, 100) &&
+             isValidOptionalString('paidByAdminName', data, 0, 100) &&
+             isValidOptionalString('reversalReason', data, 0, 500) &&
+             isValidOptionalString('reversedAt', data, 0, 64) &&
+             isValidOptionalString('reversedBy', data, 0, 100) &&
              isValidOptionalString('_syncedAt', data, 0, 50);
     }
 
@@ -634,6 +963,28 @@ service cloud.firestore {
              isValidOptionalString('_syncedAt', data, 0, 50);
     }
 
+    function isValidBranch(data, branchId) {
+      let allowed = ['id', 'branchName', 'completeAddress', 'city', 'state', 'pinCode', 'latitude', 'longitude', 'allowedRadiusMeters', 'isActive', 'createdAt', 'updatedAt', '_syncedAt'];
+      let required = ['id', 'branchName', 'completeAddress', 'city', 'state', 'pinCode', 'isActive'];
+
+      return data.keys().hasOnly(allowed) &&
+             data.keys().hasAll(required) &&
+             data.id is string && data.id.size() >= 1 && data.id.size() <= 64 &&
+             data.id == branchId &&
+             data.branchName is string && data.branchName.size() >= 2 && data.branchName.size() <= 100 &&
+             data.completeAddress is string && data.completeAddress.size() >= 5 && data.completeAddress.size() <= 300 &&
+             data.city is string && data.city.size() >= 2 && data.city.size() <= 80 &&
+             data.state is string && data.state.size() >= 2 && data.state.size() <= 80 &&
+             data.pinCode is string && data.pinCode.matches('^\\d{6}$') &&
+             (!('latitude' in data) || (data.latitude is number && data.latitude >= -90 && data.latitude <= 90)) &&
+             (!('longitude' in data) || (data.longitude is number && data.longitude >= -180 && data.longitude <= 180)) &&
+             (!('allowedRadiusMeters' in data) || (data.allowedRadiusMeters is number && data.allowedRadiusMeters >= 5 && data.allowedRadiusMeters <= 5000)) &&
+             data.isActive is bool &&
+             isValidOptionalString('createdAt', data, 0, 64) &&
+             isValidOptionalString('updatedAt', data, 0, 64) &&
+             isValidOptionalString('_syncedAt', data, 0, 50);
+    }
+
     function isValidConnectionTest(data) {
       let allowed = ['test', 'source', 'testedAt', '_syncedAt'];
       return data.keys().hasOnly(allowed) &&
@@ -647,10 +998,10 @@ service cloud.firestore {
       let allowed = [
         'id', 'token', 'name', 'email', 'phone', 'role', 'designation',
         'basicSalary', 'monthlyTarget', 'createdBy', 'createdByName',
-        'createdAt', 'expiresAt', 'status', 'acceptedAt', 'acceptedByUid',
-        'revokedAt', 'revokedBy', '_syncedAt'
+        'createdAt', 'expiresAt', 'expiresAtTimestamp', 'status', 'acceptedAt', 'acceptedByUid',
+        'revokedAt', 'revokedBy', 'currentAddress', 'dateOfBirth', 'branchId', '_syncedAt'
       ];
-      let required = ['id', 'token', 'name', 'email', 'phone', 'role', 'designation', 'createdBy', 'createdAt', 'expiresAt', 'status'];
+      let required = ['id', 'token', 'name', 'email', 'phone', 'role', 'designation', 'createdBy', 'createdAt', 'expiresAt', 'expiresAtTimestamp', 'status'];
 
       return data.keys().hasOnly(allowed) &&
              data.keys().hasAll(required) &&
@@ -664,9 +1015,13 @@ service cloud.firestore {
              isValidString(data.createdBy, 1, 100) &&
              isValidString(data.createdAt, 1, 50) &&
              isValidString(data.expiresAt, 1, 50) &&
+             data.expiresAtTimestamp is timestamp &&
              data.status in ['pending', 'accepted', 'revoked', 'expired'] &&
              (!('basicSalary' in data) || (data.basicSalary is number && data.basicSalary >= 0)) &&
-             (!('monthlyTarget' in data) || (data.monthlyTarget is number && data.monthlyTarget >= 0));
+             (!('monthlyTarget' in data) || (data.monthlyTarget is number && data.monthlyTarget >= 0)) &&
+             (!('currentAddress' in data) || (data.currentAddress is string && data.currentAddress.size() >= 5 && data.currentAddress.size() <= 300)) &&
+             (!('dateOfBirth' in data) || (data.dateOfBirth is string && data.dateOfBirth.matches('^\\d{4}-\\d{2}-\\d{2}$'))) &&
+             (!('branchId' in data) || (data.branchId is string && data.branchId.size() >= 1 && data.branchId.size() <= 64));
     }
 
     function isValidAdminAuditLog(data) {
@@ -706,7 +1061,7 @@ service cloud.firestore {
         'id', 'userId', 'userName', 'userEmail', 'currentDeviceId', 'currentDeviceModel',
         'newDeviceId', 'newDevicePublicKey', 'newDeviceModel', 'newDevicePlatform',
         'reason', 'status', 'createdAt', 'reviewedAt', 'reviewedBy', 'reviewedByName',
-        'rejectionReason', '_syncedAt'
+        'rejectionReason', 'requestKind', '_syncedAt'
       ];
       let required = [
         'id', 'userId', 'userName', 'userEmail', 'newDeviceId', 'newDevicePublicKey',
@@ -726,6 +1081,7 @@ service cloud.firestore {
              isValidString(data.reason, 1, 500) &&
              data.status in ['pending', 'approved', 'rejected', 'cancelled'] &&
              isValidString(data.createdAt, 1, 50) &&
+             (!('requestKind' in data) || data.requestKind in ['device', 'face_recovery']) &&
              isValidOptionalString('currentDeviceId', data, 0, 100) &&
              isValidOptionalString('currentDeviceModel', data, 0, 100) &&
              isValidOptionalString('reviewedAt', data, 0, 50) &&
@@ -741,13 +1097,133 @@ service cloud.firestore {
       return exists(invPath) &&
              get(invPath).data.email == request.auth.token.email &&
              (get(invPath).data.status == 'pending' || get(invPath).data.acceptedByUid == userId) &&
-             request.time < timestamp(get(invPath).data.expiresAt) &&
+             isUnexpiredInvitation(get(invPath).data) &&
              get(invPath).data.role == 'staff';
     }
 
+    // 15. branches/{branchId}
+    //    - id: string (1-64 chars)
+    //    - branchName: string (2-100 chars)
+    //    - completeAddress: string (5-300 chars)
+    //    - city: string (2-80 chars)
+    //    - state: string (2-80 chars)
+    //    - pinCode: string (6 digits: ^\d{6}$)
+    //    - latitude: number (optional, -90 to 90)
+    //    - longitude: number (optional, -180 to 180)
+    //    - allowedRadiusMeters: number (optional, 5 to 5000)
+    //    - isActive: bool
+    //    - createdAt: string (optional, 0-64 chars)
+    //    - updatedAt: string (optional, 0-64 chars)
+    //    - _syncedAt: string (optional, 0-50 chars)
+    //
     // ===============================================================
     // Collection Security Rules
+    // 15. branches/{branchId}
+    //    - id: string (1-64 chars)
+    //    - branchName: string (2-100 chars)
+    //    - completeAddress: string (5-300 chars)
+    //    - city: string (2-80 chars)
+    //    - state: string (2-80 chars)
+    //    - pinCode: string (6 digits: ^\d{6}$)
+    //    - latitude: number (optional, -90 to 90)
+    //    - longitude: number (optional, -180 to 180)
+    //    - allowedRadiusMeters: number (optional, 5 to 5000)
+    //    - isActive: bool
+    //    - createdAt: string (optional, 0-64 chars)
+    //    - updatedAt: string (optional, 0-64 chars)
+    //    - _syncedAt: string (optional, 0-50 chars)
+    //
     // ===============================================================
+
+    function isUserSelfResubmit(userId, newData, oldData) {
+      return isOwner(userId) &&
+        ('registrationStatus' in oldData && oldData.registrationStatus in ['pending', 'rejected']) &&
+        request.auth.token.email_verified == true &&
+        newData.id == request.auth.uid &&
+        newData.email == request.auth.token.email &&
+        newData.role == 'staff' &&
+        newData.role == oldData.role &&
+        newData.isActive == false &&
+        newData.basicSalary == 0 &&
+        newData.basicSalary == oldData.basicSalary &&
+        newData.monthlyTarget == 0 &&
+        newData.monthlyTarget == oldData.monthlyTarget &&
+        newData.registrationStatus == 'pending' &&
+        newData.emailVerified == true &&
+        newData.faceEnrollmentStatus == 'pending_review' &&
+        newData.hasFaceRegistered == false &&
+        newData.deviceBindingStatus == 'pending_approval' &&
+        (
+          oldData.registrationStatus == 'rejected' ||
+          (
+            oldData.registrationStatus == 'pending' &&
+            newData.deviceId == oldData.deviceId &&
+            newData.devicePublicKey == oldData.devicePublicKey &&
+            newData.deviceModel == oldData.deviceModel &&
+            newData.devicePlatform == oldData.devicePlatform &&
+            newData.deviceRegisteredAt == oldData.deviceRegisteredAt
+          )
+        ) &&
+        (
+          !('branchId' in newData) ||
+          ('branchId' in oldData && newData.branchId == oldData.branchId) ||
+          (
+            exists(/databases/$(database)/documents/branches/$(newData.branchId)) &&
+            get(/databases/$(database)/documents/branches/$(newData.branchId)).data.isActive == true
+          )
+        ) &&
+        newData.diff(oldData).affectedKeys().hasOnly([
+          'name', 'phone', 'designation', 'avatarUrl', 'joinedDate',
+          'registrationStatus', 'emailVerified', 'faceEnrollmentStatus',
+          'faceModelVersion', 'faceRegistrationDate', 'hasFaceRegistered', 'faceDescriptor',
+          'deviceId', 'deviceModel', 'devicePlatform', 'deviceRegisteredAt',
+          'deviceBindingStatus', 'devicePublicKey',
+          'currentAddress', 'dateOfBirth', 'branchId', 'updatedAt', '_syncedAt'
+        ]);
+    }
+
+    function isValidUserResubmitFields(data) {
+      return data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+             data.phone is string && data.phone.size() >= 7 && data.phone.size() <= 20 &&
+             data.designation is string && data.designation.size() >= 1 && data.designation.size() <= 100 &&
+             data.joinedDate is string && data.joinedDate.size() >= 1 && data.joinedDate.size() <= 50 &&
+             (!('deviceId' in data) || (data.deviceId is string && data.deviceId.size() >= 1 && data.deviceId.size() <= 100)) &&
+             (!('devicePublicKey' in data) || (data.devicePublicKey is string && data.devicePublicKey.size() >= 1 && data.devicePublicKey.size() <= 2000)) &&
+             (!('deviceModel' in data) || (data.deviceModel is string && data.deviceModel.size() >= 1 && data.deviceModel.size() <= 100)) &&
+             (!('devicePlatform' in data) || data.devicePlatform in ['android', 'ios']) &&
+             (!('deviceRegisteredAt' in data) || (data.deviceRegisteredAt is string && data.deviceRegisteredAt.size() >= 1 && data.deviceRegisteredAt.size() <= 50)) &&
+             (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 500000)) &&
+             (!('faceDescriptor' in data) || data.faceDescriptor is list) &&
+             (!('currentAddress' in data) || (data.currentAddress is string && data.currentAddress.size() >= 5 && data.currentAddress.size() <= 300)) &&
+             (!('dateOfBirth' in data) || (data.dateOfBirth is string && data.dateOfBirth.matches('^\\d{4}-\\d{2}-\\d{2}$'))) &&
+             (!('branchId' in data) || (data.branchId is string && data.branchId.size() >= 1 && data.branchId.size() <= 64)) &&
+             (!('updatedAt' in data) || data.updatedAt is timestamp || (data.updatedAt is string && data.updatedAt.size() <= 64)) &&
+             (!('_syncedAt' in data) || (data._syncedAt is string && data._syncedAt.size() >= 1 && data._syncedAt.size() <= 50));
+    }
+
+    function isUserSelfProfileUpdate(userId, newData, oldData) {
+      return isOwner(userId) &&
+        newData.diff(oldData).affectedKeys().hasOnly([
+          'name', 'phone', 'avatarUrl', 'currentAddress', 'updatedAt',
+          'fcmTokens', 'lastDeviceRegistration', '_syncedAt'
+        ]) &&
+        newData.role == oldData.role &&
+        newData.isActive == oldData.isActive &&
+        (!('registrationStatus' in oldData) || newData.registrationStatus == oldData.registrationStatus) &&
+        newData.basicSalary == oldData.basicSalary &&
+        newData.monthlyTarget == oldData.monthlyTarget;
+    }
+
+    function isValidSelfProfileUpdateFields(newData, oldData) {
+      return newData.name is string && newData.name.size() >= 1 && newData.name.size() <= 100 &&
+             newData.phone is string && newData.phone.size() >= 7 && newData.phone.size() <= 20 &&
+             (!('avatarUrl' in newData) || (newData.avatarUrl is string && newData.avatarUrl.size() <= 500000)) &&
+             (!('currentAddress' in newData) || (newData.currentAddress is string && newData.currentAddress.size() >= 5 && newData.currentAddress.size() <= 300)) &&
+             (!('updatedAt' in newData) || (newData.updatedAt is string && newData.updatedAt.size() <= 64)) &&
+             (!('lastDeviceRegistration' in newData) || isValidIsoTimestamp(newData.lastDeviceRegistration)) &&
+             (!('_syncedAt' in newData) || (newData._syncedAt is string && newData._syncedAt.size() >= 1 && newData._syncedAt.size() <= 50)) &&
+             (!('fcmTokens' in newData) || ('fcmTokens' in oldData && newData.fcmTokens == oldData.fcmTokens) || isValidFcmTokenList(newData.fcmTokens));
+    }
 
     // 1. Users Collection
     
@@ -775,84 +1251,45 @@ match /users/{userId} {
         request.resource.data.faceEnrollmentStatus == 'pending_review' &&
         request.resource.data.hasFaceRegistered == false &&
         request.resource.data.deviceBindingStatus == 'pending_approval' &&
+        (
+          !('branchId' in request.resource.data) ||
+          (
+            exists(/databases/$(database)/documents/branches/$(request.resource.data.branchId)) &&
+            get(/databases/$(database)/documents/branches/$(request.resource.data.branchId)).data.isActive == true
+          )
+        ) &&
         request.resource.data.keys().hasOnly([
           'id', 'name', 'email', 'phone', 'role', 'designation', 'avatarUrl',
           'joinedDate', 'basicSalary', 'monthlyTarget', 'isActive',
           'registrationStatus', 'emailVerified', 'faceEnrollmentStatus',
           'faceModelVersion', 'faceRegistrationDate', 'hasFaceRegistered', 'faceDescriptor',
           'deviceId', 'deviceModel', 'devicePlatform', 'deviceRegisteredAt',
-          'deviceBindingStatus', 'devicePublicKey', 'createdAt', 'createdBy', '_syncedAt'
+          'deviceBindingStatus', 'devicePublicKey', 'createdAt', 'createdBy',
+          'currentAddress', 'dateOfBirth', 'branchId', 'updatedAt', '_syncedAt'
         ])
       )
+      ||
+      isValidInvitationUserCreate(userId, request.resource.data)
       ||
       isAdmin()
     );
 
-  // Admin can update profiles.
-  // Staff can update only basic personal profile information.
-  // Pending or rejected staff can update/resubmit their registration profile.
-  allow update: if isValidUser(request.resource.data) &&
-    (
-      (
-        isAuthenticated() &&
-        isOwner(userId) &&
-        ('registrationStatus' in resource.data && resource.data.registrationStatus in ['pending', 'rejected']) &&
-        request.auth.token.email_verified == true &&
-        request.resource.data.id == resource.data.id &&
-        request.resource.data.id == request.auth.uid &&
-        request.resource.data.email == resource.data.email &&
-        request.resource.data.email == request.auth.token.email &&
-        request.resource.data.role == 'staff' &&
-        request.resource.data.role == resource.data.role &&
-        request.resource.data.isActive == false &&
-        request.resource.data.basicSalary == 0 &&
-        request.resource.data.basicSalary == resource.data.basicSalary &&
-        request.resource.data.monthlyTarget == 0 &&
-        request.resource.data.monthlyTarget == resource.data.monthlyTarget &&
-        request.resource.data.registrationStatus == 'pending' &&
-        request.resource.data.emailVerified == true &&
-        request.resource.data.faceEnrollmentStatus == 'pending_review' &&
-        request.resource.data.hasFaceRegistered == false &&
-        request.resource.data.deviceBindingStatus == 'pending_approval' &&
-        request.resource.data.createdAt == resource.data.createdAt &&
-        request.resource.data.createdBy == resource.data.createdBy &&
-        (
-          resource.data.registrationStatus == 'rejected' ||
-          (
-            resource.data.registrationStatus == 'pending' &&
-            request.resource.data.deviceId == resource.data.deviceId &&
-            request.resource.data.devicePublicKey == resource.data.devicePublicKey &&
-            request.resource.data.deviceModel == resource.data.deviceModel &&
-            request.resource.data.devicePlatform == resource.data.devicePlatform &&
-            request.resource.data.deviceRegisteredAt == resource.data.deviceRegisteredAt
-          )
-        ) &&
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'name', 'phone', 'designation', 'avatarUrl', 'joinedDate',
-          'registrationStatus', 'emailVerified', 'faceEnrollmentStatus',
-          'faceModelVersion', 'faceRegistrationDate', 'hasFaceRegistered', 'faceDescriptor',
-          'deviceId', 'deviceModel', 'devicePlatform', 'deviceRegisteredAt',
-          'deviceBindingStatus', 'devicePublicKey', '_syncedAt'
-        ])
-      )
-      ||
-      (
-        isOwner(userId) &&
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'name', 'phone', 'avatarUrl', '_syncedAt'
-        ]) &&
-        request.resource.data.id == resource.data.id &&
-        request.resource.data.role == resource.data.role &&
-        request.resource.data.isActive == resource.data.isActive &&
-        (!('registrationStatus' in resource.data) || request.resource.data.registrationStatus == resource.data.registrationStatus) &&
-        request.resource.data.basicSalary == resource.data.basicSalary &&
-        request.resource.data.monthlyTarget == resource.data.monthlyTarget &&
-        (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt) &&
-        (!('createdBy' in resource.data) || request.resource.data.createdBy == resource.data.createdBy)
-      )
-      ||
-      isAdmin()
+  // 1. Admin can update any staff profile (validated by isValidUserFields)
+  allow update: if isAdmin() &&
+    isValidUserFields(
+      request.resource.data,
+      !('fcmTokens' in resource.data) || request.resource.data.fcmTokens != resource.data.fcmTokens
     );
+
+  // 2. Staff can update only basic personal profile information
+  allow update: if isAuthenticated() &&
+    isUserSelfProfileUpdate(userId, request.resource.data, resource.data) &&
+    isValidSelfProfileUpdateFields(request.resource.data, resource.data);
+
+  // 3. Pending or rejected staff can update/resubmit their registration profile
+  allow update: if isAuthenticated() &&
+    isUserSelfResubmit(userId, request.resource.data, resource.data) &&
+    isValidUserResubmitFields(request.resource.data);
 
   // Only Admin can delete profiles.
   allow delete: if isAdmin();
@@ -879,6 +1316,14 @@ match /users/{userId} {
         request.resource.data.isEarlyExit == false &&
         (!('punchOutTime' in request.resource.data) || request.resource.data.punchOutTime == null || request.resource.data.punchOutTime == '' || request.resource.data.punchOutTime == '--:--') &&
         request.resource.data.punchInTime is string && request.resource.data.punchInTime.size() > 0 &&
+        (
+          !('branchId' in getUserData()) ||
+          (
+            (!('branchId' in request.resource.data) || request.resource.data.branchId == getUserData().branchId) &&
+            exists(/databases/$(database)/documents/branches/$(getUserData().branchId)) &&
+            get(/databases/$(database)/documents/branches/$(getUserData().branchId)).data.isActive == true
+          )
+        ) &&
         isValidAttendance(request.resource.data)
       );
 
@@ -909,6 +1354,14 @@ match /users/{userId} {
         ((!('punchInCoords' in resource.data) && !('punchInCoords' in request.resource.data)) || request.resource.data.punchInCoords == resource.data.punchInCoords) &&
         request.resource.data.deviceId == resource.data.deviceId &&
         request.resource.data.isLate == resource.data.isLate &&
+        (
+          !('branchId' in getUserData()) ||
+          (
+            (!('branchId' in request.resource.data) || request.resource.data.branchId == getUserData().branchId) &&
+            exists(/databases/$(database)/documents/branches/$(getUserData().branchId)) &&
+            get(/databases/$(database)/documents/branches/$(getUserData().branchId)).data.isActive == true
+          )
+        ) &&
         isValidAttendance(request.resource.data)
       ) || (isAdmin() && isValidAttendance(request.resource.data));
 
@@ -1043,7 +1496,11 @@ match /users/{userId} {
 
     // 7. Sales Targets Collection
     match /sales_targets/{targetId} {
-      allow read: if isAuthenticated();
+      // Individual staff member can only read their own targets; Admin can read all
+      allow read: if isAuthenticated() && (
+        isAdmin() ||
+        resource.data.staffId == request.auth.uid
+      );
 
       // Sales quotas and incentive slabs set exclusively by Admin
       allow create: if isAdmin() && isValidSalesTarget(request.resource.data);
@@ -1061,7 +1518,31 @@ match /users/{userId} {
 
       // Financial payout calculation and issuance reserved strictly for Admin
       allow create: if isAdmin() && isValidSalarySlip(request.resource.data);
-      allow update: if isAdmin() && isValidSalarySlip(request.resource.data);
+      // Payroll locking: once approved or paid, only payment confirmation (preserving amounts)
+      // or an explicit audited reversal back to draft is permitted.
+      allow update: if isAdmin() &&
+        isValidSalarySlip(request.resource.data) &&
+        (
+          !(('status' in resource.data && resource.data.status in ['approved', 'paid']) || resource.data.isPaid == true) ||
+          (
+            resource.data.isPaid == false &&
+            request.resource.data.isPaid == true &&
+            request.resource.data.status == 'paid' &&
+            request.resource.data.basicSalary == resource.data.basicSalary &&
+            request.resource.data.salesIncentive == resource.data.salesIncentive &&
+            request.resource.data.attendanceBonus == resource.data.attendanceBonus &&
+            request.resource.data.deductions == resource.data.deductions &&
+            request.resource.data.netSalary == resource.data.netSalary &&
+            ((!('additions' in resource.data) && !('additions' in request.resource.data)) || (('additions' in resource.data) && request.resource.data.additions == resource.data.additions))
+          ) ||
+          (
+            'reversalReason' in request.resource.data &&
+            request.resource.data.reversalReason is string &&
+            request.resource.data.reversalReason.size() >= 5 &&
+            request.resource.data.status == 'draft' &&
+            request.resource.data.isPaid == false
+          )
+        );
       allow delete: if isAdmin();
     }
 
@@ -1145,11 +1626,21 @@ match /users/{userId} {
       // and only if the invitation is currently pending and unexpired. Admin can read any.
       allow get: if isAdmin() || (
         resource.data.status == 'pending' &&
-        request.time < timestamp(resource.data.expiresAt)
+        isUnexpiredInvitation(resource.data)
       );
 
       // Only Admin can issue staff invitations
-      allow create: if isAdmin() && isValidStaffInvitation(request.resource.data);
+      allow create: if isAdmin() &&
+        isValidStaffInvitation(request.resource.data) &&
+        request.resource.data.expiresAtTimestamp is timestamp &&
+        request.time < request.resource.data.expiresAtTimestamp &&
+        (
+          !('branchId' in request.resource.data) ||
+          (
+            exists(/databases/$(database)/documents/branches/$(request.resource.data.branchId)) &&
+            get(/databases/$(database)/documents/branches/$(request.resource.data.branchId)).data.isActive == true
+          )
+        );
 
       // Admin can manage/revoke; invited staff can accept token upon account creation if valid and unexpired
       // Uses diff().affectedKeys() to restrict staff modifications strictly to status, acceptedAt, and acceptedByUid
@@ -1157,10 +1648,12 @@ match /users/{userId} {
         isAuthenticated() &&
         resource.data.status == 'pending' &&
         resource.data.role == 'staff' &&
-        request.time < timestamp(resource.data.expiresAt) &&
+        resource.data.email == request.auth.token.email &&
+        isUnexpiredInvitation(resource.data) &&
         request.resource.data.status == 'accepted' &&
         request.resource.data.acceptedByUid == request.auth.uid &&
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'acceptedAt', 'acceptedByUid'])
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'acceptedAt', 'acceptedByUid']) &&
+        getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.invitationToken == invitationId
       );
 
       // Only Admin can remove invitations
@@ -1235,6 +1728,28 @@ match /users/{userId} {
       allow create: if isAdmin() && isValidAdminAuditLog(request.resource.data);
 
       // Security audit logs are immutable and protected from tampering
+    }
+
+    // 15. Centralized Branches Collection
+    match /branches/{branchId} {
+      allow read: if isAdmin() ||
+        (!isAuthenticated() && resource.data.isActive == true) ||
+        (
+          isAuthenticated() &&
+          userDocExists() &&
+          (
+            getUserData().get('branchId', '') == branchId ||
+            (
+              getUserData().get('registrationStatus', '') in ['pending', 'rejected'] &&
+              resource.data.isActive == true
+            )
+          )
+        );
+      allow create, update: if isAdmin() &&
+        branchId in ['branch_1', 'branch_2', 'branch_3'] &&
+        isValidBranch(request.resource.data, branchId);
+      allow delete: if isAdmin() &&
+        branchId in ['branch_1', 'branch_2', 'branch_3'];
     }
   }
 }

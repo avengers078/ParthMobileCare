@@ -23,13 +23,17 @@ import { Select } from '../components/common/Select';
 import { EmptyState } from '../components/common/EmptyState';
 import { ExportDropdown } from '../components/common/ExportDropdown';
 import { TablePagination } from '../components/common/TablePagination';
+import { DEFAULT_PAGE_SIZE, paginateItems } from '../utils/pagination';
 import { useToast } from '../context/ToastContext';
 import { AdminAuditEntry } from '../types';
 
 export const AuditLogsPage: React.FC = () => {
   const { showError } = useToast();
-  const [logs, setLogs] = useState<AdminAuditEntry[]>([]);
-  const [loading, setLoading] = useState(true);
+  const cachedLogs = ApiService.getStaleCache<AdminAuditEntry[]>('audit_logs_300');
+  const hasCachedLogs = Boolean(cachedLogs);
+
+  const [logs, setLogs] = useState<AdminAuditEntry[]>(() => cachedLogs ?? []);
+  const [loading, setLoading] = useState(!hasCachedLogs);
   const [search, setSearch] = useState('');
   const [selectedAction, setSelectedAction] = useState('all');
   const [dateFilter, setDateFilter] = useState<'all' | 'today' | '7days' | '30days'>('all');
@@ -37,10 +41,10 @@ export const AuditLogsPage: React.FC = () => {
 
   // Pagination
   const [currentPage, setCurrentPage] = useState(1);
-  const [pageSize, setPageSize] = useState(15);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
 
   const loadLogs = async () => {
-    setLoading(true);
+    if (!hasCachedLogs) setLoading(true);
     try {
       const data = await ApiService.getAdminAuditLogs(300);
       setLogs(data);
@@ -93,11 +97,10 @@ export const AuditLogsPage: React.FC = () => {
     setCurrentPage(1);
   }, [search, selectedAction, dateFilter, pageSize]);
 
-  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
-  const paginatedLogs = useMemo(() => {
-    const start = (currentPage - 1) * pageSize;
-    return filtered.slice(start, start + pageSize);
-  }, [filtered, currentPage, pageSize]);
+  const paginatedLogs = useMemo(
+    () => paginateItems(filtered, currentPage, pageSize),
+    [filtered, currentPage, pageSize]
+  );
 
   const exportData = useMemo(() => {
     return filtered.map(l => ({
@@ -311,7 +314,10 @@ export const AuditLogsPage: React.FC = () => {
                 pageSize={pageSize}
                 totalItems={filtered.length}
                 onPageChange={setCurrentPage}
-                onPageSizeChange={setPageSize}
+                onPageSizeChange={size => {
+                  setPageSize(size);
+                  setCurrentPage(1);
+                }}
               />
             </div>
           </div>

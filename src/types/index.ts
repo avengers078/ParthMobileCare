@@ -14,6 +14,7 @@ export type BiometricEnrollmentState =
   | 'ENROLLED_LOCALLY'
   | 'ENROLLMENT_PENDING_REVIEW'
   | 'RECOVERY_PENDING'
+  | 'RECOVERY_SUBMISSION_FAILED'
   | 'ENROLLED_AND_READY'
   | 'READY_FOR_VERIFICATION'
   | 'ENROLLMENT_DATA_MISSING'
@@ -52,12 +53,31 @@ export type AuthStatus =
   | 'unauthorized_role'
   | 'error';
 
+export interface Branch {
+  id: string;
+  branchName: string;
+  completeAddress: string;
+  city: string;
+  state: string;
+  pinCode: string;
+  latitude?: number;
+  longitude?: number;
+  allowedRadiusMeters?: number;
+  isActive: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+  _syncedAt?: string;
+}
+
 export interface StaffRegistrationDraft {
   uid: string;
   name: string;
   email: string;
   phone: string;
   designation: string;
+  currentAddress?: string;
+  dateOfBirth?: string;
+  branchId?: string;
   step: 'details' | 'verify_email' | 'face_enrollment' | 'submitting';
   emailVerified: boolean;
   sampleCount?: number;
@@ -86,6 +106,7 @@ export interface DeviceChangeRequest {
   newDevicePublicKey: string;
   newDeviceModel: string;
   newDevicePlatform: string;
+  requestKind?: 'device' | 'face_recovery';
   reason: string;
   status: DeviceChangeRequestStatus;
   createdAt: string;
@@ -105,6 +126,10 @@ export interface User {
   designation: string;
   avatarUrl?: string;
   joinedDate: string;
+  currentAddress?: string;
+  dateOfBirth?: string;
+  branchId?: string;
+  updatedAt?: string;
   basicSalary: number;
   monthlyTarget: number;
   isActive: boolean;
@@ -153,10 +178,14 @@ export interface StaffInvitation {
   designation: string;
   basicSalary: number;
   monthlyTarget: number;
+  currentAddress?: string;
+  dateOfBirth?: string;
+  branchId?: string;
   createdBy: string;
   createdByName: string;
   createdAt: string;
   expiresAt: string;
+  expiresAtTimestamp?: any;
   status: 'pending' | 'accepted' | 'revoked' | 'expired';
   acceptedAt?: string;
   acceptedByUid?: string;
@@ -209,9 +238,11 @@ export interface AttendanceRecord {
   faceLivenessScore?: number;
   faceVerificationTokenId?: string;
   deviceId?: string;
+  branchId?: string;
+  branchName?: string;
 }
 
-export type FaceApprovalStatus = 'pending' | 'approved' | 'rejected' | 'pending_recovery';
+export type FaceApprovalStatus = 'pending' | 'approved' | 'rejected' | 'pending_recovery' | 'recovery_unsubmitted';
 
 export interface FaceDeviceInfo {
   platform: string;
@@ -404,6 +435,7 @@ export interface SecondHandPurchase {
   purchaseAmount: number;
   devicePhotos?: string[]; // Cloudinary secure URLs of device inspection photos (front, back, screen, ports)
   deviceInspectionPhotos?: string[];
+  inspectionExceptionReason?: string;
   billImageUri?: string;
   digitalSignatureUri?: string;
   purchaseDate: string; // YYYY-MM-DD
@@ -427,6 +459,10 @@ export interface SecondHandSale {
   rawAadhaarNumber?: string;
   aadhaarPhotoUri?: string;
   aadhaarPhotoPublicId?: string;
+  aadhaarFrontUri?: string;
+  aadhaarBackUri?: string;
+  aadhaarFrontPublicId?: string;
+  aadhaarBackPublicId?: string;
   buyerPhotoUri?: string;
   brand: string;
   model: string;
@@ -461,6 +497,10 @@ export interface SecondHandSaleKycRecord {
   rawAadhaarNumber?: string;
   aadhaarPhotoUri?: string;
   aadhaarPhotoPublicId?: string;
+  aadhaarFrontUri?: string;
+  aadhaarBackUri?: string;
+  aadhaarFrontPublicId?: string;
+  aadhaarBackPublicId?: string;
   buyerPhotoUri?: string;
   digitalSignatureUri?: string;
   recordedByStaffId: string;
@@ -481,6 +521,12 @@ export interface SalesTarget {
   achievedUnits: number;
   incentivePercent: number;
   calculatedIncentive: number;
+  incentiveStatus?: 'pending' | 'approved' | 'rejected';
+  incentiveRuleType?: 'percentage_of_sales' | 'unconfigured';
+  approvedBy?: string;
+  approvedAt?: string;
+  branchId?: string;
+  updatedAt?: string;
 }
 
 export interface SalarySlip {
@@ -488,25 +534,41 @@ export interface SalarySlip {
   staffId: string;
   staffName: string;
   designation: string;
+  branchId?: string;
+  branchName?: string;
   month: string; // e.g. "October 2026"
   monthKey: string; // "2026-10"
   basicSalary: number;
   salesIncentive: number;
+  incentivePercent?: number;
+  incentiveBreakdown?: string;
   attendanceBonus: number;
+  additions?: number;
+  additionReason?: string;
   deductions: number;
+  deductionReason?: string;
   netSalary: number;
   totalWorkingDays: number;
   presentDays: number;
   lateDays: number;
   salesAchieved: number;
   generatedDate: string;
+  status?: 'draft' | 'approved' | 'paid';
+  approvedAt?: string;
+  approvedBy?: string;
+  approvedByName?: string;
   isPaid: boolean;
+  paidDate?: string;
   paymentDate?: string;
   paymentMethod?: 'Cash' | 'UPI' | 'Bank Transfer';
+  transactionRef?: string;
   paymentReference?: string;
   paymentNotes?: string;
   paidByAdminId?: string;
   paidByAdminName?: string;
+  reversalReason?: string;
+  reversedAt?: string;
+  reversedBy?: string;
 }
 
 export interface AppNotification {
