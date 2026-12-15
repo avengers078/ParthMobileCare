@@ -1,6 +1,5 @@
 import { CustomerLead, LeadHistoryItem, LeadStatus, User } from '../types';
 import { StorageService } from './storageService';
-import { MESSAGE_TEMPLATES, sendWhatsAppMessage } from '../utils/whatsapp';
 import { getTodayDateString } from '../utils/format';
 
 export class LeadService {
@@ -39,7 +38,7 @@ export class LeadService {
     },
     currentUser: User,
     initialStatus: LeadStatus = 'new',
-    triggerWhatsApp: boolean = true
+    _triggerWhatsApp: boolean = false
   ): Promise<CustomerLead> {
     // Duplicate submission guard (<10s window with identical customer phone and name)
     const existingLeads = await StorageService.getLeads();
@@ -87,14 +86,9 @@ export class LeadService {
       relatedId: newLead.id,
     });
 
-    // Automated Customer Communication (WhatsApp) per PDF page 4
-    if (triggerWhatsApp && newLead.phone) {
-      sendWhatsAppMessage(newLead.phone, MESSAGE_TEMPLATES.LEAD_CREATED).catch(err =>
-        console.log('Automated WhatsApp dispatch handled:', err)
-      );
-    }
-
-    // Schedule Real Follow-up Reminder Notification
+    // This records the scheduled follow-up in the in-app notification list.
+    // A due-time background push requires a deployed trusted sender; the current
+    // Firebase Spark project does not provide that server execution.
     if (newLead.followUpDate) {
       const timeDisplay = newLead.followUpTime ? ` at ${newLead.followUpTime}` : '';
       const schedKey = `${newLead.followUpDate}_${newLead.followUpTime || 'any'}`.replace(/[^a-zA-Z0-9_-]/g, '_');
@@ -143,13 +137,6 @@ export class LeadService {
     };
 
     await StorageService.saveLead(updatedLead);
-
-    if (newStatus === 'purchased') {
-      // PDF page 4: "Thank you for shopping with Parth Mobile Care. We hope to serve you again."
-      sendWhatsAppMessage(updatedLead.phone, MESSAGE_TEMPLATES.PURCHASE_COMPLETED).catch(
-        err => console.log('WhatsApp purchase alert handled:', err)
-      );
-    }
 
     return updatedLead;
   }

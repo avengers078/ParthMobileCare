@@ -122,6 +122,11 @@ export interface AttendanceRecord {
   notes?: string;
   verificationMethod?: 'face_recognition' | 'manual_override';
   faceVerificationScore?: number;
+  punchInFacePhotoPath?: string;
+  punchOutFacePhotoPath?: string;
+  facePhotoReviewStatus?: 'pending' | 'approved' | 'flagged';
+  facePhotoReviewedAt?: string;
+  facePhotoReviewedBy?: string;
   deviceId?: string;
   branchId?: string;
   branchName?: string;

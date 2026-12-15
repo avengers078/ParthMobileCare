@@ -558,7 +558,7 @@ service cloud.firestore {
     }
 
     function isValidAttendance(data) {
-      let allowed = ['id', 'userId', 'userName', 'userRole', 'date', 'timestamp', 'punchInTime', 'punchInCoords', 'punchOutTime', 'punchOutCoords', 'status', 'totalHours', 'isLate', 'isEarlyExit', 'notes', 'verificationMethod', 'faceVerificationScore', 'faceLivenessScore', 'faceVerificationTokenId', 'deviceId', 'branchId', 'branchName', 'auditCorrection', '_syncedAt'];
+      let allowed = ['id', 'userId', 'userName', 'userRole', 'date', 'timestamp', 'punchInTime', 'punchInCoords', 'punchOutTime', 'punchOutCoords', 'status', 'totalHours', 'isLate', 'isEarlyExit', 'notes', 'verificationMethod', 'faceVerificationScore', 'faceLivenessScore', 'faceVerificationTokenId', 'punchInFacePhotoPath', 'punchOutFacePhotoPath', 'facePhotoReviewStatus', 'facePhotoReviewedAt', 'facePhotoReviewedBy', 'deviceId', 'branchId', 'branchName', 'auditCorrection', '_syncedAt'];
       let required = ['id', 'userId', 'userName', 'userRole', 'date', 'status', 'totalHours', 'isLate', 'isEarlyExit'];
 
       return data.keys().hasOnly(allowed) &&
@@ -582,6 +582,11 @@ service cloud.firestore {
              (!('faceVerificationScore' in data) || data.faceVerificationScore is number) &&
              (!('faceLivenessScore' in data) || data.faceLivenessScore is number) &&
              isValidOptionalString('faceVerificationTokenId', data, 0, 100) &&
+             (!('punchInFacePhotoPath' in data) || (data.punchInFacePhotoPath is string && data.punchInFacePhotoPath.matches('^attendance_face_photos/' + data.userId + '/[^/]+$'))) &&
+             (!('punchOutFacePhotoPath' in data) || (data.punchOutFacePhotoPath is string && data.punchOutFacePhotoPath.matches('^attendance_face_photos/' + data.userId + '/[^/]+$'))) &&
+             (!('facePhotoReviewStatus' in data) || data.facePhotoReviewStatus in ['pending', 'approved', 'flagged']) &&
+             isValidOptionalString('facePhotoReviewedAt', data, 0, 50) &&
+             isValidOptionalString('facePhotoReviewedBy', data, 0, 100) &&
              isValidOptionalString('deviceId', data, 0, 100) &&
              isValidOptionalString('branchId', data, 1, 64) &&
              isValidOptionalString('branchName', data, 1, 100) &&
@@ -1314,6 +1319,7 @@ match /users/{userId} {
         request.resource.data.status in ['present', 'late'] &&
         request.resource.data.totalHours == 0 &&
         request.resource.data.isEarlyExit == false &&
+        (!('facePhotoReviewStatus' in request.resource.data) || request.resource.data.facePhotoReviewStatus == 'pending') &&
         (!('punchOutTime' in request.resource.data) || request.resource.data.punchOutTime == null || request.resource.data.punchOutTime == '' || request.resource.data.punchOutTime == '--:--') &&
         request.resource.data.punchInTime is string && request.resource.data.punchInTime.size() > 0 &&
         (
@@ -1334,6 +1340,7 @@ match /users/{userId} {
         getUserData().isActive == true &&
         getUserData().deviceBindingStatus == 'approved' &&
         request.resource.data.deviceId == getUserData().deviceId &&
+        (!('facePhotoReviewStatus' in request.resource.data) || request.resource.data.facePhotoReviewStatus == 'pending') &&
         // Previous doc must not already be punched out
         (!('punchOutTime' in resource.data) || resource.data.punchOutTime == null || resource.data.punchOutTime == '' || resource.data.punchOutTime == '--:--') &&
         // New doc must have valid punchOutTime
@@ -1342,7 +1349,7 @@ match /users/{userId} {
         (!('totalHours' in request.resource.data) || (request.resource.data.totalHours is number && request.resource.data.totalHours >= 0 && request.resource.data.totalHours <= 16)) &&
         // Strict affected keys for punch-out
         request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'punchOutTime', 'punchOutCoords', 'status', 'totalHours', 'isEarlyExit', 'notes', '_syncedAt', 'timestamp'
+          'punchOutTime', 'punchOutCoords', 'punchOutFacePhotoPath', 'facePhotoReviewStatus', 'status', 'totalHours', 'isEarlyExit', 'notes', '_syncedAt', 'timestamp'
         ]) &&
         // Immutable historical & punch-in fields
         request.resource.data.id == resource.data.id &&

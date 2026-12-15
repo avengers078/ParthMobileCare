@@ -237,6 +237,11 @@ export interface AttendanceRecord {
   faceVerificationScore?: number;
   faceLivenessScore?: number;
   faceVerificationTokenId?: string;
+  punchInFacePhotoPath?: string;
+  punchOutFacePhotoPath?: string;
+  facePhotoReviewStatus?: 'pending' | 'approved' | 'flagged';
+  facePhotoReviewedAt?: string;
+  facePhotoReviewedBy?: string;
   deviceId?: string;
   branchId?: string;
   branchName?: string;
@@ -283,6 +288,7 @@ export interface FaceVerificationToken {
   livenessScore: number;
   challengesCompleted: string[];
   signature: string;
+  facePhotoStoragePath?: string;
 }
 
 export interface AttendanceAuditLog {
