@@ -403,6 +403,10 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({ onNavigate
       setAnnouncementMsg('Expiry date cannot be earlier than start date.');
       return;
     }
+    if (announcementStatus !== 'draft' && announcementStartDate > getLocalTodayDateString()) {
+      setAnnouncementMsg('Future sending is not available on the Firebase Spark plan. Choose today to show this notice in staff apps.');
+      return;
+    }
 
     setAnnouncementLoading(true);
     setAnnouncementMsg('');
@@ -431,18 +435,13 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({ onNavigate
         if (isMountedRef.current) {
           setNotifications(prev => (prev.some(n => n.id === created.id) ? prev : [created, ...prev]));
         }
-        showSuccess(
-          announcementStatus === 'draft'
-            ? 'Announcement saved as draft.'
-            : created.status === 'scheduled'
-            ? 'Announcement scheduled for future broadcast.'
-            : 'Announcement broadcasted to store staff.'
-        );
-      } else if (modalMode === 'edit' && editingId) {
-        let finalStatus: 'published' | 'draft' | 'scheduled' = announcementStatus;
-        if (announcementStartDate && announcementStartDate > todayLocal && finalStatus === 'published') {
-          finalStatus = 'scheduled';
+        if (announcementStatus === 'draft') {
+          showSuccess('Announcement saved as draft.');
+        } else {
+          showSuccess('Saved to Firebase. Staff will see this notice in the app when they open it.');
         }
+      } else if (modalMode === 'edit' && editingId) {
+        const finalStatus: 'published' | 'draft' = announcementStatus;
 
         const nextUserId =
           finalStatus === 'draft'
@@ -536,9 +535,10 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({ onNavigate
     if (!item?.id || togglingStatusId === item.id) return;
 
     const todayLocal = getLocalTodayDateString();
-    let newStatus: 'published' | 'draft' | 'scheduled' = item.status === 'draft' ? 'published' : 'draft';
+    const newStatus: 'published' | 'draft' = item.status === 'draft' ? 'published' : 'draft';
     if (newStatus === 'published' && item.startDate && item.startDate > todayLocal) {
-      newStatus = 'scheduled';
+      showError(new Error('Future sending is unavailable on Firebase Spark'), 'Choose today as the start date before publishing this notice.');
+      return;
     }
 
     setTogglingStatusId(item.id);
@@ -566,9 +566,7 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({ onNavigate
       showSuccess(
         newStatus === 'draft'
           ? 'Announcement moved to drafts.'
-          : newStatus === 'scheduled'
-          ? 'Announcement scheduled for future date.'
-          : 'Announcement published to staff.'
+          : 'Notice saved to Firebase. Staff will see it in the app when they open it.'
       );
     } catch (err: any) {
       showError(err, 'Failed to update announcement status.');
@@ -1072,11 +1070,11 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({ onNavigate
       <Modal
         isOpen={announcementModalOpen}
         onClose={() => setAnnouncementModalOpen(false)}
-        title={modalMode === 'create' ? 'Broadcast Store Announcement' : 'Edit Store Announcement'}
+        title={modalMode === 'create' ? 'Send an In-App Notice' : 'Edit In-App Notice'}
         subtitle={
           modalMode === 'create'
-            ? 'Publish a notification to staff members on their mobile app'
-            : 'Update announcement content, priority, target audience, or expiration'
+            ? 'Write a notice that staff will see in the app when they open it'
+            : 'Update the notice shown in staff apps'
         }
       >
         <form onSubmit={handleSaveAnnouncement} className="space-y-4">
@@ -1088,7 +1086,7 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({ onNavigate
           )}
 
           <Input
-            label="Announcement Title *"
+            label="Notification Title *"
             required
             value={announcementTitle}
             onChange={e => setAnnouncementTitle(e.target.value)}
@@ -1111,7 +1109,7 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({ onNavigate
               value={announcementStatus}
               onChange={e => setAnnouncementStatus(e.target.value as any)}
             >
-              <option value="published">Publish Immediately</option>
+              <option value="published">Show in App Now</option>
               <option value="draft">Save as Draft (Visible only to Admin)</option>
             </Select>
           </div>
@@ -1143,7 +1141,7 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({ onNavigate
                     : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
                 }`}
               >
-                All Store Staff
+                All Staff In-App
               </button>
               <button
                 type="button"
@@ -1157,6 +1155,11 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({ onNavigate
                 Specific Staff Members
               </button>
             </div>
+            {announcementAudience === 'all' && (
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Saved in Firebase. Active staff see it while the app is open or the next time they open it. No push is sent while the app is closed.
+              </p>
+            )}
 
             {announcementAudience === 'specific_staff' && (
               <div className="p-3 bg-slate-50 dark:bg-slate-800/40 rounded-xl border border-slate-200 dark:border-slate-700 max-h-40 overflow-y-auto space-y-1.5 text-xs">
@@ -1226,7 +1229,13 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({ onNavigate
               icon={Send}
               loading={announcementLoading}
             >
-              {modalMode === 'create' ? 'Dispatch Announcement' : 'Save Changes'}
+              {modalMode === 'create'
+                ? announcementStatus === 'draft'
+                  ? 'Save Draft'
+                  : announcementAudience === 'all'
+                    ? 'Send to All Staff In-App'
+                    : 'Send In-App Notice'
+                : 'Save Changes'}
             </Button>
           </div>
         </form>
