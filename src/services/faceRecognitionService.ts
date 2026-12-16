@@ -631,6 +631,47 @@ export class FaceRecognitionService {
         };
       }
 
+      // Restore the approved descriptor saved on the staff profile after reinstall.
+      // The descriptor is already retained for cross-device duplicate checks.
+      const cloudDescriptor = Array.isArray(activeUser.faceDescriptor)
+        ? activeUser.faceDescriptor.filter((value): value is number => Number.isFinite(value))
+        : [];
+      if (cloudDescriptor.length > 0) {
+        const registeredAt = activeUser.faceRegistrationDate || activeUser.createdAt || new Date().toISOString();
+        const nowIso = new Date().toISOString();
+        const restoredTemplate: FaceTemplate = {
+          id: `tmpl_${activeUser.id}_restored`,
+          userId: activeUser.id,
+          userName: activeUser.name,
+          faceDescriptor: cloudDescriptor,
+          qualityScore: 0.95,
+          registeredAt,
+          registeredBy: activeUser.id,
+          consentObtained: true,
+          consentTimestamp: registeredAt,
+          templateHash: computeTemplateHash(cloudDescriptor),
+          sampleCount: 3,
+          status: 'active',
+          approvalStatus: 'approved',
+          approvedAt: activeUser.faceApprovedAt || nowIso,
+          approvedByAdminId: activeUser.faceApprovedBy || 'Admin',
+          approvedByAdminName: activeUser.faceApprovedBy || 'Admin',
+          deviceInfo: getDeviceInfo(),
+        };
+        await StorageService.saveFaceTemplate(restoredTemplate);
+
+        return {
+          state: 'ENROLLED_AND_READY',
+          lifecycleState: 'APPROVED_TEMPLATE_AVAILABLE',
+          detailedState: 'READY_FOR_VERIFICATION',
+          canVerify: true,
+          message: 'Face enrollment restored and ready for verification.',
+          template: restoredTemplate,
+          modelVersion: activeUser.faceModelVersion || EXPECTED_MODEL_VERSION,
+          recoveryAction: 'none',
+        };
+      }
+
       // Case 6B: Template missing in AsyncStorage, but native encrypted embeddings exist in on-device keystream store
       if (hasNativeEmbeddings) {
         const nowIso = new Date().toISOString();
@@ -667,7 +708,7 @@ export class FaceRecognitionService {
         };
       }
 
-      // Case 6C: User is approved in Firestore, but on this physical device (after uninstall/reinstall or cleared data),
+      // Case 6C: User is approved in Firestore but has no reusable descriptor or local embeddings,
       // no local template or native embeddings exist.
       // Do NOT create another staff account. Prompt for quick local recovery.
       return {

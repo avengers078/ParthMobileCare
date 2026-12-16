@@ -136,6 +136,8 @@ export interface User {
   hasFaceRegistered?: boolean;
   faceRegistrationDate?: string;
   faceEnrollmentStatus?: FaceEnrollmentStatus;
+  /** Approved face descriptor retained for reinstall recovery and duplicate checks. */
+  faceDescriptor?: number[];
   faceApprovedAt?: string;
   faceApprovedBy?: string;
   faceRejectionReason?: string;
