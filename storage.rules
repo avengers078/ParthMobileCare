@@ -101,6 +101,14 @@ service firebase.storage {
       allow delete: if isAdmin();
     }
 
+    // Attendance check-in/out photos: staff may upload their own image;
+    // only administrators can view or remove these sensitive records.
+    match /attendance_face_photos/{userId}/{fileName} {
+      allow read: if isAdmin();
+      allow write: if isAuthenticated() && request.auth.uid == userId && request.resource != null && isValidImage();
+      allow delete: if isAdmin();
+    }
+
     // 5. Store Sales Invoices & Customer Receipts
     match /invoices/{invoiceNo}/{fileName} {
       allow read: if isAuthenticated();

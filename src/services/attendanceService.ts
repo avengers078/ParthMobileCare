@@ -246,6 +246,10 @@ export class AttendanceService {
       };
     }
 
+    if (!verificationToken?.facePhotoStoragePath?.startsWith(`attendance_face_photos/${user.id}/`)) {
+      return { success: false, message: 'Attendance photo is missing. Please complete face verification and photo capture again.' };
+    }
+
     // Single-use token consumption
     await StorageService.consumeVerificationToken(verificationToken!.tokenId);
     await StorageService.resetVerificationFailures(user.id);
@@ -302,6 +306,8 @@ export class AttendanceService {
       faceVerificationScore: verificationToken?.similarityScore,
       faceLivenessScore: verificationToken?.livenessScore,
       faceVerificationTokenId: verificationToken?.tokenId,
+      punchInFacePhotoPath: verificationToken?.facePhotoStoragePath,
+      facePhotoReviewStatus: verificationToken?.facePhotoStoragePath ? 'pending' : undefined,
       deviceId: deviceCheck.currentDeviceId,
       branchId: branchCheck.branch.id,
       branchName: branchCheck.branch.branchName,
@@ -525,6 +531,10 @@ export class AttendanceService {
       };
     }
 
+    if (!verificationToken?.facePhotoStoragePath?.startsWith(`attendance_face_photos/${user.id}/`)) {
+      return { success: false, message: 'Attendance photo is missing. Please complete face verification and photo capture again.' };
+    }
+
     // Single-use token consumption
     await StorageService.consumeVerificationToken(verificationToken!.tokenId);
     await StorageService.resetVerificationFailures(user.id);
@@ -566,6 +576,8 @@ export class AttendanceService {
       faceVerificationScore: todayRecord.faceVerificationScore,
       faceLivenessScore: todayRecord.faceLivenessScore,
       faceVerificationTokenId: todayRecord.faceVerificationTokenId,
+      punchOutFacePhotoPath: verificationToken?.facePhotoStoragePath,
+      facePhotoReviewStatus: verificationToken?.facePhotoStoragePath ? 'pending' : todayRecord.facePhotoReviewStatus,
       deviceId: todayRecord.deviceId || deviceCheck.currentDeviceId,
       ...(todayRecord.branchId ? { branchId: todayRecord.branchId } : {}),
       ...(todayRecord.branchName ? { branchName: todayRecord.branchName } : {}),

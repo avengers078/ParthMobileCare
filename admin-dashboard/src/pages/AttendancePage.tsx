@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useMemo } from 'react';
-import { onSnapshot, query, collection, orderBy, limit } from 'firebase/firestore';
-import { db, FIRESTORE_COLLECTIONS } from '../services/firebase';
+import { onSnapshot, query, collection, orderBy, limit, doc, updateDoc } from 'firebase/firestore';
+import { getDownloadURL, ref } from 'firebase/storage';
+import { db, storage, FIRESTORE_COLLECTIONS } from '../services/firebase';
 import {
   CalendarCheck,
   Search,
@@ -125,6 +126,8 @@ export const AttendancePage: React.FC<AttendancePageProps> = ({ initialParams, o
   // Manual Correction Modal
   const [correctionModalOpen, setCorrectionModalOpen] = useState(false);
   const [selectedRecord, setSelectedRecord] = useState<AttendanceRecord | null>(null);
+  const [photoReviewRecord, setPhotoReviewRecord] = useState<AttendanceRecord | null>(null);
+  const [photoUrls, setPhotoUrls] = useState<{ punchIn?: string; punchOut?: string }>({});
   const [correctionStatus, setCorrectionStatus] = useState<AttendanceStatus>('present');
   const [correctionPunchIn, setCorrectionPunchIn] = useState('');
   const [correctionPunchOut, setCorrectionPunchOut] = useState('');
@@ -266,6 +269,36 @@ export const AttendancePage: React.FC<AttendancePageProps> = ({ initialParams, o
     return validateDateRange(startDate, endDate).error ?? null;
   }, [dateMode, startDate, endDate]);
 
+  useEffect(() => {
+    let active = true;
+    const loadPhotos = async () => {
+      if (!photoReviewRecord) { setPhotoUrls({}); return; }
+      const [punchIn, punchOut] = await Promise.all([
+        photoReviewRecord.punchInFacePhotoPath ? getDownloadURL(ref(storage, photoReviewRecord.punchInFacePhotoPath)).catch(() => '') : Promise.resolve(''),
+        photoReviewRecord.punchOutFacePhotoPath ? getDownloadURL(ref(storage, photoReviewRecord.punchOutFacePhotoPath)).catch(() => '') : Promise.resolve(''),
+      ]);
+      if (active) setPhotoUrls({ punchIn, punchOut });
+    };
+    loadPhotos();
+    return () => { active = false; };
+  }, [photoReviewRecord]);
+
+  const reviewPhotos = async (status: 'approved' | 'flagged') => {
+    if (!photoReviewRecord) return;
+    try {
+      await updateDoc(doc(db, FIRESTORE_COLLECTIONS.ATTENDANCE, photoReviewRecord.id), {
+        facePhotoReviewStatus: status,
+        facePhotoReviewedAt: new Date().toISOString(),
+        facePhotoReviewedBy: currentUser?.name || 'Administrator',
+      });
+      showSuccess(status === 'approved' ? 'Attendance photos approved.' : 'Attendance photos flagged for follow-up.');
+      setPhotoReviewRecord(null);
+      await loadData(true);
+    } catch (err) {
+      showError(err, 'Could not save the photo review.');
+    }
+  };
+
   const filtered = useMemo(() => {
     return records.filter(r => {
       let matchDate = true;
@@ -286,7 +319,7 @@ export const AttendancePage: React.FC<AttendancePageProps> = ({ initialParams, o
 
       return matchDate && matchStaff && matchStatus && matchSearch;
     });
-  }, [records, dateMode, selectedDate, startDate, endDate, selectedStaffId, selectedStatus, search]);
+  }, [records, dateMode, selectedDate, startDate, endDate, dateRangeError, selectedStaffId, selectedStatus, search]);
 
   const presentCount = filtered.filter(r => r.status === 'present').length;
   const lateCount = filtered.filter(r => r.status === 'late' || r.isLate).length;
@@ -674,6 +707,9 @@ export const AttendancePage: React.FC<AttendancePageProps> = ({ initialParams, o
                     </td>
                     <td className="py-3.5 px-4 text-right whitespace-nowrap sticky right-0 bg-white dark:bg-[#0F192C] z-10 shadow-[-6px_0_10px_-4px_rgba(0,0,0,0.08)]">
                       <div className="inline-flex items-center justify-end">
+                        {(rec.punchInFacePhotoPath || rec.punchOutFacePhotoPath) && (
+                          <ActionButton icon={ShieldCheck} label={`Review Photos${rec.facePhotoReviewStatus === 'pending' ? ' · Pending' : ''}`} onClick={() => setPhotoReviewRecord(rec)} variant="ghost" />
+                        )}
                         <ActionButton
                           icon={Edit3}
                           label="Manual Correction"
@@ -703,6 +739,19 @@ export const AttendancePage: React.FC<AttendancePageProps> = ({ initialParams, o
           />
         )}
       </Card>
+
+      {photoReviewRecord && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="dialog" aria-modal="true" aria-label="Review attendance photos">
+          <div className="w-full max-w-3xl rounded-xl bg-white p-6 shadow-xl dark:bg-slate-900">
+            <div className="mb-4 flex items-start justify-between"><div><h2 className="text-lg font-bold">Attendance photo review</h2><p className="text-sm text-slate-500">{photoReviewRecord.userName} · {photoReviewRecord.date} · {photoReviewRecord.facePhotoReviewStatus || 'Pending review'}</p></div><button onClick={() => setPhotoReviewRecord(null)} className="rounded px-3 py-1 text-slate-500 hover:bg-slate-100">Close</button></div>
+            <div className="grid gap-4 sm:grid-cols-2">
+              {photoReviewRecord.punchInFacePhotoPath && <div><p className="mb-2 text-sm font-semibold">Punch in · {photoReviewRecord.punchInTime}</p>{photoUrls.punchIn ? <img src={photoUrls.punchIn} alt={`Punch in face for ${photoReviewRecord.userName}`} className="max-h-80 w-full rounded-lg bg-slate-100 object-contain" /> : <p className="text-sm text-slate-500">Loading or photo unavailable</p>}</div>}
+              {photoReviewRecord.punchOutFacePhotoPath && <div><p className="mb-2 text-sm font-semibold">Punch out · {photoReviewRecord.punchOutTime}</p>{photoUrls.punchOut ? <img src={photoUrls.punchOut} alt={`Punch out face for ${photoReviewRecord.userName}`} className="max-h-80 w-full rounded-lg bg-slate-100 object-contain" /> : <p className="text-sm text-slate-500">Loading or photo unavailable</p>}</div>}
+            </div>
+            <div className="mt-6 flex justify-end gap-3"><Button variant="secondary" onClick={() => reviewPhotos('flagged')}>Flag for follow-up</Button><Button onClick={() => reviewPhotos('approved')}>Confirm staff identity</Button></div>
+          </div>
+        </div>
+      )}
 
       {/* Manual Correction Modal */}
       <Modal

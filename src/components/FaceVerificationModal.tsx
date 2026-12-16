@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   ActivityIndicator,
   Modal,
@@ -14,6 +14,9 @@ import { FaceVerificationToken, User } from '../types';
 import { FaceRecognitionService } from '../services/faceRecognitionService';
 import { OnDeviceFaceAuthView } from './OnDeviceFaceAuthView';
 import { useTheme } from '../context/ThemeContext';
+import { launchCamera } from 'react-native-image-picker';
+import { ref, uploadBytes } from 'firebase/storage';
+import FirebaseService from '../services/firebase';
 
 interface FaceVerificationModalProps {
   visible: boolean;
@@ -41,6 +44,8 @@ export const FaceVerificationModal: React.FC<FaceVerificationModalProps> = ({
   const [isNoTemplate, setIsNoTemplate] = useState(false);
   const [working, setWorking] = useState(false);
   const [showCoaching, setShowCoaching] = useState(false);
+  const [capturingPhoto, setCapturingPhoto] = useState(false);
+  const photoCaptureInProgress = useRef(false);
 
   // Reset state when modal is opened
   useEffect(() => {
@@ -51,6 +56,7 @@ export const FaceVerificationModal: React.FC<FaceVerificationModalProps> = ({
       setIsNoTemplate(false);
       setWorking(false);
       setShowCoaching(false);
+      setCapturingPhoto(false);
     }
   }, [visible]);
 
@@ -81,7 +87,7 @@ export const FaceVerificationModal: React.FC<FaceVerificationModalProps> = ({
     if (!visible) return;
 
     const subscription = AppState.addEventListener('change', nextState => {
-      if (nextState === 'background' || nextState === 'inactive') {
+      if (!photoCaptureInProgress.current && (nextState === 'background' || nextState === 'inactive')) {
         onClose();
       }
     });
@@ -91,12 +97,19 @@ export const FaceVerificationModal: React.FC<FaceVerificationModalProps> = ({
     };
   }, [visible, onClose]);
 
-  const handleResult = (result: AuthResult) => {
-    // 1. Strict 1:1 Matching Guard: Prevent fallback or match to a different staff member
-    if (result.personnelId && result.personnelId !== user.id) {
+  const handleResult = async (result: AuthResult) => {
+    // Attendance requires a positive 1:1 identity result. A passing liveness
+    // challenge alone only proves a live face is present; it does not identify
+    // the staff member. Reject both a different identity and an absent identity.
+    if (result.personnelId !== user.id) {
       const nextCount = failedAttempts + 1;
       setFailedAttempts(nextCount);
-      setFailure('Mismatched staff face. Verification must be performed by the authenticated staff member.');
+      setIsNoTemplate(result.failureReason === 'no_template');
+      setFailure(
+        result.personnelId
+          ? 'This face belongs to a different staff member. Please verify using your own registered face.'
+          : 'We could not confirm which staff member this is. Your face must match your approved staff profile to record attendance.'
+      );
       return;
     }
 
@@ -127,18 +140,46 @@ export const FaceVerificationModal: React.FC<FaceVerificationModalProps> = ({
     }
 
     setFailure('');
-    setWorking(true);
-    const token = FaceRecognitionService.generateVerificationToken(
+    setCapturingPhoto(true);
+    photoCaptureInProgress.current = true;
+    let capture;
+    try {
+      capture = await launchCamera({ mediaType: 'photo', cameraType: 'front', saveToPhotos: false, quality: 0.8, maxWidth: 960, maxHeight: 960 });
+    } catch {
+      photoCaptureInProgress.current = false;
+      setCapturingPhoto(false);
+      setFailure('Could not open the camera for the required attendance photo. Please try again.');
+      return;
+    }
+    photoCaptureInProgress.current = false;
+    if (capture.didCancel || capture.errorCode || !capture.assets?.[0]?.uri) {
+      setCapturingPhoto(false);
+      setFailure('A clear attendance photo is required for admin review. Please try face verification again.');
+      return;
+    }
+    try {
+      const response = await fetch(capture.assets[0].uri);
+      const blob = await response.blob();
+      const photoPath = `attendance_face_photos/${user.id}/${Date.now()}_${action}.jpg`;
+      await uploadBytes(ref(FirebaseService.getStorage(), photoPath), blob, { contentType: 'image/jpeg' });
+      setCapturingPhoto(false);
+      setWorking(true);
+      const token = FaceRecognitionService.generateVerificationToken(
       user.id,
       action,
       result.matchScore,
       result.livenessScore,
       ['ON_DEVICE_FACE_MATCH', 'ACTIVE_LIVENESS_CHALLENGE'],
-    );
+      );
+      token.facePhotoStoragePath = photoPath;
     setTimeout(() => {
       setWorking(false);
       onSuccess(token);
     }, 500);
+    } catch (error) {
+      setCapturingPhoto(false);
+      setFailure('Could not securely upload your attendance photo. Please check your connection and try again.');
+    }
   };
 
   const handleRetry = () => {
@@ -156,7 +197,7 @@ export const FaceVerificationModal: React.FC<FaceVerificationModalProps> = ({
       onRequestClose={onClose}
     >
       <View style={styles.container}>
-        {visible ? (
+        {visible && !capturingPhoto && !working ? (
           <OnDeviceFaceAuthView
             mode="verify"
             personnelId={user.id}
@@ -242,6 +283,12 @@ export const FaceVerificationModal: React.FC<FaceVerificationModalProps> = ({
           <View style={styles.working}>
             <ActivityIndicator color="#fff" size="large" />
             <Text style={styles.workingText}>Face verified. Recording attendance…</Text>
+          </View>
+        ) : null}
+        {capturingPhoto ? (
+          <View style={styles.working}>
+            <ActivityIndicator color="#fff" size="large" />
+            <Text style={styles.workingText}>Take a clear photo for admin review…</Text>
           </View>
         ) : null}
       </View>
