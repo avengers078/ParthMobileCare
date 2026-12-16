@@ -5,7 +5,6 @@ import {
   FaceDeviceInfo,
   User,
   BiometricStatusResult,
-  BiometricEnrollmentState,
 } from '../types';
 import { sha256, hmacSha256, constantTimeEquals } from '../utils/crypto';
 import { StorageService } from './storageService';
@@ -555,6 +554,19 @@ export class FaceRecognitionService {
       new Date(activeUser.faceApprovedAt).getTime() >= new Date(template.registeredAt).getTime()
     );
 
+    if (template && template.approvalStatus === 'recovery_unsubmitted' && !hasNewerAdminApproval) {
+      return {
+        state: 'RE_ENROLLMENT_REQUIRED',
+        lifecycleState: 'APPROVED_TEMPLATE_MISSING',
+        detailedState: 'RECOVERY_SUBMISSION_FAILED',
+        canVerify: false,
+        message:
+          'Face sample captured locally, but submission to Administrator failed. Please retry sending your Face Recovery request.',
+        template,
+        recoveryAction: 're_enroll_on_device',
+      };
+    }
+
     if (isRecoveryPending && !hasNewerAdminApproval) {
       return {
         state: 'ENROLLMENT_PENDING_REVIEW',
@@ -619,7 +631,50 @@ export class FaceRecognitionService {
         };
       }
 
-      // Case 6B: Template missing in AsyncStorage, but native encrypted embeddings exist in on-device keystream store
+      // Case 6B: The app was reinstalled, so its local template is gone. Registration
+      // already keeps the approved descriptor on the staff profile for cross-device
+      // duplicate checks; restore it to local storage so normal face matching works
+      // without another enrollment or admin recovery request.
+      const cloudDescriptor = Array.isArray(activeUser.faceDescriptor)
+        ? activeUser.faceDescriptor.filter((value): value is number => Number.isFinite(value))
+        : [];
+      if (cloudDescriptor.length > 0) {
+        const registeredAt = activeUser.faceRegistrationDate || activeUser.createdAt || new Date().toISOString();
+        const nowIso = new Date().toISOString();
+        const restoredTemplate: FaceTemplate = {
+          id: `tmpl_${activeUser.id}_restored`,
+          userId: activeUser.id,
+          userName: activeUser.name,
+          faceDescriptor: cloudDescriptor,
+          qualityScore: 0.95,
+          registeredAt,
+          registeredBy: activeUser.id,
+          consentObtained: true,
+          consentTimestamp: registeredAt,
+          templateHash: computeTemplateHash(cloudDescriptor),
+          sampleCount: 3,
+          status: 'active',
+          approvalStatus: 'approved',
+          approvedAt: activeUser.faceApprovedAt || nowIso,
+          approvedByAdminId: activeUser.faceApprovedBy || 'Admin',
+          approvedByAdminName: activeUser.faceApprovedBy || 'Admin',
+          deviceInfo: getDeviceInfo(),
+        };
+        await StorageService.saveFaceTemplate(restoredTemplate);
+
+        return {
+          state: 'ENROLLED_AND_READY',
+          lifecycleState: 'APPROVED_TEMPLATE_AVAILABLE',
+          detailedState: 'READY_FOR_VERIFICATION',
+          canVerify: true,
+          message: 'Face enrollment restored and ready for verification.',
+          template: restoredTemplate,
+          modelVersion: activeUser.faceModelVersion || EXPECTED_MODEL_VERSION,
+          recoveryAction: 'none',
+        };
+      }
+
+      // Case 6C: Template missing in AsyncStorage, but native encrypted embeddings exist in on-device keystream store
       if (hasNativeEmbeddings) {
         const nowIso = new Date().toISOString();
         const reconstructedTemplate: FaceTemplate = {
@@ -655,7 +710,8 @@ export class FaceRecognitionService {
         };
       }
 
-      // Case 6C: User is approved in Firestore, but on this physical device (after uninstall/reinstall or cleared data),
+      // Case 6D: User is approved in Firestore, but no reusable face descriptor exists,
+      // such as accounts enrolled before cloud descriptor storage was introduced.
       // no local template or native embeddings exist.
       // Do NOT create another staff account. Prompt for quick local recovery.
       return {
@@ -764,18 +820,45 @@ export class FaceRecognitionService {
   static async recoverApprovedFaceTemplateOnDevice(params: {
     user: User;
     samples: string[];
-  }): Promise<{ success: boolean; template?: FaceTemplate; error?: string }> {
+  }): Promise<{ success: boolean; template?: FaceTemplate; error?: string; errorCode?: string }> {
     if (!params.user || !params.user.id || !Array.isArray(params.samples) || params.samples.length < 1) {
       return { success: false, error: 'Valid approved staff profile and face samples are required.' };
     }
 
-    return this.reEnrollFaceOnDevice({
+    const { DeviceBindingService } = require('./deviceBindingService');
+    const hasSubmitter = typeof DeviceBindingService?.submitFaceRecoveryRequest === 'function';
+
+    const result = await this.reEnrollFaceOnDevice({
       userId: params.user.id,
       userName: params.user.name,
       samples: params.samples,
-      approvalStatus: 'pending_recovery',
+      approvalStatus: hasSubmitter ? 'recovery_unsubmitted' : 'pending_recovery',
       isRecovery: true,
     });
+
+    if (result.success && result.template && hasSubmitter) {
+      const reqRes = await DeviceBindingService.submitFaceRecoveryRequest(params.user);
+      if (!reqRes.success) {
+        return {
+          success: false,
+          error: reqRes.message || 'Could not submit face recovery request to Administrator. Please retry.',
+          errorCode: reqRes.errorCode,
+          template: result.template,
+        };
+      }
+
+      const pendingTemplate: FaceTemplate = {
+        ...result.template,
+        approvalStatus: 'pending_recovery',
+      };
+      await StorageService.saveFaceTemplate(pendingTemplate);
+      return {
+        ...result,
+        template: pendingTemplate,
+      };
+    }
+
+    return result;
   }
 
   /**
