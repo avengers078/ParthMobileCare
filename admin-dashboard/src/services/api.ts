@@ -27,8 +27,7 @@ import {
   type Query,
   type QueryDocumentSnapshot,
 } from 'firebase/firestore';
-import { db, auth, functions, FIRESTORE_COLLECTIONS } from './firebase';
-import { httpsCallable } from 'firebase/functions';
+import { db, auth, FIRESTORE_COLLECTIONS } from './firebase';
 import {
   User,
   Branch,
@@ -1644,21 +1643,6 @@ export class ApiService {
     await setDoc(doc(db, FIRESTORE_COLLECTIONS.NOTIFICATIONS, notifId), notification);
     this.invalidateCache('notifications');
 
-    if (finalStatus === 'published') {
-      const delivery = await this.dispatchAdminPushNotification({
-        notificationId: notifId,
-        title: notification.title,
-        body: notification.body,
-        priority: notification.priority,
-        targetAudience: notification.targetAudience,
-        targetStaffIds: notification.targetStaffIds,
-        expiryDate: notification.expiryDate,
-      });
-      if (delivery) {
-        notification.pushDelivery = delivery;
-      }
-    }
-
     await this.logAdminAction({
       adminId: adminUser.id,
       adminName: adminUser.name,
@@ -1669,47 +1653,6 @@ export class ApiService {
     });
 
     return notification;
-  }
-
-  private static async dispatchAdminPushNotification(payload: {
-    notificationId: string;
-    title: string;
-    body: string;
-    priority?: 'normal' | 'high' | 'urgent';
-    targetAudience?: 'all' | 'specific_staff';
-    targetStaffIds?: string[];
-    expiryDate?: string;
-  }): Promise<AppNotification['pushDelivery'] | null> {
-    try {
-      const callable = httpsCallable(functions, 'sendAdminNotification');
-      const res: any = await callable(payload);
-      const data = res?.data;
-      if (data && data.status) {
-        const delivery: AppNotification['pushDelivery'] = {
-          status: data.status,
-          sentAt: data.sentAt,
-          totalTokens: data.totalTokens ?? 0,
-          successCount: data.successCount ?? 0,
-          failureCount: data.failureCount ?? 0,
-          invalidTokensRemoved: data.invalidTokensRemoved ?? 0,
-        };
-        this.invalidateCache('notifications');
-        return delivery;
-      }
-      return null;
-    } catch {
-      const fallback: AppNotification['pushDelivery'] = {
-        status: 'pending_deployment',
-        sentAt: new Date().toISOString(),
-      };
-      await setDoc(
-        doc(db, FIRESTORE_COLLECTIONS.NOTIFICATIONS, payload.notificationId),
-        { pushDelivery: fallback },
-        { merge: true }
-      ).catch(() => {});
-      this.invalidateCache('notifications');
-      return fallback;
-    }
   }
 
   static async updateAnnouncement(
@@ -1767,18 +1710,6 @@ export class ApiService {
 
     await setDoc(doc(db, FIRESTORE_COLLECTIONS.NOTIFICATIONS, id), updatePayload, { merge: true });
     this.invalidateCache('notifications');
-
-    if (updatePayload.status === 'published' && updatePayload.title && updatePayload.body) {
-      await this.dispatchAdminPushNotification({
-        notificationId: id,
-        title: updatePayload.title,
-        body: updatePayload.body,
-        priority: updatePayload.priority || 'normal',
-        targetAudience: updatePayload.targetAudience || 'all',
-        targetStaffIds: updatePayload.targetStaffIds || [],
-        expiryDate: updatePayload.expiryDate || '',
-      });
-    }
 
     await this.logAdminAction({
       adminId: adminUser.id,
