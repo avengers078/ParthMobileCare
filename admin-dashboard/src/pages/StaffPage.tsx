@@ -42,11 +42,13 @@ import {
   ExportDropdown,
   TablePagination,
   RefreshButton,
+  ISTDateInput,
 } from '../components/common';
 import { User, Branch, UserRole, StaffInvitation, DeviceChangeRequest, AttendanceRecord, CustomerLead, SalarySlip } from '../types';
 import { NavigationParams } from '../utils/notificationRouter';
 import { getFriendlyAdminErrorMessage } from '../utils/errorHandler';
 import { DEFAULT_PAGE_SIZE, paginateItems } from '../utils/pagination';
+import { formatDateIST, formatDateTimeIST, getISTDateString } from '../utils/dateUtils';
 import {
   validateFullName,
   normalizeIndianMobile,
@@ -1000,7 +1002,7 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
                         </div>
                       </td>
                       <td className="py-3 px-4 text-slate-500 text-[11px]">
-                        {applicant.createdAt ? new Date(applicant.createdAt).toLocaleString() : applicant.joinedDate || '—'}
+                        {applicant.createdAt ? formatDateTimeIST(applicant.createdAt) : formatDateIST(applicant.joinedDate)}
                       </td>
                       <td className="py-3 px-4 text-right whitespace-nowrap sticky right-0 bg-white dark:bg-[#0F192C] z-10 shadow-[-6px_0_10px_-4px_rgba(0,0,0,0.08)]">
                         <div className="inline-flex items-center gap-1.5 justify-end">
@@ -1116,7 +1118,7 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
                             </Badge>
                           </td>
                           <td className="py-3 px-4 text-[11px] text-slate-500">
-                            {new Date(req.createdAt).toLocaleDateString('en-IN')}
+                            {formatDateIST(req.createdAt)}
                           </td>
                           <td className="py-3 px-4 text-right space-x-1.5 whitespace-nowrap sticky right-0 bg-white dark:bg-[#0F192C] z-10 shadow-[-6px_0_10px_-4px_rgba(0,0,0,0.08)]">
                             <button
@@ -1201,10 +1203,8 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
                         </td>
                         <td className="py-3 px-4 text-[11px] text-slate-500">
                           {staff.faceRegistrationDate
-                            ? new Date(staff.faceRegistrationDate).toLocaleString()
-                            : staff.joinedDate
-                            ? new Date(staff.joinedDate).toLocaleDateString()
-                            : '—'}
+                            ? formatDateTimeIST(staff.faceRegistrationDate)
+                            : formatDateIST(staff.joinedDate)}
                         </td>
                         <td className="py-3 px-4 text-right space-x-2 whitespace-nowrap sticky right-0 bg-white dark:bg-[#0F192C] z-10 shadow-[-6px_0_10px_-4px_rgba(0,0,0,0.08)]">
                           <button
@@ -1321,7 +1321,7 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
                           <td className="py-3 px-4 text-[10px] text-slate-500">
                             {isApproved && u.faceApprovedAt ? (
                               <div>
-                                <span>Approved {new Date(u.faceApprovedAt).toLocaleDateString()}</span>
+                                <span>Approved {formatDateIST(u.faceApprovedAt)}</span>
                                 {u.faceApprovedBy && (
                                   <div className="text-slate-400">by {u.faceApprovedBy}</div>
                                 )}
@@ -1439,7 +1439,7 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
                         {inv.token}
                       </td>
                       <td className="py-3 px-4 text-[11px] text-slate-500">
-                        {new Date(inv.expiresAt).toLocaleDateString()}
+                        {formatDateIST(inv.expiresAt)}
                       </td>
                       <td className="py-3 px-4">
                         <Badge
@@ -1575,7 +1575,7 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
                           <span className="italic">"{req.reason}"</span>
                         </td>
                         <td className="py-3 px-4 text-[11px] text-slate-500">
-                          {new Date(req.createdAt).toLocaleString()}
+                          {formatDateTimeIST(req.createdAt)}
                         </td>
                         <td className="py-3 px-4 text-right space-x-2 whitespace-nowrap sticky right-0 bg-white dark:bg-[#0F192C] z-10 shadow-[-6px_0_10px_-4px_rgba(0,0,0,0.08)]">
                           <button
@@ -1668,7 +1668,7 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
                         <td className="py-3 px-4 text-[10px] text-slate-500">
                           {status === 'approved' && u.deviceApprovedAt ? (
                             <div>
-                              <span>Approved {new Date(u.deviceApprovedAt).toLocaleDateString()}</span>
+                              <span>Approved {formatDateIST(u.deviceApprovedAt)}</span>
                               {u.deviceApprovedBy && (
                                 <div className="text-slate-400">by {u.deviceApprovedBy}</div>
                               )}
@@ -1678,7 +1678,7 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
                               {u.deviceRejectionReason}
                             </div>
                           ) : u.deviceRegisteredAt ? (
-                            <div>Registered {new Date(u.deviceRegisteredAt).toLocaleDateString()}</div>
+                            <div>Registered {formatDateIST(u.deviceRegisteredAt)}</div>
                           ) : (
                             '—'
                           )}
@@ -1968,13 +1968,11 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Date of Birth <span className="text-rose-500 ml-0.5">*</span></label>
-              <input
-                type="date"
-                required
-                max={new Date().toISOString().slice(0, 10)}
+              <ISTDateInput
+                ariaLabel="Date of Birth"
+                max={getISTDateString()}
                 value={formData.dateOfBirth}
-                onChange={e => setFormData({ ...formData, dateOfBirth: e.target.value })}
-                className="w-full px-3.5 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white"
+                onChange={iso => setFormData({ ...formData, dateOfBirth: iso })}
               />
             </div>
             <div>
@@ -2185,12 +2183,11 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Date of Birth</label>
-              <input
-                type="date"
-                max={new Date().toISOString().slice(0, 10)}
+              <ISTDateInput
+                ariaLabel="Date of Birth"
+                max={getISTDateString()}
                 value={formData.dateOfBirth}
-                onChange={e => setFormData({ ...formData, dateOfBirth: e.target.value })}
-                className="w-full px-3.5 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white"
+                onChange={iso => setFormData({ ...formData, dateOfBirth: iso })}
               />
             </div>
             <div>
@@ -2298,7 +2295,7 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
                   </div>
                   <div className="p-3 bg-slate-50 dark:bg-slate-800/60 rounded-xl">
                     <span className="text-[10px] uppercase font-bold text-slate-400">Date of Birth</span>
-                    <p className="font-semibold text-slate-800 dark:text-slate-200 mt-0.5">{selectedStaff.dateOfBirth || 'Not Provided'}</p>
+                    <p className="font-semibold text-slate-800 dark:text-slate-200 mt-0.5">{formatDateIST(selectedStaff.dateOfBirth, 'Not Provided')}</p>
                   </div>
                   <div className="p-3 bg-slate-50 dark:bg-slate-800/60 rounded-xl">
                     <span className="text-[10px] uppercase font-bold text-slate-400">Current Residential Address</span>
@@ -2682,7 +2679,7 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
                 </div>
                 <div className="text-slate-500 truncate">{approveRegStaff.email} • {approveRegStaff.phone}</div>
                 <div className="text-slate-500">Designation: <span className="font-semibold text-slate-700 dark:text-slate-300">{approveRegStaff.designation || 'Staff'}</span></div>
-                <div className="text-slate-500">DOB: <span className="font-semibold text-slate-700 dark:text-slate-300">{approveRegStaff.dateOfBirth || 'Not Provided'}</span></div>
+                <div className="text-slate-500">DOB: <span className="font-semibold text-slate-700 dark:text-slate-300">{formatDateIST(approveRegStaff.dateOfBirth, 'Not Provided')}</span></div>
                 <div className="text-slate-500">Current Address: <span className="font-semibold text-slate-700 dark:text-slate-300">{approveRegStaff.currentAddress || 'Not Provided'}</span></div>
                 <div className="text-slate-500">Device: <span className="font-semibold text-slate-700 dark:text-slate-300">{approveRegStaff.deviceModel || 'Mobile Device'}</span></div>
               </div>

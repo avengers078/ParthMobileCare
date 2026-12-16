@@ -3440,5 +3440,371 @@ describe('Firestore Rules Real Emulator Acceptance Tests', () => {
         status: 'revoked',
       }));
     });
+
+    it('111. Mobile Prices (mobile_prices): Admin can read/create/update/delete Excel-imported (including nlcOldPrice and null prices) and legacy records -> ALLOW', async () => {
+      const adminDb = testEnv.authenticatedContext('admin_user', {
+        email: 'admin@parthmobile.com',
+        role: 'admin',
+      }).firestore();
+
+      // Create new Excel-imported record with null mopOldPrice and numeric nlcOldPrice
+      await assertSucceeds(setDoc(doc(adminDb, 'mobile_prices/price_excel_1'), {
+        id: 'price_excel_1',
+        itemModel: 'iPhone 15 Pro Max 256GB Natural Titanium',
+        mopOldPrice: null,
+        nlcOldPrice: 124500,
+        inStock: true,
+        importSource: 'excel_import_2026',
+        updatedAt: '2026-12-16T07:00:00Z',
+        priceHistory: [],
+        _syncedAt: '2026-12-16T07:00:00Z',
+      }));
+
+      // Admin can read mobile_prices
+      await assertSucceeds(getDoc(doc(adminDb, 'mobile_prices/price_excel_1')));
+
+      // Admin can update with numeric mopOldPrice and null nlcOldPrice
+      await assertSucceeds(updateDoc(doc(adminDb, 'mobile_prices/price_excel_1'), {
+        mopOldPrice: 134900,
+        nlcOldPrice: null,
+        updatedAt: '2026-12-16T07:05:00Z',
+      }));
+
+      // Create legacy catalog record
+      await assertSucceeds(setDoc(doc(adminDb, 'mobile_prices/price_legacy_1'), {
+        id: 'price_legacy_1',
+        brand: 'Samsung',
+        model: 'Galaxy S24 Ultra',
+        ram: '12GB',
+        storage: '256GB',
+        purchasePrice: 98000,
+        sellingPrice: 119999,
+        inStock: true,
+        updatedAt: '2026-12-16T07:00:00Z',
+        priceHistory: [],
+      }));
+
+      // Legacy record with null purchasePrice (no itemModel) must still be denied
+      await assertFails(setDoc(doc(adminDb, 'mobile_prices/price_legacy_bad'), {
+        id: 'price_legacy_bad',
+        brand: 'Samsung',
+        model: 'Galaxy S24',
+        ram: '8GB',
+        storage: '128GB',
+        purchasePrice: null,
+        sellingPrice: 74999,
+        updatedAt: '2026-12-16T07:00:00Z',
+        priceHistory: [],
+      }));
+
+      // Admin can delete mobile_prices
+      await assertSucceeds(deleteDoc(doc(adminDb, 'mobile_prices/price_excel_1')));
+      await assertSucceeds(deleteDoc(doc(adminDb, 'mobile_prices/price_legacy_1')));
+    });
+
+    it('112. Mobile Prices (mobile_prices): Staff and unauthenticated users are DENIED read/create/update/delete -> DENY', async () => {
+      await testEnv.withSecurityRulesDisabled(async (ctx: any) => {
+        const db = ctx.firestore();
+        await setDoc(doc(db, 'mobile_prices/price_secret_1'), {
+          id: 'price_secret_1',
+          itemModel: 'Vivo X200 Pro 16GB/512GB',
+          mopOldPrice: 94999,
+          nlcOldPrice: 82500,
+          inStock: true,
+          importSource: 'excel',
+          updatedAt: '2026-12-16T07:00:00Z',
+          priceHistory: [],
+        });
+      });
+
+      const unauthDb = testEnv.unauthenticatedContext().firestore();
+      const staffDb = testEnv.authenticatedContext('staff_ramesh', {
+        email: 'ramesh@parthmobile.com',
+      }).firestore();
+
+      // Unauthenticated denied
+      await assertFails(getDoc(doc(unauthDb, 'mobile_prices/price_secret_1')));
+      await assertFails(getDocs(collection(unauthDb, 'mobile_prices')));
+
+      // Staff denied read (get & list)
+      await assertFails(getDoc(doc(staffDb, 'mobile_prices/price_secret_1')));
+      await assertFails(getDocs(collection(staffDb, 'mobile_prices')));
+
+      // Staff denied create/update/delete
+      await assertFails(setDoc(doc(staffDb, 'mobile_prices/price_staff_new'), {
+        id: 'price_staff_new',
+        itemModel: 'Test Model',
+        mopOldPrice: 10000,
+        nlcOldPrice: 9000,
+        updatedAt: '2026-12-16T07:00:00Z',
+        priceHistory: [],
+      }));
+      await assertFails(updateDoc(doc(staffDb, 'mobile_prices/price_secret_1'), {
+        mopOldPrice: 90000,
+      }));
+      await assertFails(deleteDoc(doc(staffDb, 'mobile_prices/price_secret_1')));
+    });
+
+    it('113. Mobile Prices Public (mobile_prices_public): Staff CAN read MOP-only projection, DENIED write -> ALLOW read / DENY write', async () => {
+      await testEnv.withSecurityRulesDisabled(async (ctx: any) => {
+        const db = ctx.firestore();
+        await setDoc(doc(db, 'mobile_prices_public/pub_1'), {
+          id: 'pub_1',
+          itemModel: 'Vivo X200 Pro 16GB/512GB',
+          mopOldPrice: 94999,
+          inStock: true,
+          updatedAt: '2026-12-16T07:00:00Z',
+        });
+      });
+
+      const unauthDb = testEnv.unauthenticatedContext().firestore();
+      const staffDb = testEnv.authenticatedContext('staff_ramesh', {
+        email: 'ramesh@parthmobile.com',
+      }).firestore();
+
+      // Unauthenticated cannot read
+      await assertFails(getDoc(doc(unauthDb, 'mobile_prices_public/pub_1')));
+
+      // Staff CAN read (get & list)
+      await assertSucceeds(getDoc(doc(staffDb, 'mobile_prices_public/pub_1')));
+      await assertSucceeds(getDocs(collection(staffDb, 'mobile_prices_public')));
+
+      // Staff DENIED create/update/delete
+      await assertFails(setDoc(doc(staffDb, 'mobile_prices_public/pub_staff_new'), {
+        id: 'pub_staff_new',
+        itemModel: 'Staff Tamper Model',
+        mopOldPrice: 1000,
+        updatedAt: '2026-12-16T07:00:00Z',
+      }));
+      await assertFails(updateDoc(doc(staffDb, 'mobile_prices_public/pub_1'), {
+        mopOldPrice: 1,
+      }));
+      await assertFails(deleteDoc(doc(staffDb, 'mobile_prices_public/pub_1')));
+    });
+
+    it('114. Mobile Prices Public (mobile_prices_public): Writing nlcOldPrice or purchasePrice is DENIED even for Admin -> DENY', async () => {
+      const adminDb = testEnv.authenticatedContext('admin_user', {
+        email: 'admin@parthmobile.com',
+        role: 'admin',
+      }).firestore();
+
+      // Admin CAN write valid MOP-only projection (itemModel + null mopOldPrice)
+      await assertSucceeds(setDoc(doc(adminDb, 'mobile_prices_public/pub_admin_1'), {
+        id: 'pub_admin_1',
+        itemModel: 'OnePlus 13 12GB/256GB',
+        mopOldPrice: null,
+        sellingPrice: 69999,
+        inStock: true,
+        updatedAt: '2026-12-16T07:00:00Z',
+      }));
+
+      // Admin CAN write valid MOP-only projection using brand + model
+      await assertSucceeds(setDoc(doc(adminDb, 'mobile_prices_public/pub_admin_2'), {
+        id: 'pub_admin_2',
+        brand: 'Apple',
+        model: 'iPhone 16',
+        ram: '8GB',
+        storage: '128GB',
+        mopOldPrice: 79900,
+        sellingPrice: null,
+        updatedAt: '2026-12-16T07:00:00Z',
+      }));
+
+      // Admin DENIED writing nlcOldPrice into mobile_prices_public on create
+      await assertFails(setDoc(doc(adminDb, 'mobile_prices_public/pub_leak_nlc'), {
+        id: 'pub_leak_nlc',
+        itemModel: 'Leaked NLC Device',
+        mopOldPrice: 50000,
+        nlcOldPrice: 42000,
+        updatedAt: '2026-12-16T07:00:00Z',
+      }));
+
+      // Admin DENIED writing purchasePrice into mobile_prices_public on create
+      await assertFails(setDoc(doc(adminDb, 'mobile_prices_public/pub_leak_purchase'), {
+        id: 'pub_leak_purchase',
+        brand: 'Apple',
+        model: 'iPhone 16',
+        purchasePrice: 65000,
+        sellingPrice: 79900,
+        updatedAt: '2026-12-16T07:00:00Z',
+      }));
+
+      // Admin DENIED adding nlcOldPrice on update
+      await assertFails(updateDoc(doc(adminDb, 'mobile_prices_public/pub_admin_1'), {
+        nlcOldPrice: 61000,
+      }));
+
+      // Admin DENIED adding purchasePrice on update
+      await assertFails(updateDoc(doc(adminDb, 'mobile_prices_public/pub_admin_1'), {
+        purchasePrice: 61000,
+      }));
+
+      // Admin DENIED mutating id on update
+      await assertFails(updateDoc(doc(adminDb, 'mobile_prices_public/pub_admin_1'), {
+        id: 'different_id',
+      }));
+
+      // Admin CAN read mobile_prices_public (get & list)
+      await assertSucceeds(getDoc(doc(adminDb, 'mobile_prices_public/pub_admin_1')));
+      await assertSucceeds(getDocs(collection(adminDb, 'mobile_prices_public')));
+
+      // Admin CAN delete mobile_prices_public
+      await assertSucceeds(deleteDoc(doc(adminDb, 'mobile_prices_public/pub_admin_1')));
+    });
+
+    it('115. Mobile Prices & Mobile Prices Public: Hardened read access matrix (active staff/admin vs inactive, pending, no-doc, unauthorized role, unauth)', async () => {
+      await testEnv.withSecurityRulesDisabled(async (ctx: any) => {
+        const db = ctx.firestore();
+
+        await setDoc(doc(db, 'mobile_prices/price_matrix_1'), {
+          id: 'price_matrix_1',
+          itemModel: 'Samsung Galaxy S25 Ultra 256GB',
+          mopOldPrice: 129999,
+          nlcOldPrice: 112000,
+          inStock: true,
+          updatedAt: '2026-12-16T07:00:00Z',
+          priceHistory: [],
+        });
+
+        await setDoc(doc(db, 'mobile_prices_public/pub_matrix_1'), {
+          id: 'pub_matrix_1',
+          itemModel: 'Samsung Galaxy S25 Ultra 256GB',
+          mopOldPrice: 129999,
+          inStock: true,
+          updatedAt: '2026-12-16T07:00:00Z',
+        });
+
+        // Inactive approved staff (isActive: false)
+        await setDoc(doc(db, 'users/staff_inactive_approved'), {
+          id: 'staff_inactive_approved',
+          name: 'Inactive Staff',
+          email: 'inactive_staff@parthmobile.com',
+          phone: '9876543220',
+          role: 'staff',
+          designation: 'Sales Executive',
+          joinedDate: '2026-03-01',
+          basicSalary: 20000,
+          monthlyTarget: 200000,
+          isActive: false,
+          registrationStatus: 'approved',
+        });
+
+        // Pending staff even if isActive were true
+        await setDoc(doc(db, 'users/staff_pending_active'), {
+          id: 'staff_pending_active',
+          name: 'Pending Active Staff',
+          email: 'pending_active@parthmobile.com',
+          phone: '9876543221',
+          role: 'staff',
+          designation: 'Sales Executive',
+          joinedDate: '2026-12-01',
+          basicSalary: 0,
+          monthlyTarget: 0,
+          isActive: true,
+          registrationStatus: 'pending',
+        });
+
+        // Authenticated user with unauthorized role
+        await setDoc(doc(db, 'users/unauthorized_role_user'), {
+          id: 'unauthorized_role_user',
+          name: 'Unauthorized Role User',
+          email: 'guest@parthmobile.com',
+          phone: '9876543222',
+          role: 'customer',
+          designation: 'Customer',
+          joinedDate: '2026-12-01',
+          basicSalary: 0,
+          monthlyTarget: 0,
+          isActive: true,
+          registrationStatus: 'approved',
+        });
+      });
+
+      const activeStaffDb = testEnv.authenticatedContext('staff_ramesh', {
+        email: 'ramesh@parthmobile.com',
+      }).firestore();
+      const activeAdminDb = testEnv.authenticatedContext('admin_user', {
+        email: 'admin@parthmobile.com',
+        role: 'admin',
+      }).firestore();
+      const inactiveStaffDb = testEnv.authenticatedContext('staff_inactive_approved', {
+        email: 'inactive_staff@parthmobile.com',
+      }).firestore();
+      const pendingStaffDb = testEnv.authenticatedContext('staff_pending', {
+        email: 'pending@parthmobile.com',
+      }).firestore();
+      const pendingActiveStaffDb = testEnv.authenticatedContext('staff_pending_active', {
+        email: 'pending_active@parthmobile.com',
+      }).firestore();
+      const noDocUserDb = testEnv.authenticatedContext('no_doc_user', {
+        email: 'nodoc@parthmobile.com',
+      }).firestore();
+      const unauthorizedRoleDb = testEnv.authenticatedContext('unauthorized_role_user', {
+        email: 'guest@parthmobile.com',
+      }).firestore();
+      const unauthDb = testEnv.unauthenticatedContext().firestore();
+
+      // 1. Active approved Staff CAN read mobile_prices_public, CANNOT read/write mobile_prices
+      await assertSucceeds(getDoc(doc(activeStaffDb, 'mobile_prices_public/pub_matrix_1')));
+      await assertSucceeds(getDocs(collection(activeStaffDb, 'mobile_prices_public')));
+      await assertFails(getDoc(doc(activeStaffDb, 'mobile_prices/price_matrix_1')));
+      await assertFails(getDocs(collection(activeStaffDb, 'mobile_prices')));
+      await assertFails(setDoc(doc(activeStaffDb, 'mobile_prices/price_staff_denied'), {
+        id: 'price_staff_denied',
+        itemModel: 'Denied Model',
+        mopOldPrice: 10000,
+        nlcOldPrice: 9000,
+        updatedAt: '2026-12-16T07:00:00Z',
+        priceHistory: [],
+      }));
+
+      // 2. Active Admin CAN read/write mobile_prices and mobile_prices_public
+      await assertSucceeds(getDoc(doc(activeAdminDb, 'mobile_prices/price_matrix_1')));
+      await assertSucceeds(getDocs(collection(activeAdminDb, 'mobile_prices')));
+      await assertSucceeds(getDoc(doc(activeAdminDb, 'mobile_prices_public/pub_matrix_1')));
+      await assertSucceeds(getDocs(collection(activeAdminDb, 'mobile_prices_public')));
+      await assertSucceeds(updateDoc(doc(activeAdminDb, 'mobile_prices/price_matrix_1'), {
+        mopOldPrice: 128999,
+        updatedAt: '2026-12-16T07:10:00Z',
+      }));
+      await assertSucceeds(updateDoc(doc(activeAdminDb, 'mobile_prices_public/pub_matrix_1'), {
+        mopOldPrice: 128999,
+        updatedAt: '2026-12-16T07:10:00Z',
+      }));
+
+      // 3. Inactive Staff is DENIED read on mobile_prices_public and mobile_prices
+      await assertFails(getDoc(doc(inactiveStaffDb, 'mobile_prices_public/pub_matrix_1')));
+      await assertFails(getDocs(collection(inactiveStaffDb, 'mobile_prices_public')));
+      await assertFails(getDoc(doc(inactiveStaffDb, 'mobile_prices/price_matrix_1')));
+      await assertFails(getDocs(collection(inactiveStaffDb, 'mobile_prices')));
+
+      // 4. Pending registration Staff is DENIED read on mobile_prices_public and mobile_prices
+      await assertFails(getDoc(doc(pendingStaffDb, 'mobile_prices_public/pub_matrix_1')));
+      await assertFails(getDocs(collection(pendingStaffDb, 'mobile_prices_public')));
+      await assertFails(getDoc(doc(pendingStaffDb, 'mobile_prices/price_matrix_1')));
+      await assertFails(getDocs(collection(pendingStaffDb, 'mobile_prices')));
+      await assertFails(getDoc(doc(pendingActiveStaffDb, 'mobile_prices_public/pub_matrix_1')));
+      await assertFails(getDocs(collection(pendingActiveStaffDb, 'mobile_prices_public')));
+      await assertFails(getDoc(doc(pendingActiveStaffDb, 'mobile_prices/price_matrix_1')));
+      await assertFails(getDocs(collection(pendingActiveStaffDb, 'mobile_prices')));
+
+      // 5. Authenticated user with no users/{uid} document is DENIED read on mobile_prices_public and mobile_prices
+      await assertFails(getDoc(doc(noDocUserDb, 'mobile_prices_public/pub_matrix_1')));
+      await assertFails(getDocs(collection(noDocUserDb, 'mobile_prices_public')));
+      await assertFails(getDoc(doc(noDocUserDb, 'mobile_prices/price_matrix_1')));
+      await assertFails(getDocs(collection(noDocUserDb, 'mobile_prices')));
+
+      // 6. Authenticated user with unauthorized role is DENIED read on mobile_prices_public and mobile_prices
+      await assertFails(getDoc(doc(unauthorizedRoleDb, 'mobile_prices_public/pub_matrix_1')));
+      await assertFails(getDocs(collection(unauthorizedRoleDb, 'mobile_prices_public')));
+      await assertFails(getDoc(doc(unauthorizedRoleDb, 'mobile_prices/price_matrix_1')));
+      await assertFails(getDocs(collection(unauthorizedRoleDb, 'mobile_prices')));
+
+      // 7. Unauthenticated user is DENIED read on mobile_prices_public and mobile_prices
+      await assertFails(getDoc(doc(unauthDb, 'mobile_prices_public/pub_matrix_1')));
+      await assertFails(getDocs(collection(unauthDb, 'mobile_prices_public')));
+      await assertFails(getDoc(doc(unauthDb, 'mobile_prices/price_matrix_1')));
+      await assertFails(getDocs(collection(unauthDb, 'mobile_prices')));
+    });
   });
 });

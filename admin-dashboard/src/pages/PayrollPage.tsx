@@ -26,12 +26,13 @@ import {
   ExportDropdown,
   TablePagination,
   RefreshButton,
+  ISTDateInput,
 } from '../components/common';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { User as StaffUser, SalarySlip, SalesTarget, Branch } from '../types';
 import { NavigationParams } from '../utils/notificationRouter';
-import { getISTDateString, getISTMonthString } from '../utils/dateUtils';
+import { formatDateIST, getISTDateString, getISTMonthString } from '../utils/dateUtils';
 import { DEFAULT_PAGE_SIZE, paginateItems } from '../utils/pagination';
 import { calculateSalesIncentive, calculateNetPayable, getEffectiveSlipStatus, resolvePayableIncentive } from '../utils/payrollUtils';
 import { resolveBranchDetails } from '../utils/staffValidation';
@@ -539,7 +540,7 @@ export const PayrollPage: React.FC<PayrollPageProps> = ({ initialParams, onClear
         Slip_Status: status,
         Payment_Method: slip?.paymentMethod || '—',
         Transaction_Ref: slip?.transactionRef || slip?.paymentReference || '—',
-        Paid_Date: slip?.paidDate || slip?.paymentDate || '—',
+        Paid_Date: formatDateIST(slip?.paidDate || slip?.paymentDate),
       };
     });
   }, [filteredUsers, slips, targets, branches, selectedMonth]);
@@ -1059,12 +1060,10 @@ export const PayrollPage: React.FC<PayrollPageProps> = ({ initialParams, onClear
             </Select>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <Input
-                label="Payment Date"
-                type="date"
-                required
+              <ISTDateInput
+                label="Payment Date *"
                 value={paidDate}
-                onChange={e => setPaidDate(e.target.value)}
+                onChange={setPaidDate}
               />
               <Input
                 label="Transaction Ref / UTR #"

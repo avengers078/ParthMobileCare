@@ -25,7 +25,13 @@ import {
   ChevronDown,
 } from 'lucide-react';
 import { ApiService } from '../services/api';
-import { getISTDateString } from '../utils/dateUtils';
+import {
+  DateFilterState,
+  DEFAULT_DATE_FILTER_STATE,
+  formatDateIST,
+  getISTDateString,
+  matchesDateFilter,
+} from '../utils/dateUtils';
 import { CloudinaryService } from '../services/cloudinaryService';
 import {
   extractDeviceInspectionPhotos,
@@ -58,6 +64,7 @@ import {
   ExportDropdown,
   TablePagination,
   RefreshButton,
+  DateFilterBar,
 } from '../components/common';
 import { useAuth } from '../context/AuthContext';
 import { generateSaleInvoicePdf } from '../utils/exportUtils';
@@ -104,7 +111,8 @@ export const SecondHandPage: React.FC<SecondHandPageProps> = ({ initialParams, o
   const [statusFilter, setStatusFilter] = useState<'all' | 'in_stock' | 'sold'>('all');
   const [kycFilter, setKycFilter] = useState<'all' | 'complete' | 'incomplete'>('all');
   const [inspectionFilter, setInspectionFilter] = useState<'all' | 'complete' | 'incomplete'>('all');
-  const [dateFilter, setDateFilter] = useState<'all' | 'today' | '7d' | '30d'>('all');
+  const [dateFilter, setDateFilter] = useState<DateFilterState>(DEFAULT_DATE_FILTER_STATE);
+  const [saleDateFilter, setSaleDateFilter] = useState<DateFilterState>(DEFAULT_DATE_FILTER_STATE);
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
 
@@ -686,6 +694,7 @@ export const SecondHandPage: React.FC<SecondHandPageProps> = ({ initialParams, o
     const q = search.toLowerCase().trim();
     return sales
       .filter((s) => {
+        if (!matchesDateFilter(s.saleDate, saleDateFilter)) return false;
         if (!q) return true;
         const linked = linkSaleToPurchase(s, enrichedPurchases);
         return (
@@ -699,7 +708,7 @@ export const SecondHandPage: React.FC<SecondHandPageProps> = ({ initialParams, o
         );
       })
       .sort((a, b) => String(b.saleDate || b.id || '').localeCompare(String(a.saleDate || a.id || '')));
-  }, [sales, search, enrichedPurchases]);
+  }, [sales, search, enrichedPurchases, saleDateFilter]);
 
   const paginatedPurchases = useMemo(
     () => paginateItems(filteredPurchases, currentPage, pageSize),
@@ -725,7 +734,7 @@ export const SecondHandPage: React.FC<SecondHandPageProps> = ({ initialParams, o
         IMEI_Masked: item.maskedImei,
         Condition: p.condition || 'Good',
         Purchase_Amount: p.purchaseAmount,
-        Purchase_Date: p.purchaseDate,
+        Purchase_Date: formatDateIST(p.purchaseDate),
         Inspection_Photos: `${item.inspectionPhotoCount}/4`,
         KYC_Status: item.kycStatusLabel,
         Masked_Aadhaar: maskAadhaar(item.kyc?.rawAadhaarNumber || item.kyc?.aadhaarNumber || p.aadhaarNumber),
@@ -751,7 +760,7 @@ export const SecondHandPage: React.FC<SecondHandPageProps> = ({ initialParams, o
         Margin_Percent: `${s.marginPercent}%`,
         Payment_Method: s.paymentMethod,
         Warranty_Months: s.warrantyMonths,
-        Sale_Date: s.saleDate,
+        Sale_Date: formatDateIST(s.saleDate),
         Staff_Name: s.soldByStaffName,
       };
     });
@@ -996,25 +1005,7 @@ export const SecondHandPage: React.FC<SecondHandPageProps> = ({ initialParams, o
                 <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400" />
               </div>
 
-              <div className="relative inline-flex items-center">
-                <select
-                  aria-label="Filter by purchase date"
-                  value={dateFilter}
-                  onChange={(e) => {
-                    setDateFilter(e.target.value as any);
-                    setCurrentPage(1);
-                  }}
-                  className="appearance-none pl-3 pr-8 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-[#194D9C] cursor-pointer"
-                >
-                  <option value="all">All Dates</option>
-                  <option value="today">Today</option>
-                  <option value="7d">Last 7 Days</option>
-                  <option value="30d">Last 30 Days</option>
-                </select>
-                <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400" />
-              </div>
-
-              {(statusFilter !== 'all' || kycFilter !== 'all' || inspectionFilter !== 'all' || dateFilter !== 'all' || search) && (
+              {(statusFilter !== 'all' || kycFilter !== 'all' || inspectionFilter !== 'all' || dateFilter.mode !== 'all' || search) && (
                 <button
                   type="button"
                   onClick={() => {
@@ -1022,7 +1013,7 @@ export const SecondHandPage: React.FC<SecondHandPageProps> = ({ initialParams, o
                     setStatusFilter('all');
                     setKycFilter('all');
                     setInspectionFilter('all');
-                    setDateFilter('all');
+                    setDateFilter(DEFAULT_DATE_FILTER_STATE);
                     setCurrentPage(1);
                   }}
                   className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-brand-600 dark:text-blue-400 hover:bg-slate-100 dark:hover:bg-slate-800"
@@ -1030,6 +1021,41 @@ export const SecondHandPage: React.FC<SecondHandPageProps> = ({ initialParams, o
                   Clear filters
                 </button>
               )}
+
+              <div className="w-full pt-2 border-t border-slate-100 dark:border-slate-800">
+                <DateFilterBar
+                  label="Purchase Date"
+                  value={dateFilter}
+                  onChange={(next) => {
+                    setDateFilter(next);
+                    setCurrentPage(1);
+                  }}
+                  presets={['all', 'today', 'yesterday', 'week', 'month', 'last_7_days', 'last_30_days']}
+                  allowSingleDay
+                  allowCustomRange
+                  showReset
+                  compact
+                  allDatesHint="All purchase dates (IST)"
+                />
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'sales' && (
+            <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
+              <DateFilterBar
+                label="Sale Date"
+                value={saleDateFilter}
+                onChange={(next) => {
+                  setSaleDateFilter(next);
+                  setCurrentPage(1);
+                }}
+                presets={['all', 'today', 'yesterday', 'week', 'month']}
+                allowCustomRange
+                showReset
+                compact
+                allDatesHint="All sale dates (IST)"
+              />
             </div>
           )}
         </div>
@@ -1095,7 +1121,7 @@ export const SecondHandPage: React.FC<SecondHandPageProps> = ({ initialParams, o
                         ₹{p.purchaseAmount.toLocaleString('en-IN')}
                       </td>
                       <td className="py-3.5 px-4 text-slate-600 dark:text-slate-300">
-                        {p.purchaseDate}
+                        {formatDateIST(p.purchaseDate)}
                       </td>
                       <td className="py-3.5 px-4">
                         <div className="flex flex-col gap-1 items-start">
@@ -1231,7 +1257,7 @@ export const SecondHandPage: React.FC<SecondHandPageProps> = ({ initialParams, o
                       </Badge>
                     </td>
                     <td className="py-3.5 px-4 text-slate-600 dark:text-slate-300">
-                      {s.saleDate}
+                      {formatDateIST(s.saleDate)}
                     </td>
                     <td className="py-3.5 px-4 text-right whitespace-nowrap sticky right-0 bg-white dark:bg-[#0F192C] z-10 shadow-[-6px_0_10px_-4px_rgba(0,0,0,0.08)]">
                       <div className="inline-flex items-center justify-end gap-1">

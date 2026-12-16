@@ -29,26 +29,24 @@ import {
   ExportDropdown,
   TablePagination,
   RefreshButton,
+  ISTDateInput,
 } from '../components/common';
 import { useAuth } from '../context/AuthContext';
 import { AttendanceRecord, User, AttendanceStatus } from '../types';
 import { NavigationParams } from '../utils/notificationRouter';
 import { getFriendlyAdminErrorMessage } from '../utils/errorHandler';
-import { getISTDateString } from '../utils/dateUtils';
+import { formatDateIST, getISTDateString, shiftISTDateString, validateDateRange } from '../utils/dateUtils';
 import { DEFAULT_PAGE_SIZE, paginateItems } from '../utils/pagination';
 
 export function formatLocalDate(date: Date = new Date()): string {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, '0');
-  const day = String(date.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
+  return getISTDateString(date);
 }
 
 export function getAttendanceQuickPresetRange(
   type: 'all' | 'today' | 'yesterday' | 'week' | 'month',
   referenceDate: Date = new Date()
 ): { dateMode: 'single' | 'range' | 'all'; selectedDate?: string; startDate?: string; endDate?: string } {
-  const todayStr = formatLocalDate(referenceDate);
+  const todayStr = getISTDateString(referenceDate);
   if (type === 'all') {
     return { dateMode: 'all' };
   }
@@ -56,17 +54,15 @@ export function getAttendanceQuickPresetRange(
     return { dateMode: 'single', selectedDate: todayStr };
   }
   if (type === 'yesterday') {
-    const yesterday = new Date(referenceDate.getFullYear(), referenceDate.getMonth(), referenceDate.getDate() - 1);
-    return { dateMode: 'single', selectedDate: formatLocalDate(yesterday) };
+    return { dateMode: 'single', selectedDate: shiftISTDateString(todayStr, -1) };
   }
   if (type === 'week') {
-    const dayOfWeek = referenceDate.getDay();
-    const diffToMonday = referenceDate.getDate() - dayOfWeek + (dayOfWeek === 0 ? -6 : 1);
-    const monday = new Date(referenceDate.getFullYear(), referenceDate.getMonth(), diffToMonday);
-    return { dateMode: 'range', startDate: formatLocalDate(monday), endDate: todayStr };
+    const [y, m, d] = todayStr.split('-').map(Number);
+    const dayOfWeek = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+    const diffToMonday = dayOfWeek === 0 ? -6 : 1 - dayOfWeek;
+    return { dateMode: 'range', startDate: shiftISTDateString(todayStr, diffToMonday), endDate: todayStr };
   }
-  const firstDay = new Date(referenceDate.getFullYear(), referenceDate.getMonth(), 1);
-  return { dateMode: 'range', startDate: formatLocalDate(firstDay), endDate: todayStr };
+  return { dateMode: 'range', startDate: `${todayStr.slice(0, 7)}-01`, endDate: todayStr };
 }
 
 export function resolveActiveAttendancePreset(params: {
@@ -265,12 +261,18 @@ export const AttendancePage: React.FC<AttendancePageProps> = ({ initialParams, o
     }
   };
 
+  const dateRangeError = useMemo(() => {
+    if (dateMode !== 'range') return null;
+    return validateDateRange(startDate, endDate).error ?? null;
+  }, [dateMode, startDate, endDate]);
+
   const filtered = useMemo(() => {
     return records.filter(r => {
       let matchDate = true;
       if (dateMode === 'single') {
         matchDate = !selectedDate || r.date === selectedDate;
       } else if (dateMode === 'range') {
+        if (dateRangeError) return false;
         if (startDate && r.date < startDate) matchDate = false;
         if (endDate && r.date > endDate) matchDate = false;
       }
@@ -302,7 +304,7 @@ export const AttendancePage: React.FC<AttendancePageProps> = ({ initialParams, o
     return filtered.map(r => ({
       Staff_Name: r.userName,
       Staff_ID: r.userId,
-      Date: r.date,
+      Date: formatDateIST(r.date),
       Status: r.status.toUpperCase(),
       Punch_In: r.punchInTime || '—',
       Punch_In_Distance: r.punchInCoords ? `${r.punchInCoords.distanceMeters}m` : '—',
@@ -440,36 +442,44 @@ export const AttendancePage: React.FC<AttendancePageProps> = ({ initialParams, o
                     <span className="text-xs text-slate-500 dark:text-[#94A3B8]">Showing attendance records across all dates</span>
                   </div>
                 ) : dateMode === 'single' ? (
-                  <input
-                    type="date"
+                  <ISTDateInput
+                    className="flex-1 w-full min-w-0"
+                    ariaLabel="Attendance single date"
                     value={selectedDate}
-                    onChange={e => {
-                      setSelectedDate(e.target.value);
+                    onChange={iso => {
+                      setSelectedDate(iso);
                       setCurrentPage(1);
                     }}
-                    className="flex-1 w-full min-w-0 h-10 rounded-xl border border-slate-200 dark:border-[#24344D] bg-white dark:bg-[#0D1729] text-xs px-3 text-slate-900 dark:text-[#E8EEF8] focus:outline-none focus:ring-2 focus:ring-brand-500/20"
                   />
                 ) : (
-                  <div className="flex-1 w-full min-w-0 flex items-center gap-1.5">
-                    <input
-                      type="date"
-                      value={startDate}
-                      onChange={e => {
-                        setStartDate(e.target.value);
-                        setCurrentPage(1);
-                      }}
-                      className="w-1/2 min-w-0 h-10 rounded-xl border border-slate-200 dark:border-[#24344D] bg-white dark:bg-[#0D1729] text-xs px-2 text-slate-900 dark:text-[#E8EEF8] focus:outline-none focus:ring-2 focus:ring-brand-500/20"
-                    />
-                    <span className="text-slate-400 dark:text-[#71839D] text-xs shrink-0">–</span>
-                    <input
-                      type="date"
-                      value={endDate}
-                      onChange={e => {
-                        setEndDate(e.target.value);
-                        setCurrentPage(1);
-                      }}
-                      className="w-1/2 min-w-0 h-10 rounded-xl border border-slate-200 dark:border-[#24344D] bg-white dark:bg-[#0D1729] text-xs px-2 text-slate-900 dark:text-[#E8EEF8] focus:outline-none focus:ring-2 focus:ring-brand-500/20"
-                    />
+                  <div className="flex-1 w-full min-w-0 space-y-1">
+                    <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-1.5">
+                      <ISTDateInput
+                        ariaLabel="Attendance start date"
+                        value={startDate}
+                        onChange={iso => {
+                          setStartDate(iso);
+                          setCurrentPage(1);
+                        }}
+                        invalid={Boolean(dateRangeError)}
+                      />
+                      <span className="text-slate-400 dark:text-[#71839D] text-xs shrink-0">–</span>
+                      <ISTDateInput
+                        ariaLabel="Attendance end date"
+                        value={endDate}
+                        min={startDate || undefined}
+                        onChange={iso => {
+                          setEndDate(iso);
+                          setCurrentPage(1);
+                        }}
+                        invalid={Boolean(dateRangeError)}
+                      />
+                    </div>
+                    {dateRangeError && (
+                      <p className="text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                        {dateRangeError}
+                      </p>
+                    )}
                   </div>
                 )}
               </div>
@@ -587,7 +597,7 @@ export const AttendancePage: React.FC<AttendancePageProps> = ({ initialParams, o
                       <span className="text-[10px] text-slate-400 font-mono">{rec.userId}</span>
                     </td>
                     <td className="py-3.5 px-4 text-slate-700 dark:text-slate-300 font-medium">
-                      {rec.date}
+                      {formatDateIST(rec.date)}
                     </td>
                     <td className="py-3.5 px-4 text-slate-600 dark:text-slate-300">
                       <div className="flex items-center space-x-1.5 font-semibold text-slate-800 dark:text-slate-200">
@@ -702,7 +712,7 @@ export const AttendancePage: React.FC<AttendancePageProps> = ({ initialParams, o
         subtitle={
           selectedRecord && (
             <span>
-              Modifying shift record for <strong className="text-slate-800 dark:text-white">{selectedRecord.userName}</strong> on {selectedRecord.date}
+              Modifying shift record for <strong className="text-slate-800 dark:text-white">{selectedRecord.userName}</strong> on {formatDateIST(selectedRecord.date)}
             </span>
           )
         }

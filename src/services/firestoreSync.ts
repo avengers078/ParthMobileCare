@@ -6,6 +6,7 @@ export const FIRESTORE_COLLECTIONS = {
   ATTENDANCE: 'attendance',
   LEADS: 'leads',
   MOBILE_PRICES: 'mobile_prices',
+  MOBILE_PRICES_PUBLIC: 'mobile_prices_public',
   SECOND_HAND_PURCHASES: 'second_hand_purchases',
   SECOND_HAND_SALES: 'second_hand_sales',
   SALES_TARGETS: 'sales_targets',
@@ -575,11 +576,13 @@ export class FirestoreSyncService {
   /**
    * Pull collection from cloud and merge into local AsyncStorage
    */
-  static async pullCollectionAndMerge(collectionName: string): Promise<number> {
+  static async pullCollectionAndMerge(collectionName: string, pruneDeleted: boolean = false): Promise<number> {
     try {
       const remote = await this.fetchCollection<any>(collectionName);
-      if (!remote || remote.length === 0) return 0;
-      await StorageService.mergeCloudCollection(collectionName, remote);
+      if (!remote) return 0;
+      const shouldPrune = pruneDeleted || collectionName === FIRESTORE_COLLECTIONS.MOBILE_PRICES_PUBLIC;
+      if (remote.length === 0 && !shouldPrune) return 0;
+      await StorageService.mergeCloudCollection(collectionName, remote, shouldPrune);
       return remote.length;
     } catch (e) {
       console.warn(`[FirestoreSync] Pull merge error for ${collectionName}:`, e);
@@ -628,7 +631,7 @@ export class FirestoreSyncService {
     const isStaff = currentUser && currentUser.role !== 'admin';
     const collectionsToPull: string[] = [
       FIRESTORE_COLLECTIONS.SHOP_CONFIG,
-      FIRESTORE_COLLECTIONS.MOBILE_PRICES,
+      isStaff ? FIRESTORE_COLLECTIONS.MOBILE_PRICES_PUBLIC : FIRESTORE_COLLECTIONS.MOBILE_PRICES,
       FIRESTORE_COLLECTIONS.SECOND_HAND_PURCHASES,
       FIRESTORE_COLLECTIONS.SECOND_HAND_SALES,
     ];
@@ -747,18 +750,21 @@ export class FirestoreSyncService {
       }
       details[FIRESTORE_COLLECTIONS.LEADS] = leadCount;
 
-      // 4. Mobile Prices
-      const prices = await StorageService.getPriceList();
-      expectedCount += prices.length;
-      let priceCount = 0;
-      for (const p of prices) {
-        const ok = await this.syncDocument(FIRESTORE_COLLECTIONS.MOBILE_PRICES, p.id, p);
-        if (ok) {
-          syncedCount++;
-          priceCount++;
+      // 4. Mobile Prices (Admin-only write; Staff cannot write mobile_prices)
+      const activeUser = await StorageService.getCurrentUser().catch(() => null);
+      if (activeUser?.role === 'admin') {
+        const prices = await StorageService.getPriceList();
+        expectedCount += prices.length;
+        let priceCount = 0;
+        for (const p of prices) {
+          const ok = await this.syncDocument(FIRESTORE_COLLECTIONS.MOBILE_PRICES, p.id, p);
+          if (ok) {
+            syncedCount++;
+            priceCount++;
+          }
         }
+        details[FIRESTORE_COLLECTIONS.MOBILE_PRICES] = priceCount;
       }
-      details[FIRESTORE_COLLECTIONS.MOBILE_PRICES] = priceCount;
 
       // 5. Second Hand Purchases – sync ONLY inventory-safe parent fields
       const purchases = await StorageService.getPurchases();

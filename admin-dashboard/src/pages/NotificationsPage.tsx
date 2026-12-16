@@ -29,6 +29,14 @@ import {
 } from 'lucide-react';
 import { ApiService } from '../services/api';
 import {
+  DateFilterState,
+  DEFAULT_DATE_FILTER_STATE,
+  formatDateIST,
+  formatDateTimeIST,
+  getISTDateString,
+  matchesDateFilter,
+} from '../utils/dateUtils';
+import {
   Modal,
   Badge,
   EmptyState,
@@ -39,6 +47,8 @@ import {
   TablePagination,
   ConfirmDialog,
   RefreshButton,
+  DateFilterBar,
+  ISTDateInput,
 } from '../components/common';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
@@ -53,11 +63,7 @@ import {
 import { getFriendlyAdminErrorMessage } from '../utils/errorHandler';
 
 function getLocalTodayDateString(): string {
-  const now = new Date();
-  const yyyy = now.getFullYear();
-  const mm = String(now.getMonth() + 1).padStart(2, '0');
-  const dd = String(now.getDate()).padStart(2, '0');
-  return `${yyyy}-${mm}-${dd}`;
+  return getISTDateString();
 }
 
 export function isAnnouncementExpired(item: AppNotification): boolean {
@@ -576,17 +582,23 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({ onNavigate
   const isExpired = isAnnouncementExpired;
 
   // Filtering
+  const [historyDateFilter, setHistoryDateFilter] = useState<DateFilterState>(DEFAULT_DATE_FILTER_STATE);
+
   const filteredNotifications = useMemo(() => {
     return notifications.filter(n => {
       if (!matchesAlertCategory(n, filterType)) return false;
 
       if (filterType === 'announcement' && announcementSubFilter !== 'all') {
-        return matchesAnnouncementStatus(n, announcementSubFilter);
+        if (!matchesAnnouncementStatus(n, announcementSubFilter)) return false;
+      }
+
+      if (!matchesDateFilter(n.timestamp, historyDateFilter)) {
+        return false;
       }
 
       return true;
     });
-  }, [notifications, filterType, announcementSubFilter]);
+  }, [notifications, filterType, announcementSubFilter, historyDateFilter]);
 
   const paginatedNotifications = useMemo(
     () => paginateItems(filteredNotifications, currentPage, pageSize),
@@ -757,6 +769,23 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({ onNavigate
           })}
         </div>
 
+        {/* History Date Filter (Applies to history list only, never creation forms) */}
+        <div className="px-5 py-2.5 bg-slate-50/40 dark:bg-slate-900/30 border-b border-slate-100 dark:border-slate-800">
+          <DateFilterBar
+            label="History Date"
+            value={historyDateFilter}
+            onChange={(next) => {
+              setHistoryDateFilter(next);
+              setCurrentPage(1);
+            }}
+            presets={['all', 'today', 'last_7_days', 'month']}
+            allowCustomRange
+            showReset
+            compact
+            allDatesHint="All alert & announcement dates (IST)"
+          />
+        </div>
+
         {/* Announcement Sub-Filters (When viewing Announcements) */}
         {filterType === 'announcement' && (
           <div className="px-5 py-2 bg-slate-50/30 dark:bg-slate-900/20 flex items-center gap-2 overflow-x-auto text-[11px] border-b border-slate-100/60 dark:border-slate-800/60">
@@ -904,7 +933,7 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({ onNavigate
 
                       <div className="flex flex-wrap items-center gap-3 mt-1.5 text-[10px] text-slate-400 font-mono">
                         <span>
-                          {n.timestamp ? new Date(n.timestamp).toLocaleString('en-IN') : 'Recent'}
+                          {n.timestamp ? formatDateTimeIST(n.timestamp) : 'Recent'}
                         </span>
                         {n.authorName && (
                           <span className="text-slate-500 font-sans">
@@ -913,7 +942,7 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({ onNavigate
                         )}
                         {n.expiryDate && (
                           <span className={isExpired(n) ? 'text-rose-500 font-medium' : 'text-slate-500'}>
-                            Expires: {n.expiryDate}
+                            Expires: {formatDateIST(n.expiryDate)}
                           </span>
                         )}
                         {n.relatedId && (
@@ -1088,17 +1117,15 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({ onNavigate
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <Input
+            <ISTDateInput
               label="Start Date"
-              type="date"
               value={announcementStartDate}
-              onChange={e => setAnnouncementStartDate(e.target.value)}
+              onChange={setAnnouncementStartDate}
             />
-            <Input
+            <ISTDateInput
               label="Expiry Date (Optional)"
-              type="date"
               value={announcementExpiryDate}
-              onChange={e => setAnnouncementExpiryDate(e.target.value)}
+              onChange={setAnnouncementExpiryDate}
             />
           </div>
 
@@ -1215,7 +1242,7 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({ onNavigate
             <span>
               Published on{' '}
               {selectedAnnouncement.timestamp
-                ? new Date(selectedAnnouncement.timestamp).toLocaleString('en-IN')
+                ? formatDateTimeIST(selectedAnnouncement.timestamp)
                 : 'Recent'}
             </span>
           )
@@ -1257,7 +1284,7 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({ onNavigate
                 <div>
                   <span className="text-slate-400 block text-[10px]">EXPIRATION</span>
                   <span className="font-semibold text-slate-700 dark:text-slate-300">
-                    {selectedAnnouncement.expiryDate} {isExpired(selectedAnnouncement) ? '(Expired)' : ''}
+                    {formatDateIST(selectedAnnouncement.expiryDate)} {isExpired(selectedAnnouncement) ? '(Expired)' : ''}
                   </span>
                 </div>
               )}

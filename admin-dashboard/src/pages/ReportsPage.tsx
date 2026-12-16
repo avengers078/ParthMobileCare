@@ -15,6 +15,15 @@ import {
 import * as XLSX from 'xlsx';
 import { jsPDF } from 'jspdf';
 import { ApiService } from '../services/api';
+import {
+  DateFilterState,
+  formatDateIST,
+  formatDateTimeIST,
+  getISTDateString,
+  getISTQuickPresetRange,
+  matchesDateFilter,
+  resolveActiveDatePreset,
+} from '../utils/dateUtils';
 import { useToast } from '../context/ToastContext';
 import {
   Card,
@@ -24,6 +33,7 @@ import {
   Select,
   ExportDropdown,
   RefreshButton,
+  DateFilterBar,
 } from '../components/common';
 import {
   SecondHandSale,
@@ -60,11 +70,10 @@ export const ReportsPage: React.FC = () => {
   // Active Report Category Tab
   const [activeTab, setActiveTab] = useState<'sales' | 'leads' | 'attendance' | 'performance'>('sales');
 
-  // Date Scope Filters (local month)
-  const nowDate = new Date();
-  const currentMonth = `${nowDate.getFullYear()}-${String(nowDate.getMonth() + 1).padStart(2, '0')}`;
-  const [scope, setScope] = useState<'month' | 'all'>('month');
-  const [selectedMonth, setSelectedMonth] = useState<string>(currentMonth);
+  // Date Scope Filters (IST)
+  const [dateFilter, setDateFilter] = useState<DateFilterState>(() =>
+    getISTQuickPresetRange('month')
+  );
 
   const loadData = async (isManual = false) => {
     if (isManual && refreshing) return;
@@ -104,24 +113,36 @@ export const ReportsPage: React.FC = () => {
     loadData();
   }, []);
 
-  // Scoped Data
+  const activePreset = resolveActiveDatePreset(dateFilter, ['week', 'month', 'last_month', 'all']);
+
+  const periodLabel = useMemo(() => {
+    if (activePreset === 'all') return 'All Time';
+    if (activePreset === 'week') return 'This Week';
+    if (activePreset === 'month') return 'This Month';
+    if (activePreset === 'last_month') return 'Last Month';
+    return `${dateFilter.startDate || ''} to ${dateFilter.endDate || ''}`;
+  }, [activePreset, dateFilter.startDate, dateFilter.endDate]);
+
+  const periodFileSuffix = useMemo(() => {
+    if (activePreset === 'all') return 'AllTime';
+    if (dateFilter.startDate && dateFilter.endDate) {
+      return `${dateFilter.startDate}_to_${dateFilter.endDate}`;
+    }
+    return activePreset;
+  }, [activePreset, dateFilter.startDate, dateFilter.endDate]);
+
+  // Scoped Data (consistent IST period across Sales, Leads, Attendance, and Performance)
   const scopedSales = useMemo(() => {
-    return scope === 'month'
-      ? sales.filter(s => (s.saleDate || '').startsWith(selectedMonth))
-      : sales;
-  }, [sales, scope, selectedMonth]);
+    return sales.filter(s => matchesDateFilter(s.saleDate, dateFilter));
+  }, [sales, dateFilter]);
 
   const scopedLeads = useMemo(() => {
-    return scope === 'month'
-      ? leads.filter(l => (l.createdAt || '').startsWith(selectedMonth))
-      : leads;
-  }, [leads, scope, selectedMonth]);
+    return leads.filter(l => matchesDateFilter(l.createdAt, dateFilter));
+  }, [leads, dateFilter]);
 
   const scopedAttendance = useMemo(() => {
-    return scope === 'month'
-      ? attendance.filter(a => (a.date || '').startsWith(selectedMonth))
-      : attendance;
-  }, [attendance, scope, selectedMonth]);
+    return attendance.filter(a => matchesDateFilter(a.date, dateFilter));
+  }, [attendance, dateFilter]);
 
   // Aggregated Computations
   const totalRevenue = scopedSales.reduce((acc, s) => acc + (s.sellingAmount || 0), 0);
@@ -151,7 +172,7 @@ export const ReportsPage: React.FC = () => {
         Selling_Price: s.sellingAmount,
         Gross_Profit: s.profitAmount,
         Margin_Percent: `${s.marginPercent}%`,
-        Sale_Date: s.saleDate,
+        Sale_Date: formatDateIST(s.saleDate),
         Sold_By_Staff: s.soldByStaffName || 'Staff',
       }));
     } else if (activeTab === 'leads') {
@@ -161,13 +182,13 @@ export const ReportsPage: React.FC = () => {
         Interested_Model: `${l.interestedBrand} ${l.interestedModel}`,
         Budget: l.budget,
         Status: l.status.toUpperCase(),
-        Follow_Up_Date: l.followUpDate || '—',
-        Created_At: l.createdAt,
+        Follow_Up_Date: formatDateIST(l.followUpDate),
+        Created_At: formatDateTimeIST(l.createdAt),
       }));
     } else if (activeTab === 'attendance') {
       return scopedAttendance.map(a => ({
         Staff_Name: a.userName,
-        Date: a.date,
+        Date: formatDateIST(a.date),
         Punch_In: a.punchInTime || '—',
         Punch_Out: a.punchOutTime || '—',
         Status: a.status.toUpperCase(),
@@ -204,9 +225,9 @@ export const ReportsPage: React.FC = () => {
     doc.setFontSize(18);
     doc.text('PARTH MOBILE CARE', 14, 18);
     doc.setFontSize(10);
-    const scopeLabel = scope === 'month' ? `Monthly Report: ${selectedMonth}` : 'Cumulative All-Time Report';
+    const scopeLabel = `Period: ${periodLabel}`;
     doc.text(`Comprehensive Store Operations & Analytics — ${scopeLabel}`, 14, 26);
-    doc.text(`Generated: ${new Date().toLocaleDateString('en-IN')}`, 145, 26);
+    doc.text(`Generated: ${formatDateIST(getISTDateString())}`, 145, 26);
 
     doc.setTextColor(30, 41, 59);
     doc.setFontSize(12);
@@ -233,7 +254,7 @@ export const ReportsPage: React.FC = () => {
     doc.text(`Late Arrivals: ${latePunches}`, 14, 159);
     doc.text(`Total Working Hours: ${totalHoursWorked} hrs`, 14, 166);
 
-    const fileSuffix = scope === 'month' ? selectedMonth : 'AllTime';
+    const fileSuffix = periodFileSuffix;
     try {
       doc.save(`ParthMobileCare_StoreReport_${fileSuffix}.pdf`);
       showSuccess('Report downloaded successfully.');
@@ -259,7 +280,7 @@ export const ReportsPage: React.FC = () => {
           <div className="flex flex-wrap items-center gap-2.5">
             <ExportDropdown
               data={exportData}
-              filename={`ParthMobileCare_${activeTab}_Report_${scope === 'month' ? selectedMonth : 'AllTime'}`}
+              filename={`ParthMobileCare_${activeTab}_Report_${periodFileSuffix}`}
               sheetName={activeTab.toUpperCase()}
               disabled={exportData.length === 0}
             />
@@ -282,49 +303,17 @@ export const ReportsPage: React.FC = () => {
         </div>
 
         {/* Scope Selector Row */}
-        <div className="px-5 py-2.5 bg-slate-50/50 dark:bg-slate-800/40 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between flex-wrap gap-3 text-xs">
-          <div className="flex items-center space-x-2">
-            <Calendar className="w-4 h-4 text-brand-500 shrink-0" />
-            <span className="font-bold text-slate-700 dark:text-slate-300">Reporting Horizon:</span>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center space-x-1 bg-slate-100 dark:bg-[#0D1729] p-1 rounded-xl border border-transparent dark:border-[#24344D]">
-              <button
-                type="button"
-                aria-pressed={scope === 'month'}
-                onClick={() => setScope('month')}
-                className={`px-3 py-1 rounded-lg font-semibold whitespace-nowrap transition-all ${
-                  scope === 'month'
-                    ? 'bg-brand-500 text-white shadow-sm'
-                    : 'text-slate-600 hover:bg-white hover:text-slate-900 dark:text-[#94A3B8] dark:hover:bg-[#1C2A42] dark:hover:text-white'
-                }`}
-              >
-                Specific Month
-              </button>
-              <button
-                type="button"
-                aria-pressed={scope === 'all'}
-                onClick={() => setScope('all')}
-                className={`px-3 py-1 rounded-lg font-semibold whitespace-nowrap transition-all ${
-                  scope === 'all'
-                    ? 'bg-brand-500 text-white shadow-sm'
-                    : 'text-slate-600 hover:bg-white hover:text-slate-900 dark:text-[#94A3B8] dark:hover:bg-[#1C2A42] dark:hover:text-white'
-                }`}
-              >
-                All Time
-              </button>
-            </div>
-
-            {scope === 'month' && (
-              <input
-                type="month"
-                value={selectedMonth}
-                onChange={e => setSelectedMonth(e.target.value)}
-                className="px-3 py-1 text-xs bg-white dark:bg-[#0D1729] border border-slate-200 dark:border-[#24344D] rounded-xl font-bold text-slate-800 dark:text-[#E8EEF8]"
-              />
-            )}
-          </div>
+        <div className="px-5 py-3 bg-slate-50/50 dark:bg-slate-800/40 border-t border-slate-100 dark:border-slate-800">
+          <DateFilterBar
+            label="Reporting Horizon"
+            value={dateFilter}
+            onChange={setDateFilter}
+            presets={['week', 'month', 'last_month', 'all']}
+            allowCustomRange
+            showReset={false}
+            compact
+            allDatesHint="Showing cumulative all-time store analytics"
+          />
         </div>
       </Card>
 

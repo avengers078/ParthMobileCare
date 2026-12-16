@@ -1,6 +1,11 @@
 import { extractDeviceInspectionPhotos } from '../utils/purchasePhotos';
 import { calculateSalesIncentive } from '../utils/payrollUtils';
 import {
+  buildStaffPublicPriceProjection,
+  formatOptionalINR,
+  resolveCatalogDisplayFields,
+} from '../utils/priceCatalogExcel';
+import {
   collection,
   doc,
   getDoc,
@@ -619,37 +624,156 @@ export class ApiService {
     });
   }
 
-  static async saveMobilePrice(item: MobilePriceItem, adminUser?: { id: string; name: string }): Promise<void> {
+  static async saveMobilePrice(
+    item: MobilePriceItem,
+    adminUser?: { id: string; name: string }
+  ): Promise<{
+    primaryCount: number;
+    publicSyncStatus: 'synced' | 'partial' | 'failed';
+    publicSyncedCount: number;
+    publicFailedIds: string[];
+    publicSyncErrorCode?: string;
+    publicSyncErrorMessage?: string;
+  }> {
+    const syncedAt = new Date().toISOString();
     const payload = cleanPayload({
       ...item,
-      _syncedAt: new Date().toISOString(),
+      _syncedAt: syncedAt,
     });
-    await setDoc(doc(db, FIRESTORE_COLLECTIONS.MOBILE_PRICES, item.id), payload, { merge: true });
+    const publicPayload = cleanPayload({
+      ...buildStaffPublicPriceProjection(item),
+      _syncedAt: syncedAt,
+    });
+
+    let publicSyncStatus: 'synced' | 'partial' | 'failed' = 'synced';
+    let publicSyncedCount = 1;
+    let publicFailedIds: string[] = [];
+    let publicSyncErrorCode: string | undefined;
+    let publicSyncErrorMessage: string | undefined;
+
+    try {
+      // Atomic batch when both mobile_prices and mobile_prices_public rules are active
+      const batch = writeBatch(db);
+      batch.set(doc(db, FIRESTORE_COLLECTIONS.MOBILE_PRICES, item.id), payload, { merge: true });
+      batch.set(doc(db, FIRESTORE_COLLECTIONS.MOBILE_PRICES_PUBLIC, item.id), publicPayload, { merge: true });
+      await batch.commit();
+    } catch (batchErr: any) {
+      // Primary Admin catalog write must succeed or throw directly
+      await setDoc(doc(db, FIRESTORE_COLLECTIONS.MOBILE_PRICES, item.id), payload, { merge: true });
+      try {
+        await setDoc(doc(db, FIRESTORE_COLLECTIONS.MOBILE_PRICES_PUBLIC, item.id), publicPayload, { merge: true });
+      } catch (pubErr: any) {
+        publicSyncStatus = 'failed';
+        publicSyncedCount = 0;
+        publicFailedIds = [item.id];
+        publicSyncErrorCode = pubErr?.code || batchErr?.code || 'sync-failed';
+        publicSyncErrorMessage =
+          pubErr?.message || batchErr?.message || 'Staff projection sync failed.';
+      }
+    }
+
     this.invalidateCache('prices');
 
     if (adminUser) {
+      const display = resolveCatalogDisplayFields(item);
       await this.logAdminAction({
         adminId: adminUser.id,
         adminName: adminUser.name,
         actionType: 'price_item_saved',
         targetRecordId: item.id,
-        targetRecordTitle: `${item.brand} ${item.model}`,
-        details: `Set selling price: ₹${item.sellingPrice}, purchase price: ₹${item.purchasePrice}`,
+        targetRecordTitle: display.itemModel,
+        details: `Set MOP: ${formatOptionalINR(display.mopOldPrice)}, NLC: ${formatOptionalINR(display.nlcOldPrice)} (Staff sync: ${publicSyncStatus})`,
       });
     }
+
+    return {
+      primaryCount: 1,
+      publicSyncStatus,
+      publicSyncedCount,
+      publicFailedIds,
+      publicSyncErrorCode,
+      publicSyncErrorMessage,
+    };
   }
 
-  static async saveBulkMobilePrices(items: MobilePriceItem[], adminUser?: { id: string; name: string }): Promise<number> {
-    let count = 0;
-    for (const item of items) {
-      const payload = cleanPayload({
-        ...item,
-        _syncedAt: new Date().toISOString(),
-      });
-      await setDoc(doc(db, FIRESTORE_COLLECTIONS.MOBILE_PRICES, item.id), payload, { merge: true });
-      count++;
+  static async saveBulkMobilePrices(
+    items: MobilePriceItem[],
+    adminUser?: { id: string; name: string }
+  ): Promise<{
+    primaryCount: number;
+    publicSyncStatus: 'synced' | 'partial' | 'failed';
+    publicSyncedCount: number;
+    publicFailedIds: string[];
+    publicSyncErrorCode?: string;
+    publicSyncErrorMessage?: string;
+  }> {
+    const syncedAt = new Date().toISOString();
+    let primaryCount = 0;
+    let publicSyncedCount = 0;
+    const publicFailedIds: string[] = [];
+    let publicSyncErrorCode: string | undefined;
+    let publicSyncErrorMessage: string | undefined;
+
+    const CHUNK_SIZE = 200; // 2 writes per item = 400 ops (< 500 Firestore batch limit)
+    for (let i = 0; i < items.length; i += CHUNK_SIZE) {
+      const chunk = items.slice(i, i + CHUNK_SIZE);
+      try {
+        const batch = writeBatch(db);
+        for (const item of chunk) {
+          const payload = cleanPayload({ ...item, _syncedAt: syncedAt });
+          const publicPayload = cleanPayload({
+            ...buildStaffPublicPriceProjection(item),
+            _syncedAt: syncedAt,
+          });
+          batch.set(doc(db, FIRESTORE_COLLECTIONS.MOBILE_PRICES, item.id), payload, { merge: true });
+          batch.set(doc(db, FIRESTORE_COLLECTIONS.MOBILE_PRICES_PUBLIC, item.id), publicPayload, { merge: true });
+        }
+        await batch.commit();
+        primaryCount += chunk.length;
+        publicSyncedCount += chunk.length;
+      } catch (batchErr: any) {
+        // Primary Admin catalog chunk must succeed or throw directly
+        const primaryBatch = writeBatch(db);
+        for (const item of chunk) {
+          primaryBatch.set(
+            doc(db, FIRESTORE_COLLECTIONS.MOBILE_PRICES, item.id),
+            cleanPayload({ ...item, _syncedAt: syncedAt }),
+            { merge: true }
+          );
+        }
+        await primaryBatch.commit();
+        primaryCount += chunk.length;
+
+        try {
+          const publicBatch = writeBatch(db);
+          for (const item of chunk) {
+            publicBatch.set(
+              doc(db, FIRESTORE_COLLECTIONS.MOBILE_PRICES_PUBLIC, item.id),
+              cleanPayload({ ...buildStaffPublicPriceProjection(item), _syncedAt: syncedAt }),
+              { merge: true }
+            );
+          }
+          await publicBatch.commit();
+          publicSyncedCount += chunk.length;
+        } catch (pubErr: any) {
+          for (const item of chunk) {
+            publicFailedIds.push(item.id);
+          }
+          publicSyncErrorCode = pubErr?.code || batchErr?.code || 'sync-failed';
+          publicSyncErrorMessage =
+            pubErr?.message || batchErr?.message || 'Staff projection bulk sync failed.';
+        }
+      }
     }
+
     this.invalidateCache('prices');
+
+    const publicSyncStatus: 'synced' | 'partial' | 'failed' =
+      publicFailedIds.length === 0
+        ? 'synced'
+        : publicSyncedCount > 0
+        ? 'partial'
+        : 'failed';
 
     if (adminUser) {
       await this.logAdminAction({
@@ -657,14 +781,56 @@ export class ApiService {
         adminName: adminUser.name,
         actionType: 'price_catalog_bulk_imported',
         targetRecordId: 'catalog_bulk',
-        details: `Imported ${count} price list entries via Excel/CSV`,
+        details: `Imported ${primaryCount} price list entries (Staff sync: ${publicSyncStatus}, ${publicSyncedCount}/${primaryCount})`,
       });
     }
-    return count;
+
+    return {
+      primaryCount,
+      publicSyncStatus,
+      publicSyncedCount,
+      publicFailedIds,
+      publicSyncErrorCode,
+      publicSyncErrorMessage,
+    };
   }
 
-  static async deleteMobilePrice(itemId: string, adminUser?: { id: string; name: string }): Promise<void> {
-    await deleteDoc(doc(db, FIRESTORE_COLLECTIONS.MOBILE_PRICES, itemId));
+  static async deleteMobilePrice(
+    itemId: string,
+    adminUser?: { id: string; name: string }
+  ): Promise<{
+    primaryCount: number;
+    publicSyncStatus: 'synced' | 'partial' | 'failed';
+    publicSyncedCount: number;
+    publicFailedIds: string[];
+    publicSyncErrorCode?: string;
+    publicSyncErrorMessage?: string;
+  }> {
+    let publicSyncStatus: 'synced' | 'partial' | 'failed' = 'synced';
+    let publicSyncedCount = 1;
+    let publicFailedIds: string[] = [];
+    let publicSyncErrorCode: string | undefined;
+    let publicSyncErrorMessage: string | undefined;
+
+    try {
+      const batch = writeBatch(db);
+      batch.delete(doc(db, FIRESTORE_COLLECTIONS.MOBILE_PRICES, itemId));
+      batch.delete(doc(db, FIRESTORE_COLLECTIONS.MOBILE_PRICES_PUBLIC, itemId));
+      await batch.commit();
+    } catch (batchErr: any) {
+      await deleteDoc(doc(db, FIRESTORE_COLLECTIONS.MOBILE_PRICES, itemId));
+      try {
+        await deleteDoc(doc(db, FIRESTORE_COLLECTIONS.MOBILE_PRICES_PUBLIC, itemId));
+      } catch (pubErr: any) {
+        publicSyncStatus = 'failed';
+        publicSyncedCount = 0;
+        publicFailedIds = [itemId];
+        publicSyncErrorCode = pubErr?.code || batchErr?.code || 'sync-failed';
+        publicSyncErrorMessage =
+          pubErr?.message || batchErr?.message || 'Staff projection delete sync failed.';
+      }
+    }
+
     this.invalidateCache('prices');
 
     if (adminUser) {
@@ -673,8 +839,137 @@ export class ApiService {
         adminName: adminUser.name,
         actionType: 'price_item_deleted',
         targetRecordId: itemId,
-        details: `Deleted catalog price entry ID: ${itemId}`,
+        details: `Deleted catalog price entry ID: ${itemId} (Staff sync: ${publicSyncStatus})`,
       });
+    }
+
+    return {
+      primaryCount: 1,
+      publicSyncStatus,
+      publicSyncedCount,
+      publicFailedIds,
+      publicSyncErrorCode,
+      publicSyncErrorMessage,
+    };
+  }
+
+  /**
+   * Idempotent retry/reconciliation for Staff-safe mobile_prices_public projection.
+   * Uses deterministic document IDs so retries never create duplicate products.
+   */
+  static async reconcilePublicPriceCatalog(
+    items: MobilePriceItem[],
+    deletedIds: string[] = []
+  ): Promise<{
+    publicSyncedCount: number;
+    publicFailedIds: string[];
+    publicSyncErrorCode?: string;
+    publicSyncErrorMessage?: string;
+  }> {
+    const syncedAt = new Date().toISOString();
+    let publicSyncedCount = 0;
+    const publicFailedIds: string[] = [];
+    let publicSyncErrorCode: string | undefined;
+    let publicSyncErrorMessage: string | undefined;
+
+    for (const item of items) {
+      try {
+        const publicPayload = cleanPayload({
+          ...buildStaffPublicPriceProjection(item),
+          _syncedAt: syncedAt,
+        });
+        await setDoc(doc(db, FIRESTORE_COLLECTIONS.MOBILE_PRICES_PUBLIC, item.id), publicPayload, {
+          merge: true,
+        });
+        publicSyncedCount++;
+      } catch (err: any) {
+        publicFailedIds.push(item.id);
+        publicSyncErrorCode = err?.code || 'sync-failed';
+        publicSyncErrorMessage = err?.message || 'Staff projection sync failed.';
+      }
+    }
+
+    for (const id of deletedIds) {
+      try {
+        await deleteDoc(doc(db, FIRESTORE_COLLECTIONS.MOBILE_PRICES_PUBLIC, id));
+        publicSyncedCount++;
+      } catch (err: any) {
+        publicFailedIds.push(id);
+        publicSyncErrorCode = err?.code || 'sync-failed';
+        publicSyncErrorMessage = err?.message || 'Staff projection delete sync failed.';
+      }
+    }
+
+    return {
+      publicSyncedCount,
+      publicFailedIds,
+      publicSyncErrorCode,
+      publicSyncErrorMessage,
+    };
+  }
+
+  /**
+   * Read-only dry-run audit comparing mobile_prices (Admin) against mobile_prices_public (Staff projection).
+   * Enables reload-safe reconciliation without duplicating records.
+   */
+  static async getPublicPriceCatalogDiff(adminPrices?: MobilePriceItem[]): Promise<{
+    accessible: boolean;
+    errorCode?: string;
+    primaryCount: number;
+    publicCount: number;
+    missingPublicItems: MobilePriceItem[];
+    outdatedPublicItems: MobilePriceItem[];
+    orphanedPublicIds: string[];
+  }> {
+    const primary = adminPrices ?? (await this.getMobilePrices(true));
+    try {
+      const baseQ = query(collection(db, FIRESTORE_COLLECTIONS.MOBILE_PRICES_PUBLIC), orderBy(documentId()));
+      const publicDocs = await this.fetchAllPaginated<Record<string, any>>(baseQ, 500, (id, data) => ({ ...data, id }));
+      const publicMap = new Map<string, Record<string, any>>(publicDocs.map(d => [d.id, d]));
+      const primaryIds = new Set(primary.map(p => p.id));
+
+      const missingPublicItems: MobilePriceItem[] = [];
+      const outdatedPublicItems: MobilePriceItem[] = [];
+
+      for (const item of primary) {
+        const pub = publicMap.get(item.id);
+        if (!pub) {
+          missingPublicItems.push(item);
+          continue;
+        }
+        const expected = buildStaffPublicPriceProjection(item);
+        const pubMop = pub.mopOldPrice !== undefined ? pub.mopOldPrice : (pub.sellingPrice ?? null);
+        const hasConfidentialLeak = 'nlcOldPrice' in pub || 'purchasePrice' in pub || 'priceHistory' in pub;
+        if (
+          hasConfidentialLeak ||
+          pub.itemModel !== expected.itemModel ||
+          pubMop !== expected.mopOldPrice ||
+          (pub.inStock ?? true) !== (expected.inStock ?? true)
+        ) {
+          outdatedPublicItems.push(item);
+        }
+      }
+
+      const orphanedPublicIds = publicDocs.filter(d => !primaryIds.has(d.id)).map(d => d.id);
+
+      return {
+        accessible: true,
+        primaryCount: primary.length,
+        publicCount: publicDocs.length,
+        missingPublicItems,
+        outdatedPublicItems,
+        orphanedPublicIds,
+      };
+    } catch (err: any) {
+      return {
+        accessible: false,
+        errorCode: err?.code || 'unknown',
+        primaryCount: primary.length,
+        publicCount: 0,
+        missingPublicItems: [],
+        outdatedPublicItems: [],
+        orphanedPublicIds: [],
+      };
     }
   }
 
@@ -1764,6 +2059,45 @@ export class ApiService {
       const snap = await getDocs(q);
       return snap.docs.map(d => ({ ...d.data(), id: d.id } as AdminAuditEntry));
     });
+  }
+
+  /**
+   * Fetch audit logs within an explicit UTC ISO timestamp range [startIso, endIsoExclusive)
+   * with cursor-based pagination so custom/older date ranges are not truncated by limit(200).
+   */
+  static async getAdminAuditLogsByRange(options: {
+    startIso?: string;
+    endIsoExclusive?: string;
+    pageSize?: number;
+    cursor?: QueryDocumentSnapshot | null;
+  }): Promise<{
+    logs: AdminAuditEntry[];
+    lastDoc: QueryDocumentSnapshot | null;
+    hasMore: boolean;
+  }> {
+    const pageSize = options.pageSize ?? 200;
+    const constraints: any[] = [];
+    if (options.startIso) {
+      constraints.push(where('timestamp', '>=', options.startIso));
+    }
+    if (options.endIsoExclusive) {
+      constraints.push(where('timestamp', '<', options.endIsoExclusive));
+    }
+    constraints.push(orderBy('timestamp', 'desc'));
+    if (options.cursor) {
+      constraints.push(startAfter(options.cursor));
+    }
+    constraints.push(limit(pageSize + 1));
+
+    const q = query(collection(db, 'audit_logs'), ...constraints);
+    const snap = await getDocs(q);
+    const hasMore = snap.docs.length > pageSize;
+    const pageDocs = hasMore ? snap.docs.slice(0, pageSize) : snap.docs;
+    return {
+      logs: pageDocs.map(d => ({ ...d.data(), id: d.id } as AdminAuditEntry)),
+      lastDoc: pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : null,
+      hasMore,
+    };
   }
 
   // --- Device Management & Approval Workflow ---

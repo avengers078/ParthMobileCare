@@ -165,6 +165,7 @@ export class StorageService {
       attendance: STORAGE_KEYS.ATTENDANCE,
       leads: STORAGE_KEYS.LEADS,
       mobile_prices: STORAGE_KEYS.PRICE_LIST,
+      mobile_prices_public: STORAGE_KEYS.PRICE_LIST,
       second_hand_purchases: STORAGE_KEYS.SECOND_HAND_PURCHASES,
       second_hand_sales: STORAGE_KEYS.SECOND_HAND_SALES,
       sales_targets: STORAGE_KEYS.SALES_TARGETS,
@@ -513,13 +514,26 @@ export class StorageService {
 
   // --- Mobile Price List ---
   static async getPriceList(): Promise<MobilePriceItem[]> {
+    const sanitizeForRole = async (items: MobilePriceItem[]): Promise<MobilePriceItem[]> => {
+      try {
+        const user = await this.getCurrentUser();
+        if (user && user.role !== 'admin') {
+          // Defensively strip any Admin-only pricing fields from Staff-visible catalog
+          return items.map(({ nlcOldPrice: _nlc, purchasePrice: _pp, ...rest }) => rest);
+        }
+      } catch {
+        // Ignore user lookup failure
+      }
+      return items;
+    };
+
     if (StorageService.memoryCache.has(STORAGE_KEYS.PRICE_LIST)) {
-      return StorageService.memoryCache.get(STORAGE_KEYS.PRICE_LIST);
+      return sanitizeForRole(StorageService.memoryCache.get(STORAGE_KEYS.PRICE_LIST));
     }
     const data = await AsyncStorage.getItem(STORAGE_KEYS.PRICE_LIST);
     const list = data ? JSON.parse(data) : [];
     StorageService.memoryCache.set(STORAGE_KEYS.PRICE_LIST, list);
-    return list;
+    return sanitizeForRole(list);
   }
 
   static async savePriceItem(item: MobilePriceItem): Promise<void> {

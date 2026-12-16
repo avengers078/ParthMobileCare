@@ -20,7 +20,17 @@ import {
   ChevronDown,
 } from 'lucide-react';
 import { ApiService } from '../services/api';
-import { getISTDateString } from '../utils/dateUtils';
+import {
+  DateFilterState,
+  DEFAULT_DATE_FILTER_STATE,
+  formatDateIST,
+  formatDateTimeIST,
+  getISTDateString,
+  getISTQuickPresetRange,
+  matchesDateFilter,
+  toISTDateKey,
+  validateDateRange,
+} from '../utils/dateUtils';
 import { CloudinaryService } from '../services/cloudinaryService';
 import { useToast } from '../context/ToastContext';
 import {
@@ -36,6 +46,8 @@ import {
   ExportDropdown,
   TablePagination,
   RefreshButton,
+  DateFilterBar,
+  ISTDateInput,
 } from '../components/common';
 import { useAuth } from '../context/AuthContext';
 import { CustomerLead, LeadStatus, User } from '../types';
@@ -65,6 +77,13 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({ initialParams, onClearPara
   const [filterStatus, setFilterStatus] = useState<string>('all');
   const [filterStaff, setFilterStaff] = useState<string>('all');
   const [filterSource, setFilterSource] = useState<string>('all');
+  const [createdDateFilter, setCreatedDateFilter] = useState<DateFilterState>(DEFAULT_DATE_FILTER_STATE);
+  const [followUpMode, setFollowUpMode] = useState<'all' | 'overdue' | 'today' | 'week' | 'custom'>('all');
+  const [followUpCustomStart, setFollowUpCustomStart] = useState<string>(() => getISTDateString());
+  const [followUpCustomEnd, setFollowUpCustomEnd] = useState<string>(() => getISTDateString());
+  const [followUpDraftStart, setFollowUpDraftStart] = useState<string>(() => getISTDateString());
+  const [followUpDraftEnd, setFollowUpDraftEnd] = useState<string>(() => getISTDateString());
+  const [followUpCustomOpen, setFollowUpCustomOpen] = useState<boolean>(false);
 
   // Pagination
   const [currentPage, setCurrentPage] = useState(1);
@@ -400,7 +419,14 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({ initialParams, onClearPara
     }
   };
 
+  const followUpRangeError = useMemo(() => {
+    if (followUpMode !== 'custom') return null;
+    return validateDateRange(followUpCustomStart, followUpCustomEnd).error ?? null;
+  }, [followUpMode, followUpCustomStart, followUpCustomEnd]);
+
   const filtered = useMemo(() => {
+    const todayIST = getISTDateString();
+    const weekRange = getISTQuickPresetRange('week');
     return leads.filter(l => {
       const q = search.toLowerCase().trim();
       const matchSearch =
@@ -412,10 +438,44 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({ initialParams, onClearPara
       const matchStatus = filterStatus === 'all' || l.status === filterStatus;
       const matchStaff = filterStaff === 'all' || l.assignedTo === filterStaff || l.createdBy === filterStaff;
       const matchSource = filterSource === 'all' || (l.remarks && l.remarks.includes(`[Source: ${filterSource}]`));
+      const matchCreatedDate = matchesDateFilter(l.createdAt, createdDateFilter);
 
-      return matchSearch && matchStatus && matchStaff && matchSource;
+      let matchFollowUp = true;
+      if (followUpMode !== 'all') {
+        const followUpKey = toISTDateKey(l.followUpDate);
+        if (!followUpKey) {
+          matchFollowUp = false;
+        } else if (followUpMode === 'overdue') {
+          matchFollowUp = followUpKey < todayIST && l.status !== 'purchased' && l.status !== 'lost';
+        } else if (followUpMode === 'today') {
+          matchFollowUp = followUpKey === todayIST;
+        } else if (followUpMode === 'week') {
+          matchFollowUp = followUpKey >= weekRange.startDate && followUpKey <= weekRange.endDate;
+        } else if (followUpMode === 'custom') {
+          if (followUpRangeError) {
+            matchFollowUp = false;
+          } else {
+            matchFollowUp =
+              (!followUpCustomStart || followUpKey >= followUpCustomStart) &&
+              (!followUpCustomEnd || followUpKey <= followUpCustomEnd);
+          }
+        }
+      }
+
+      return matchSearch && matchStatus && matchStaff && matchSource && matchCreatedDate && matchFollowUp;
     });
-  }, [leads, search, filterStatus, filterStaff, filterSource]);
+  }, [
+    leads,
+    search,
+    filterStatus,
+    filterStaff,
+    filterSource,
+    createdDateFilter,
+    followUpMode,
+    followUpCustomStart,
+    followUpCustomEnd,
+    followUpRangeError,
+  ]);
 
   // Paginated records
   const paginatedLeads = useMemo(
@@ -434,10 +494,10 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({ initialParams, onClearPara
       Budget: l.budget,
       Status: l.status.toUpperCase(),
       Assigned_Staff: l.assignedToName || 'Unassigned',
-      Follow_Up_Date: l.followUpDate || '—',
+      Follow_Up_Date: formatDateIST(l.followUpDate, '—'),
       Follow_Up_Time: l.followUpTime || '—',
       Created_By: l.createdByName || '—',
-      Created_At: l.createdAt,
+      Created_At: formatDateTimeIST(l.createdAt, '—'),
       Remarks: l.remarks || '',
     }));
   }, [filtered]);
@@ -590,6 +650,154 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({ initialParams, onClearPara
               </Select>
             </div>
           </div>
+
+          {/* Independent Date Filters: Lead Created Date & Follow-up Due Date */}
+          <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+            <DateFilterBar
+              label="Lead Created"
+              value={createdDateFilter}
+              onChange={next => {
+                setCreatedDateFilter(next);
+                setCurrentPage(1);
+              }}
+              presets={['all', 'today', 'yesterday', 'week', 'month']}
+              allowCustomRange
+              showReset
+              compact
+              allDatesHint="All lead creation dates (IST)"
+            />
+
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 mr-1">
+                Follow-up Due
+              </span>
+              {(
+                [
+                  { id: 'all', label: 'All Follow-ups' },
+                  { id: 'overdue', label: 'Overdue' },
+                  { id: 'today', label: 'Due Today' },
+                  { id: 'week', label: 'This Week' },
+                  { id: 'custom', label: 'Custom Range' },
+                ] as const
+              ).map(opt => {
+                const active = followUpMode === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => {
+                      if (opt.id === 'custom') {
+                        setFollowUpDraftStart(followUpCustomStart || getISTDateString());
+                        setFollowUpDraftEnd(followUpCustomEnd || getISTDateString());
+                        setFollowUpCustomOpen(true);
+                      } else {
+                        setFollowUpCustomOpen(false);
+                        setFollowUpMode(opt.id);
+                        setCurrentPage(1);
+                      }
+                    }}
+                    className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-all ${
+                      (opt.id === 'custom' ? followUpCustomOpen || active : !followUpCustomOpen && active)
+                        ? 'bg-[#194D9C] text-white shadow-sm'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+
+              {followUpMode !== 'all' && !followUpCustomOpen && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFollowUpCustomOpen(false);
+                    setFollowUpMode('all');
+                    setCurrentPage(1);
+                  }}
+                  className="text-xs font-semibold text-[#194D9C] dark:text-blue-400 hover:underline px-1.5 py-1"
+                >
+                  Reset
+                </button>
+              )}
+            </div>
+
+            {followUpCustomOpen && (
+              <div className="p-3 rounded-xl border border-slate-200 dark:border-[#24344D] bg-slate-50/80 dark:bg-[#0D1729]/80 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Follow-up Custom Date Range
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_auto] gap-2.5 items-end">
+                  <ISTDateInput
+                    label="Start Date"
+                    ariaLabel="Follow-up Start Date"
+                    value={followUpDraftStart}
+                    onChange={setFollowUpDraftStart}
+                    invalid={!validateDateRange(followUpDraftStart, followUpDraftEnd).valid}
+                  />
+                  <ISTDateInput
+                    label="End Date"
+                    ariaLabel="Follow-up End Date"
+                    value={followUpDraftEnd}
+                    min={followUpDraftStart || undefined}
+                    onChange={setFollowUpDraftEnd}
+                    invalid={!validateDateRange(followUpDraftStart, followUpDraftEnd).valid}
+                  />
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={
+                        !followUpDraftStart ||
+                        !followUpDraftEnd ||
+                        !validateDateRange(followUpDraftStart, followUpDraftEnd).valid
+                      }
+                      onClick={() => {
+                        if (!validateDateRange(followUpDraftStart, followUpDraftEnd).valid) return;
+                        setFollowUpCustomStart(followUpDraftStart);
+                        setFollowUpCustomEnd(followUpDraftEnd);
+                        setFollowUpMode('custom');
+                        setCurrentPage(1);
+                      }}
+                      className={`h-9 px-3 text-xs font-bold rounded-xl transition-all ${
+                        followUpDraftStart &&
+                        followUpDraftEnd &&
+                        validateDateRange(followUpDraftStart, followUpDraftEnd).valid
+                          ? 'bg-[#194D9C] text-white hover:bg-blue-700 shadow-sm'
+                          : 'bg-slate-200 dark:bg-slate-800 text-slate-400 dark:text-slate-500 cursor-not-allowed'
+                      }`}
+                    >
+                      Apply
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFollowUpCustomOpen(false);
+                        setFollowUpMode('all');
+                        setCurrentPage(1);
+                      }}
+                      className="h-9 px-2.5 text-xs font-semibold rounded-xl border border-slate-200 dark:border-[#24344D] bg-white dark:bg-[#17243A] text-slate-600 dark:text-slate-300 hover:bg-slate-100"
+                    >
+                      Reset
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFollowUpCustomOpen(false)}
+                      className="h-9 px-2.5 text-xs font-semibold rounded-xl text-slate-500 dark:text-slate-400 hover:bg-slate-200/70"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+                {!validateDateRange(followUpDraftStart, followUpDraftEnd).valid && (
+                  <p className="text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                    {validateDateRange(followUpDraftStart, followUpDraftEnd).error}
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Leads Table */}
@@ -695,7 +903,7 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({ initialParams, onClearPara
                             <div className="flex items-center space-x-1 text-slate-700 dark:text-slate-300 font-medium">
                               <Calendar className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                               <span>
-                                {lead.followUpDate}
+                                {formatDateIST(lead.followUpDate)}
                                 {lead.followUpTime ? ` • ${lead.followUpTime}` : ''}
                               </span>
                             </div>
@@ -857,11 +1065,10 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({ initialParams, onClearPara
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <Input
+            <ISTDateInput
               label="Follow-up Date"
-              type="date"
               value={formData.followUpDate}
-              onChange={e => setFormData({ ...formData, followUpDate: e.target.value })}
+              onChange={iso => setFormData({ ...formData, followUpDate: iso })}
             />
             <Input
               label="Follow-up Time"
@@ -1023,11 +1230,10 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({ initialParams, onClearPara
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <Input
+            <ISTDateInput
               label="Follow-up Date"
-              type="date"
               value={formData.followUpDate}
-              onChange={e => setFormData({ ...formData, followUpDate: e.target.value })}
+              onChange={iso => setFormData({ ...formData, followUpDate: iso })}
             />
             <Input
               label="Follow-up Time"

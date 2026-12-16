@@ -1,4 +1,5 @@
 import { SecondHandKycRecord, SecondHandPurchase, SecondHandSale } from '../types';
+import { DateFilterState, matchesDateFilter } from './dateUtils';
 import {
   classifyImageUri,
   extractDeviceInspectionPhotos,
@@ -39,7 +40,7 @@ export interface PurchaseFilterOptions {
   status?: 'all' | 'in_stock' | 'sold';
   kycStatus?: 'all' | 'complete' | 'incomplete';
   inspectionStatus?: 'all' | 'complete' | 'incomplete';
-  dateFilter?: 'all' | 'today' | '7d' | '30d';
+  dateFilter?: DateFilterState | 'all' | 'today' | '7d' | '30d';
   todayIso?: string;
 }
 
@@ -197,13 +198,15 @@ export function filterEnrichedPurchases(
   const todayIso = options.todayIso || new Date().toISOString().slice(0, 10);
 
   let minDateIso = '';
-  if (dateFilter === 'today') {
-    minDateIso = todayIso;
-  } else if (dateFilter === '7d' || dateFilter === '30d') {
-    const base = new Date(`${todayIso}T00:00:00Z`);
-    const days = dateFilter === '7d' ? 7 : 30;
-    base.setUTCDate(base.getUTCDate() - days);
-    minDateIso = base.toISOString().slice(0, 10);
+  if (typeof dateFilter === 'string') {
+    if (dateFilter === 'today') {
+      minDateIso = todayIso;
+    } else if (dateFilter === '7d' || dateFilter === '30d') {
+      const base = new Date(`${todayIso}T00:00:00Z`);
+      const days = dateFilter === '7d' ? 7 : 30;
+      base.setUTCDate(base.getUTCDate() - days);
+      minDateIso = base.toISOString().slice(0, 10);
+    }
   }
 
   return items.filter((item) => {
@@ -213,7 +216,11 @@ export function filterEnrichedPurchases(
     if (kycStatus === 'incomplete' && item.hasKycComplete) return false;
     if (inspectionStatus === 'complete' && !item.hasCompleteInspection) return false;
     if (inspectionStatus === 'incomplete' && item.hasCompleteInspection) return false;
-    if (minDateIso && String(p.purchaseDate || '') < minDateIso) return false;
+    if (typeof dateFilter === 'object') {
+      if (!matchesDateFilter(p.purchaseDate, dateFilter)) return false;
+    } else if (minDateIso && String(p.purchaseDate || '') < minDateIso) {
+      return false;
+    }
 
     if (!q) return true;
     return (

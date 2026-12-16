@@ -111,21 +111,34 @@ service cloud.firestore {
     //    - updatedAt: string (optional, 0-64 chars)
     //    - _syncedAt: string (optional, 0-50 chars)
     //
-    // 4. mobile_prices/{priceId}
+    // 4. mobile_prices/{priceId} (Admin-only catalog with NLC & purchasePrice)
     //    - id: string (1-100 chars)
-    //    - brand: string (1-50 chars)
-    //    - model: string (1-100 chars)
-    //    - ram: string (1-30 chars)
-    //    - storage: string (1-30 chars)
-    //    - purchasePrice: number (>= 0)
-    //    - sellingPrice: number (>= 0)
+    //    - itemModel: string (1-200 chars, required for new Excel-imported records)
+    //    - mopOldPrice: number >= 0 | null (optional)
+    //    - nlcOldPrice: number >= 0 | null (optional, Admin-only)
+    //    - brand: string (1-50 chars legacy; optional 0-50 chars new)
+    //    - model: string (1-100 chars legacy; optional 0-100 chars new)
+    //    - ram: string (1-30 chars legacy; optional 0-30 chars new)
+    //    - storage: string (1-30 chars legacy; optional 0-30 chars new)
+    //    - purchasePrice: number >= 0 (legacy) | number >= 0 | null (optional new)
+    //    - sellingPrice: number >= 0 (legacy) | number >= 0 | null (optional new)
     //    - inStock: bool (optional)
+    //    - importSource: string (optional, 0-100 chars)
     //    - updatedAt: string (1-50 chars)
     //    - priceHistory: list (max 100 items)
-    //    - branchId: string (optional, 1-64 chars, immutable for staff self-update)
-    //    - currentAddress: string (optional, 5-300 chars)
-    //    - dateOfBirth: string (optional, YYYY-MM-DD, immutable for staff self-update)
-    //    - updatedAt: string (optional, 0-64 chars)
+    //    - _syncedAt: string (optional, 0-50 chars)
+    //
+    // 4b. mobile_prices_public/{priceId} (Staff-safe MOP-only projection; NO NLC fields)
+    //    - id: string (1-100 chars)
+    //    - itemModel: string (1-200 chars; required if brand+model absent)
+    //    - mopOldPrice: number >= 0 | null (optional)
+    //    - brand: string (1-50 chars if itemModel absent; optional 0-50 chars)
+    //    - model: string (1-100 chars if itemModel absent; optional 0-100 chars)
+    //    - ram: string (optional, 0-30 chars)
+    //    - storage: string (optional, 0-30 chars)
+    //    - sellingPrice: number >= 0 | null (optional)
+    //    - inStock: bool (optional)
+    //    - updatedAt: string (1-50 chars)
     //    - _syncedAt: string (optional, 0-50 chars)
     //
     // 5. second_hand_purchases/{purchaseId}
@@ -372,6 +385,16 @@ service cloud.firestore {
 
     function isManagerOrAdmin() {
       return isAdmin();
+    }
+
+    function isActiveStaffOrAdmin() {
+      let path = /databases/$(database)/documents/users/$(request.auth.uid);
+      return isAuthenticated() &&
+        exists(path) &&
+        get(path).data.get('isActive', false) == true &&
+        get(path).data.get('role', '') in ['staff', 'admin'] &&
+        get(path).data.get('registrationStatus', 'approved') != 'pending' &&
+        get(path).data.get('registrationStatus', 'approved') != 'rejected';
     }
 
     function isValidString(val, minLen, maxLen) {
@@ -624,21 +647,72 @@ service cloud.firestore {
     }
 
     function isValidMobilePrice(data) {
-      let allowed = ['id', 'brand', 'model', 'ram', 'storage', 'purchasePrice', 'sellingPrice', 'inStock', 'updatedAt', 'priceHistory', '_syncedAt'];
-      let required = ['id', 'brand', 'model', 'ram', 'storage', 'purchasePrice', 'sellingPrice', 'updatedAt', 'priceHistory'];
+      let allowed = [
+        'id', 'itemModel', 'mopOldPrice', 'nlcOldPrice',
+        'brand', 'model', 'ram', 'storage',
+        'purchasePrice', 'sellingPrice', 'inStock',
+        'importSource', 'updatedAt', 'priceHistory', '_syncedAt'
+      ];
+      let legacyRequired = ['id', 'brand', 'model', 'ram', 'storage', 'purchasePrice', 'sellingPrice', 'updatedAt', 'priceHistory'];
+      let newRequired = ['id', 'itemModel', 'updatedAt'];
+
+      let isLegacyValid = !('itemModel' in data) &&
+                          data.keys().hasAll(legacyRequired) &&
+                          isValidString(data.brand, 1, 50) &&
+                          isValidString(data.model, 1, 100) &&
+                          isValidString(data.ram, 1, 30) &&
+                          isValidString(data.storage, 1, 30) &&
+                          data.purchasePrice is number && data.purchasePrice >= 0 &&
+                          data.sellingPrice is number && data.sellingPrice >= 0 &&
+                          (!('mopOldPrice' in data) || data.mopOldPrice == null || (data.mopOldPrice is number && data.mopOldPrice >= 0)) &&
+                          (!('nlcOldPrice' in data) || data.nlcOldPrice == null || (data.nlcOldPrice is number && data.nlcOldPrice >= 0)) &&
+                          isValidOptionalString('importSource', data, 0, 100) &&
+                          data.priceHistory is list && data.priceHistory.size() <= 100;
+
+      let isNewValid = ('itemModel' in data) &&
+                       data.keys().hasAll(newRequired) &&
+                       isValidString(data.itemModel, 1, 200) &&
+                       (!('mopOldPrice' in data) || data.mopOldPrice == null || (data.mopOldPrice is number && data.mopOldPrice >= 0)) &&
+                       (!('nlcOldPrice' in data) || data.nlcOldPrice == null || (data.nlcOldPrice is number && data.nlcOldPrice >= 0)) &&
+                       isValidOptionalString('brand', data, 0, 50) &&
+                       isValidOptionalString('model', data, 0, 100) &&
+                       isValidOptionalString('ram', data, 0, 30) &&
+                       isValidOptionalString('storage', data, 0, 30) &&
+                       (!('purchasePrice' in data) || data.purchasePrice == null || (data.purchasePrice is number && data.purchasePrice >= 0)) &&
+                       (!('sellingPrice' in data) || data.sellingPrice == null || (data.sellingPrice is number && data.sellingPrice >= 0)) &&
+                       isValidOptionalString('importSource', data, 0, 100) &&
+                       (!('priceHistory' in data) || (data.priceHistory is list && data.priceHistory.size() <= 100));
 
       return data.keys().hasOnly(allowed) &&
-             data.keys().hasAll(required) &&
              isValidString(data.id, 1, 100) &&
-             isValidString(data.brand, 1, 50) &&
-             isValidString(data.model, 1, 100) &&
-             isValidString(data.ram, 1, 30) &&
-             isValidString(data.storage, 1, 30) &&
-             data.purchasePrice is number && data.purchasePrice >= 0 &&
-             data.sellingPrice is number && data.sellingPrice >= 0 &&
-             (!('inStock' in data) || data.inStock is bool) &&
              isValidString(data.updatedAt, 1, 50) &&
-             data.priceHistory is list && data.priceHistory.size() <= 100 &&
+             (!('inStock' in data) || data.inStock is bool) &&
+             isValidOptionalString('_syncedAt', data, 0, 50) &&
+             (isLegacyValid || isNewValid);
+    }
+
+    function isValidMobilePricePublic(data) {
+      let allowed = [
+        'id', 'itemModel', 'mopOldPrice', 'brand', 'model',
+        'ram', 'storage', 'sellingPrice', 'inStock', 'updatedAt', '_syncedAt'
+      ];
+      let hasItemModel = 'itemModel' in data && isValidString(data.itemModel, 1, 200);
+      let hasBrandModel = 'brand' in data && isValidString(data.brand, 1, 50) &&
+                          'model' in data && isValidString(data.model, 1, 100);
+
+      return data.keys().hasOnly(allowed) &&
+             data.keys().hasAll(['id', 'updatedAt']) &&
+             isValidString(data.id, 1, 100) &&
+             isValidString(data.updatedAt, 1, 50) &&
+             (hasItemModel || hasBrandModel) &&
+             (!('itemModel' in data) || isValidString(data.itemModel, 1, 200)) &&
+             isValidOptionalString('brand', data, 0, 50) &&
+             isValidOptionalString('model', data, 0, 100) &&
+             isValidOptionalString('ram', data, 0, 30) &&
+             isValidOptionalString('storage', data, 0, 30) &&
+             (!('mopOldPrice' in data) || data.mopOldPrice == null || (data.mopOldPrice is number && data.mopOldPrice >= 0)) &&
+             (!('sellingPrice' in data) || data.sellingPrice == null || (data.sellingPrice is number && data.sellingPrice >= 0)) &&
+             (!('inStock' in data) || data.inStock is bool) &&
              isValidOptionalString('_syncedAt', data, 0, 50);
     }
 
@@ -1411,14 +1485,26 @@ match /users/{userId} {
       allow delete: if isAdmin();
     }
 
-    // 4. Mobile Prices Collection
+    // 4. Mobile Prices Collection (Admin-only; contains NLC / purchasePrice)
     match /mobile_prices/{priceId} {
-      allow read: if isAuthenticated();
+      allow read: if isAdmin();
 
       // Catalog prices can only be managed by Admin
       allow create: if isAdmin() && isValidMobilePrice(request.resource.data);
       allow update: if isAdmin() &&
                     isValidMobilePrice(request.resource.data) &&
+                    request.resource.data.id == resource.data.id;
+      allow delete: if isAdmin();
+    }
+
+    // 4b. Mobile Prices Public Collection (Staff-safe MOP-only projection; NO NLC fields)
+    match /mobile_prices_public/{priceId} {
+      allow read: if isActiveStaffOrAdmin();
+
+      // Only Admin can manage public MOP projections
+      allow create: if isAdmin() && isValidMobilePricePublic(request.resource.data);
+      allow update: if isAdmin() &&
+                    isValidMobilePricePublic(request.resource.data) &&
                     request.resource.data.id == resource.data.id;
       allow delete: if isAdmin();
     }

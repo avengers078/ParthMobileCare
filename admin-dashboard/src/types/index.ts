@@ -179,22 +179,41 @@ export interface CustomerLead {
 
 export interface PriceHistoryItem {
   date: string;
-  purchasePrice: number;
-  sellingPrice: number;
+  purchasePrice?: number | null;
+  sellingPrice?: number | null;
+  mopOldPrice?: number | null;
+  nlcOldPrice?: number | null;
   updatedBy: string;
 }
 
 export interface MobilePriceItem {
   id: string;
-  brand: string;
-  model: string;
-  ram: string;
-  storage: string;
-  purchasePrice: number;
-  sellingPrice: number;
+  itemModel?: string;
+  mopOldPrice?: number | null;
+  nlcOldPrice?: number | null;
+  brand?: string;
+  model?: string;
+  ram?: string;
+  storage?: string;
+  purchasePrice?: number | null;
+  sellingPrice?: number | null;
   inStock?: boolean;
+  importSource?: string;
   updatedAt: string;
   priceHistory: PriceHistoryItem[];
+}
+
+export interface MobilePricePublicItem {
+  id: string;
+  itemModel: string;
+  mopOldPrice: number | null;
+  brand?: string;
+  model?: string;
+  ram?: string;
+  storage?: string;
+  sellingPrice?: number | null;
+  inStock?: boolean;
+  updatedAt: string;
 }
 
 export interface SecondHandKycRecord {
