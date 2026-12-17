@@ -76,6 +76,7 @@ describe('Home Screen — Target & Achievements', () => {
     jest.spyOn(StorageService, 'getAttendanceRecords').mockResolvedValue([]);
     jest.spyOn(StorageService, 'getSalesTargets').mockResolvedValue([]);
     jest.spyOn(StorageService, 'saveSalesTarget').mockResolvedValue(undefined);
+    jest.spyOn(StaffPerformanceService, 'getStaffMonthlyPerformance').mockResolvedValue(null as any);
   });
 
   afterEach(() => {

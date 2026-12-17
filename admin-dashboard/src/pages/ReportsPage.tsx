@@ -16,6 +16,11 @@ import * as XLSX from 'xlsx';
 import { jsPDF } from 'jspdf';
 import { ApiService } from '../services/api';
 import {
+  calculateSecondHandFinancials,
+  filterEligibleCompletedSales,
+  formatUnverifiedCostNotice,
+} from '../utils/secondHandModule';
+import {
   DateFilterState,
   formatDateIST,
   formatDateTimeIST,
@@ -133,7 +138,7 @@ export const ReportsPage: React.FC = () => {
 
   // Scoped Data (consistent IST period across Sales, Leads, Attendance, and Performance)
   const scopedSales = useMemo(() => {
-    return sales.filter(s => matchesDateFilter(s.saleDate, dateFilter));
+    return filterEligibleCompletedSales(sales).filter(s => matchesDateFilter(s.saleDate, dateFilter));
   }, [sales, dateFilter]);
 
   const scopedLeads = useMemo(() => {
@@ -145,10 +150,14 @@ export const ReportsPage: React.FC = () => {
   }, [attendance, dateFilter]);
 
   // Aggregated Computations
-  const totalRevenue = scopedSales.reduce((acc, s) => acc + (s.sellingAmount || 0), 0);
-  const totalCost = scopedSales.reduce((acc, s) => acc + (s.purchaseAmount || 0), 0);
-  const grossProfit = totalRevenue - totalCost;
-  const avgMargin = totalCost > 0 ? Math.round((grossProfit / totalCost) * 100) : 0;
+  const {
+    totalRevenue,
+    totalCost,
+    grossProfit,
+    avgMarginPercent: avgMargin,
+    unverifiedCostCount,
+  } = calculateSecondHandFinancials(scopedSales);
+  const unverifiedCostNotice = formatUnverifiedCostNotice(unverifiedCostCount);
 
   const totalLeads = scopedLeads.length;
   const convertedLeads = scopedLeads.filter(l => l.status === 'purchased').length;
@@ -329,7 +338,11 @@ export const ReportsPage: React.FC = () => {
         <StatCard
           title="Gross Margin"
           value={`₹${grossProfit.toLocaleString('en-IN')}`}
-          subtitle={`${avgMargin}% average profit margin`}
+          subtitle={
+            unverifiedCostNotice
+              ? `${avgMargin}% verified margin • ${unverifiedCostNotice}`
+              : `${avgMargin}% average profit margin`
+          }
           icon={TrendingUp}
           color="green"
         />
@@ -408,16 +421,22 @@ export const ReportsPage: React.FC = () => {
                           {s.brand} {s.model}
                         </td>
                         <td className="py-3 px-3 text-slate-600 dark:text-slate-300">
-                          ₹{s.purchaseAmount.toLocaleString('en-IN')}
+                          {typeof s.purchaseAmount === 'number' && Number.isFinite(s.purchaseAmount)
+                            ? `₹${s.purchaseAmount.toLocaleString('en-IN')}`
+                            : '—'}
                         </td>
                         <td className="py-3 px-3 font-semibold text-slate-900 dark:text-white">
                           ₹{s.sellingAmount.toLocaleString('en-IN')}
                         </td>
                         <td className="py-3 px-3 font-bold text-emerald-600">
-                          +₹{s.profitAmount.toLocaleString('en-IN')}
+                          {typeof s.profitAmount === 'number' && Number.isFinite(s.profitAmount)
+                            ? `+₹${s.profitAmount.toLocaleString('en-IN')}`
+                            : '—'}
                         </td>
                         <td className="py-3 px-3 font-bold text-emerald-700">
-                          {s.marginPercent}%
+                          {typeof s.marginPercent === 'number' && Number.isFinite(s.marginPercent)
+                            ? `${s.marginPercent}%`
+                            : '—'}
                         </td>
                         <td className="py-3 px-3 text-slate-500">
                           {s.soldByStaffName || 'Staff Member'}

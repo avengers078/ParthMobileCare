@@ -90,7 +90,30 @@ export interface User {
   _syncedAt?: string;
 }
 
-export type AttendanceStatus = 'present' | 'late' | 'half_day' | 'early_exit' | 'absent';
+export type AttendanceStatus = 'present' | 'late' | 'half_day' | 'early_exit' | 'absent' | 'leave';
+
+export type LeaveType = 'casual' | 'sick' | 'emergency' | 'other';
+export type LeaveRequestStatus = 'pending' | 'approved' | 'rejected';
+
+export interface LeaveRequest {
+  id: string;
+  staffId: string;
+  staffName: string;
+  branchId?: string;
+  branchName?: string;
+  leaveType: LeaveType;
+  fromDate: string;
+  toDate: string;
+  reason: string;
+  status: LeaveRequestStatus;
+  createdAt: string;
+  updatedAt?: string;
+  reviewedBy?: string;
+  reviewedByName?: string;
+  reviewedAt?: string;
+  rejectionReason?: string;
+  _syncedAt?: string;
+}
 
 export interface AttendanceRecord {
   id: string;
@@ -132,6 +155,29 @@ export interface AttendanceRecord {
   branchName?: string;
   isCorrected?: boolean;
   correctionReason?: string;
+}
+
+export type AdminActivityModule =
+  | 'staff'
+  | 'attendance'
+  | 'leads'
+  | 'secondhand'
+  | 'payroll'
+  | 'prices';
+
+export interface AdminActivityNotification {
+  id: string;
+  module: AdminActivityModule;
+  eventType: string;
+  actorId: string;
+  actorName: string;
+  recordId: string;
+  title: string;
+  description: string;
+  createdAt: string;
+  read: boolean;
+  readAt?: string;
+  readBy?: string;
 }
 
 export interface ShopConfig {
@@ -354,6 +400,7 @@ export interface SalesTarget {
   calculatedIncentive: number;
   incentiveStatus?: 'pending' | 'approved' | 'rejected';
   incentiveRuleType?: 'percentage_of_sales' | 'unconfigured';
+  incentiveThresholdPercent?: number;
   approvedBy?: string;
   approvedAt?: string;
   branchId?: string;

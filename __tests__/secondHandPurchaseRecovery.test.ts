@@ -49,16 +49,17 @@ describe('Idempotent Local-to-Cloud Buy Transaction Recovery', () => {
     StorageService.clearMemoryCache();
   });
 
-  it('recovers missing parent purchase and kyc_sensitive using original transaction ID', async () => {
+  it('recovers missing parent purchase and kyc_sensitive using original transaction ID even when financial_sensitive read is denied for Staff', async () => {
     mockGetDoc
       .mockResolvedValueOnce({ exists: () => false })
-      .mockResolvedValueOnce({ exists: () => false });
+      .mockResolvedValueOnce({ exists: () => false })
+      .mockRejectedValueOnce({ code: 'permission-denied', message: 'Missing or insufficient permissions.' });
 
     const res = await StorageService.recoverUnsyncedPurchases();
 
     expect(res.recoveredIds).toEqual(['pur_1796120000000_iron1']);
     expect(res.failedIds).toEqual([]);
-    expect(mockSetDoc).toHaveBeenCalledTimes(2);
+    expect(mockSetDoc).toHaveBeenCalledTimes(3);
     expect(mockSetDoc.mock.calls[0][0].path).toBe('second_hand_purchases/pur_1796120000000_iron1');
     expect(mockSetDoc.mock.calls[0][1].deviceInspectionPhotos).toEqual([
       'https://res.cloudinary.com/demo/image/upload/v1/dev1.jpg',
@@ -66,12 +67,16 @@ describe('Idempotent Local-to-Cloud Buy Transaction Recovery', () => {
     expect(mockSetDoc.mock.calls[1][0].path).toBe(
       'second_hand_purchases/pur_1796120000000_iron1/kyc_sensitive/record'
     );
+    expect(mockSetDoc.mock.calls[2][0].path).toBe(
+      'second_hand_purchases/pur_1796120000000_iron1/financial_sensitive/record'
+    );
   });
 
   it('reconciles partial cloud write (parent exists, KYC missing) without duplicating parent', async () => {
     mockGetDoc
       .mockResolvedValueOnce({ exists: () => true })
-      .mockResolvedValueOnce({ exists: () => false });
+      .mockResolvedValueOnce({ exists: () => false })
+      .mockRejectedValueOnce({ code: 'permission-denied', message: 'Missing or insufficient permissions.' });
 
     const res = await StorageService.recoverUnsyncedPurchases();
 

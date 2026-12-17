@@ -26,3 +26,4 @@ export * from './common/AppAlert';
 export * from './KeyboardAwareFormContainer';
 export * from './DeviceBindingModal';
 export * from './MultiDeviceInspectionCapture';
+export * from './CalendarDatePickerField';

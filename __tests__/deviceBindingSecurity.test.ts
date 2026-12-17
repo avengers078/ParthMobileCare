@@ -80,6 +80,7 @@ describe('Phase 1: Secure Device Registration & Binding', () => {
     similarityScore: 0.95,
     livenessScore: 0.98,
     challengesCompleted: ['CENTER_FACE'],
+    facePhotoStoragePath: 'attendance_face_photos/staff_test_101/punch_in_test.jpg',
     signature: 'mock_face_token_signature',
   };
 

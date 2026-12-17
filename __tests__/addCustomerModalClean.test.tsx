@@ -89,7 +89,13 @@ import { LeadListScreen } from '../src/screens/LeadListScreen';
 
 describe('Add Customer Modal — Notes & Device Issue Photos Removed', () => {
   beforeEach(() => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+    jest.setSystemTime(new Date('2026-12-17T04:00:00.000Z'));
     jest.clearAllMocks();
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
   });
 
   const collectText = (node: any): string[] => {
@@ -162,5 +168,9 @@ describe('Add Customer Modal — Notes & Device Issue Photos Removed', () => {
     expect(payload.remarks).toBe('');
     expect(payload.inquiryPhotos).toBeUndefined();
     expect(payload.repairPhotos).toBeUndefined();
+
+    await act(async () => {
+      tree.unmount();
+    });
   });
 });

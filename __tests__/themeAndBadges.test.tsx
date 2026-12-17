@@ -123,9 +123,9 @@ describe('Theme Architecture & Mode Selection', () => {
 });
 
 describe('Header Cleanliness & Admin Badge Removal', () => {
-  it('renders title and subtitle without repeated admin badges or theme toggles', () => {
+  it('renders title and subtitle without repeated admin badges or theme toggles', async () => {
     let renderer: any;
-    ReactTestRenderer.act(() => {
+    await ReactTestRenderer.act(async () => {
       renderer = ReactTestRenderer.create(
         <ThemeProvider>
           <Header title="Leads" subtitle="Customer Pipeline" />
@@ -147,6 +147,10 @@ describe('Header Cleanliness & Admin Badge Removal', () => {
     expect(allTexts.some((t: string) => t.toLowerCase() === 'admin')).toBe(false);
     expect(allTexts.some((t: string) => t.toLowerCase() === 'administrator')).toBe(false);
     expect(allTexts.some((t: string) => t.toLowerCase() === 'staff')).toBe(false);
+
+    await ReactTestRenderer.act(async () => {
+      renderer.unmount();
+    });
   });
 });
 

@@ -291,13 +291,16 @@ describe('PARTH MOBILE CARE — PERMANENT FACE ENROLLMENT & CLOUDINARY STORAGE A
       const matchScore = 0.94;
       const livenessScore = 0.91;
 
-      const token = FaceRecognitionService.generateVerificationToken(
-        CHETAN_UID,
-        'punch_in',
-        matchScore,
-        livenessScore,
-        ['ON_DEVICE_FACE_MATCH', 'ACTIVE_LIVENESS_CHALLENGE']
-      );
+      const token = {
+        ...FaceRecognitionService.generateVerificationToken(
+          CHETAN_UID,
+          'punch_in',
+          matchScore,
+          livenessScore,
+          ['ON_DEVICE_FACE_MATCH', 'ACTIVE_LIVENESS_CHALLENGE']
+        ),
+        facePhotoStoragePath: `attendance_face_photos/${CHETAN_UID}/punch_in_test.jpg`,
+      };
 
       expect(token.userId).toBe(CHETAN_UID);
       expect(token.action).toBe('punch_in');
@@ -341,13 +344,16 @@ describe('PARTH MOBILE CARE — PERMANENT FACE ENROLLMENT & CLOUDINARY STORAGE A
       await StorageService.saveAttendanceRecord(existingRecord);
 
       // Token for Punch Out
-      const token = FaceRecognitionService.generateVerificationToken(
-        CHETAN_UID,
-        'punch_out',
-        0.92,
-        0.88,
-        ['ON_DEVICE_FACE_MATCH', 'ACTIVE_LIVENESS_CHALLENGE']
-      );
+      const token = {
+        ...FaceRecognitionService.generateVerificationToken(
+          CHETAN_UID,
+          'punch_out',
+          0.92,
+          0.88,
+          ['ON_DEVICE_FACE_MATCH', 'ACTIVE_LIVENESS_CHALLENGE']
+        ),
+        facePhotoStoragePath: `attendance_face_photos/${CHETAN_UID}/punch_out_test.jpg`,
+      };
 
       const punchOutResult = await AttendanceService.punchOut(
         approvedChetanUser,

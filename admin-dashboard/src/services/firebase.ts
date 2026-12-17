@@ -27,6 +27,8 @@ export const FIRESTORE_COLLECTIONS = {
   SHOP_CONFIG: 'shop_config',
   BRANCHES: 'branches',
   DEVICE_CHANGE_REQUESTS: 'device_change_requests',
+  LEAVE_REQUESTS: 'leave_requests',
+  ADMIN_ACTIVITY_NOTIFICATIONS: 'admin_activity_notifications',
 } as const;
 
 export const AUTHORIZED_ADMIN_EMAILS: readonly string[] = Object.freeze([

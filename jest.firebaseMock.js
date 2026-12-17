@@ -25,6 +25,13 @@ const firebaseMock = {
   deleteDoc: jest.fn(async () => {}),
   updateDoc: jest.fn(async () => {}),
   getDoc: jest.fn().mockResolvedValue({ exists: () => false, data: () => ({}) }),
+  serverTimestamp: jest.fn(() => ({ _serverTimestamp: true })),
+  writeBatch: jest.fn((_db) => ({
+    set: jest.fn(),
+    update: jest.fn(),
+    delete: jest.fn(),
+    commit: jest.fn().mockResolvedValue(undefined),
+  })),
   runTransaction: jest.fn(async (_db, updateFn) => {
     const tx = {
       get: (ref) => firebaseMock.getDoc(ref),

@@ -41,7 +41,12 @@ import { formatCurrency, formatDate, getTodayDateString } from "../utils/format"
 import { StorageService } from "../services/storageService";
 import { LeadService } from "../services/leadService";
 import { NotificationService } from "../services/notificationService";
-import { StaffPerformanceService, StaffTargetOverview, SalesValueOverview } from "../services/staffPerformanceService";
+import {
+  StaffPerformanceService,
+  StaffTargetOverview,
+  SalesValueOverview,
+  StaffMonthlyPerformanceReport,
+} from "../services/staffPerformanceService";
 import { calculateTargetProgress } from "../utils/payrollUtils";
 import { CustomerLead, AttendanceRecord } from "../types";
 
@@ -69,6 +74,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ navigation }) => {
   const [attendanceStatus, setAttendanceStatus] = useState<"Punched In" | "Not Punched">("Not Punched");
   const [targetLoading, setTargetLoading] = useState(true);
   const [targetOverview, setTargetOverview] = useState<StaffTargetOverview | null>(null);
+  const [monthlyPerf, setMonthlyPerf] = useState<StaffMonthlyPerformanceReport | null>(null);
+  const [showPerfHistory, setShowPerfHistory] = useState(false);
 
   const [recentActivities, setRecentActivities] = useState<Array<{
     id: string;
@@ -98,12 +105,19 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ navigation }) => {
   const loadTargetOverview = useCallback(async () => {
     if (!currentUser?.id) {
       setTargetOverview({ status: "unassigned", target: null, monthKey: currentMonthKey });
+      setMonthlyPerf(null);
       setTargetLoading(false);
       return;
     }
     try {
-      const overview = await StaffPerformanceService.getStaffTargetOverview(currentUser.id, currentMonthKey);
+      const [overview, perfReport] = await Promise.all([
+        StaffPerformanceService.getStaffTargetOverview(currentUser.id, currentMonthKey),
+        typeof StaffPerformanceService.getStaffMonthlyPerformance === "function"
+          ? StaffPerformanceService.getStaffMonthlyPerformance(currentUser.id, currentMonthKey).catch(() => null)
+          : Promise.resolve(null),
+      ]);
       setTargetOverview(overview);
+      setMonthlyPerf(perfReport);
     } catch {
       setTargetOverview({
         status: "network_error",
@@ -456,7 +470,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ navigation }) => {
             icon={<Users size={18} color={colors.primary} />}
             badgeText="LEADS"
             badgeVariant="primary"
-            onPress={() => navigation.navigate("LeadsTab")}
+            onPress={() => navigation.navigate("LeadsTab", { initialFilter: "all", filterRequestId: Date.now() })}
           />
 
           {/* 3. Pending Follow-Ups */}
@@ -467,7 +481,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ navigation }) => {
             badgeText={dueFollowUps.length > 0 ? `${dueFollowUps.length} DUE` : "ALL DONE"}
             badgeVariant="warning"
             valueColor={colors.warning}
-            onPress={() => navigation.navigate("LeadsTab")}
+            onPress={() => navigation.navigate("LeadsTab", { initialFilter: "pending_followups", filterRequestId: Date.now() })}
           />
 
           {/* 4. Sales Value */}
@@ -504,7 +518,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ navigation }) => {
                 ? colors.warning
                 : colors.success
             }
-            onPress={() => navigation.navigate("BuySell")}
+            onPress={() => navigation.navigate("BuySell", { initialTab: "sales" })}
           />
 
           {/* 5. Monthly Leads */}
@@ -514,7 +528,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ navigation }) => {
             icon={<TrendingUp size={18} color={colors.primary} />}
             badgeText="THIS MONTH"
             badgeVariant="info"
-            onPress={() => navigation.navigate("LeadsTab")}
+            onPress={() => navigation.navigate("LeadsTab", { initialFilter: "all", filterRequestId: Date.now() })}
           />
 
           {/* 6. Closed Leads */}
@@ -525,7 +539,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ navigation }) => {
             badgeText="CONVERTED"
             badgeVariant="success"
             valueColor={colors.success}
-            onPress={() => navigation.navigate("LeadsTab")}
+            onPress={() => navigation.navigate("LeadsTab", { initialFilter: "converted", filterRequestId: Date.now() })}
           />
         </ScrollView>
 
@@ -576,13 +590,124 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ navigation }) => {
               );
             }
 
-            const progress = calculateTargetProgress(targetOverview?.target);
+            const verifiedSales = monthlyPerf?.sales;
+            const effectiveTarget =
+              targetOverview?.target && verifiedSales
+                ? { ...targetOverview.target, achievedAmount: verifiedSales.achievedAmount }
+                : targetOverview?.target;
+            const progress = calculateTargetProgress(effectiveTarget);
+            const leadsPerf = monthlyPerf?.leads;
+            const incentiveEval = monthlyPerf?.incentive;
+            const historyList = monthlyPerf?.history || [];
+
+            const renderLeadsAndHistory = () => (
+              <>
+                {leadsPerf && (
+                  <View
+                    style={[
+                      styles.perfSubSection,
+                      { borderTopColor: isDark ? "rgba(255,255,255,0.08)" : "#E2E8F0" },
+                    ]}
+                    testID="leads-performance-section"
+                  >
+                    <View style={styles.perfSectionHeader}>
+                      <Text style={[styles.perfSubTitle, { color: colors.textSecondary }]}>
+                        Leads Performance
+                      </Text>
+                    </View>
+                    <View style={[styles.leadsPillRow, { backgroundColor: isDark ? "rgba(255,255,255,0.04)" : "#F8FAFC", borderColor: isDark ? "rgba(255,255,255,0.08)" : "#E2E8F0" }]}>
+                      <View style={styles.targetMetricCol}>
+                        <Text style={[styles.targetMetricLabel, { color: colors.textMuted }]} numberOfLines={1}>
+                          Generated
+                        </Text>
+                        <Text style={[styles.targetMetricValue, { color: colors.text }]}>
+                          {leadsPerf.generatedCount}
+                        </Text>
+                      </View>
+                      <View style={[styles.leadsDivider, { backgroundColor: isDark ? "rgba(255,255,255,0.08)" : "#E2E8F0" }]} />
+                      <View style={styles.targetMetricCol}>
+                        <Text style={[styles.targetMetricLabel, { color: colors.textMuted }]} numberOfLines={1}>
+                          Converted
+                        </Text>
+                        <Text style={[styles.targetMetricValue, { color: colors.success }]}>
+                          {leadsPerf.convertedCount}
+                        </Text>
+                      </View>
+                      <View style={[styles.leadsDivider, { backgroundColor: isDark ? "rgba(255,255,255,0.08)" : "#E2E8F0" }]} />
+                      <View style={styles.targetMetricCol}>
+                        <Text style={[styles.targetMetricLabel, { color: colors.textMuted }]} numberOfLines={1}>
+                          Conversion Rate
+                        </Text>
+                        <Text style={[styles.targetMetricValue, { color: colors.primary }]}>
+                          {`${leadsPerf.conversionPercent}%`}
+                        </Text>
+                      </View>
+                    </View>
+                  </View>
+                )}
+
+                {historyList.length > 0 && (
+                  <View
+                    style={[
+                      styles.perfSubSection,
+                      { borderTopColor: isDark ? "rgba(255,255,255,0.08)" : "#E2E8F0" },
+                    ]}
+                  >
+                    <TouchableOpacity
+                      onPress={() => setShowPerfHistory(prev => !prev)}
+                      style={styles.historyToggleRow}
+                      accessibilityRole="button"
+                    >
+                      <Text style={[styles.perfSubTitle, { color: colors.primary }]}>
+                        {showPerfHistory ? "Hide Previous Months" : `Previous Months (${historyList.length})`}
+                      </Text>
+                      <Text style={[styles.historyChevron, { color: colors.primary }]}>
+                        {showPerfHistory ? "▲" : "▼"}
+                      </Text>
+                    </TouchableOpacity>
+                    {showPerfHistory &&
+                      historyList.map(item => (
+                        <View
+                          key={item.monthKey}
+                          style={[
+                            styles.historyRow,
+                            { borderTopColor: isDark ? "rgba(255,255,255,0.06)" : "#F1F5F9" },
+                          ]}
+                        >
+                          <View style={styles.historyTopRow}>
+                            <Text style={[styles.historyMonth, { color: colors.text }]}>
+                              {item.monthLabel}
+                            </Text>
+                            <Text style={[styles.historySalesVal, { color: colors.text }]}>
+                              {item.sales.hasAssignedTarget
+                                ? `${formatCurrency(item.sales.achievedAmount)} / ${formatCurrency(item.sales.targetAmount)} (${item.sales.progressPercent}%)`
+                                : formatCurrency(item.sales.achievedAmount)}
+                            </Text>
+                          </View>
+                          <Text style={[styles.historyMeta, { color: colors.textMuted }]}>
+                            {`Leads: ${item.leads.generatedCount} generated • ${item.leads.convertedCount} converted (${item.leads.conversionPercent}%)`}
+                          </Text>
+                        </View>
+                      ))}
+                  </View>
+                )}
+              </>
+            );
+
             if (!targetOverview || targetOverview.status === "unassigned" || !progress.hasAssignedTarget) {
               return (
-                <View style={styles.targetStateBox} testID="target-unassigned-state">
-                  <Text style={[styles.targetStateText, { color: colors.textSecondary }]}>
-                    No monthly target assigned yet.
-                  </Text>
+                <View testID="target-unassigned-state">
+                  <View style={styles.targetStateBox}>
+                    <Text style={[styles.targetStateText, { color: colors.textSecondary }]}>
+                      No monthly target assigned yet.
+                    </Text>
+                    {verifiedSales && verifiedSales.achievedAmount > 0 && (
+                      <Text style={[styles.targetStateText, { color: colors.primary, marginTop: 4 }]}>
+                        {`Verified Sales (${currentMonthLabel}): ${formatCurrency(verifiedSales.achievedAmount)}`}
+                      </Text>
+                    )}
+                  </View>
+                  {renderLeadsAndHistory()}
                 </View>
               );
             }
@@ -695,8 +820,60 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ navigation }) => {
                         {`Exceeded by ${formatCurrency(progress.exceededAmount)}`}
                       </Text>
                     )}
+
+                    {incentiveEval && (
+                      <View
+                        style={[
+                          styles.incentiveBox,
+                          {
+                            backgroundColor: isDark ? "rgba(255,255,255,0.04)" : "#F8FAFC",
+                            borderColor: isDark ? "rgba(255,255,255,0.08)" : "#E2E8F0",
+                          },
+                        ]}
+                      >
+                        <View style={styles.incentiveTopRow}>
+                          <Text style={[styles.targetMetricLabel, { color: colors.textMuted, marginBottom: 0 }]}>
+                            {incentiveEval.isConfigured
+                              ? `Incentive (${incentiveEval.incentivePercent}% • ≥${incentiveEval.thresholdPercent}% target)`
+                              : "Incentive"}
+                          </Text>
+                          <Text
+                            style={[
+                              styles.incentiveStatusLabel,
+                              {
+                                color: !incentiveEval.isConfigured
+                                  ? colors.textMuted
+                                  : incentiveEval.approvalStatus === "rejected"
+                                  ? colors.danger
+                                  : !incentiveEval.isEligible
+                                  ? colors.textSecondary
+                                  : incentiveEval.approvalStatus === "approved"
+                                  ? colors.success
+                                  : colors.primary,
+                              },
+                            ]}
+                          >
+                            {!incentiveEval.isConfigured
+                              ? "Not Configured"
+                              : incentiveEval.approvalStatus === "rejected"
+                              ? "Rejected"
+                              : !incentiveEval.isEligible
+                              ? "Target Not Reached"
+                              : incentiveEval.approvalStatus === "approved"
+                              ? `Approved • ${formatCurrency(incentiveEval.amount)}`
+                              : `Eligible (${formatCurrency(incentiveEval.amount)}) — Awaiting Approval`}
+                          </Text>
+                        </View>
+                        {incentiveEval.isConfigured && !incentiveEval.isEligible && incentiveEval.approvalStatus !== "rejected" && (
+                          <Text style={[styles.incentiveHint, { color: colors.textMuted }]}>
+                            {`Need ${Math.max(0, Math.round((incentiveEval.thresholdPercent - progress.progressPercent) * 10) / 10)}% more progress to qualify`}
+                          </Text>
+                        )}
+                      </View>
+                    )}
                   </>
                 )}
+                {renderLeadsAndHistory()}
               </View>
             );
           })()}
@@ -1331,5 +1508,83 @@ const styles = StyleSheet.create({
   targetExceededNote: {
     ...TYPOGRAPHY.captionBold,
     marginTop: SPACING.sm,
+  },
+  perfSubSection: {
+    marginTop: SPACING.md,
+    paddingTop: SPACING.sm,
+    borderTopWidth: 1,
+  },
+  perfSectionHeader: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    marginBottom: SPACING.xs,
+  },
+  perfSubTitle: {
+    ...TYPOGRAPHY.captionBold,
+  },
+  leadsPillRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    borderRadius: RADIUS.md,
+    borderWidth: 1,
+    paddingVertical: SPACING.xs + 2,
+    paddingHorizontal: SPACING.sm,
+  },
+  leadsDivider: {
+    width: 1,
+    height: 24,
+    marginHorizontal: SPACING.xs,
+  },
+  incentiveBox: {
+    marginTop: SPACING.sm,
+    paddingVertical: SPACING.xs + 2,
+    paddingHorizontal: SPACING.sm,
+    borderRadius: RADIUS.md,
+    borderWidth: 1,
+  },
+  incentiveTopRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    flexWrap: "wrap",
+    gap: SPACING.xs,
+  },
+  incentiveStatusLabel: {
+    ...TYPOGRAPHY.captionBold,
+  },
+  incentiveHint: {
+    ...TYPOGRAPHY.captionSmall,
+    marginTop: 2,
+  },
+  historyToggleRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    paddingVertical: 2,
+  },
+  historyChevron: {
+    fontSize: 10,
+  },
+  historyRow: {
+    paddingVertical: SPACING.xs + 2,
+    borderTopWidth: 1,
+    marginTop: SPACING.xs,
+    gap: 2,
+  },
+  historyTopRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    gap: SPACING.sm,
+  },
+  historyMonth: {
+    ...TYPOGRAPHY.captionBold,
+  },
+  historySalesVal: {
+    ...TYPOGRAPHY.captionBold,
+  },
+  historyMeta: {
+    ...TYPOGRAPHY.captionSmall,
   },
 });

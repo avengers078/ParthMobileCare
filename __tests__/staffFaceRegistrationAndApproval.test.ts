@@ -246,13 +246,16 @@ describe('Parth Mobile Care — Staff Registration, Face Enrollment & Approval S
       expect(userAfter?.faceEnrollmentStatus).toBe('approved');
 
       // 3. Punch In with Face Token
-      const punchInToken = FaceRecognitionService.generateVerificationToken(
-        staffUser.id,
-        'punch_in',
-        0.97,
-        0.96,
-        ['blink', 'turn_head']
-      );
+      const punchInToken = {
+        ...FaceRecognitionService.generateVerificationToken(
+          staffUser.id,
+          'punch_in',
+          0.97,
+          0.96,
+          ['blink', 'turn_head']
+        ),
+        facePhotoStoragePath: `attendance_face_photos/${staffUser.id}/punch_in_test.jpg`,
+      };
 
       const inResult = await AttendanceService.punchIn(
         staffUser,
@@ -265,13 +268,16 @@ describe('Parth Mobile Care — Staff Registration, Face Enrollment & Approval S
       expect(inResult.record?.verificationMethod).toBe('face_recognition');
 
       // 4. Punch Out with Face Token
-      const punchOutToken = FaceRecognitionService.generateVerificationToken(
-        staffUser.id,
-        'punch_out',
-        0.96,
-        0.95,
-        ['smile']
-      );
+      const punchOutToken = {
+        ...FaceRecognitionService.generateVerificationToken(
+          staffUser.id,
+          'punch_out',
+          0.96,
+          0.95,
+          ['smile']
+        ),
+        facePhotoStoragePath: `attendance_face_photos/${staffUser.id}/punch_out_test.jpg`,
+      };
 
       const outResult = await AttendanceService.punchOut(
         staffUser,

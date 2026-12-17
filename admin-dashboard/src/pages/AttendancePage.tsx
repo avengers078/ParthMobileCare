@@ -1,7 +1,8 @@
 import React, { useEffect, useState, useMemo } from 'react';
 import { onSnapshot, query, collection, orderBy, limit, doc, updateDoc } from 'firebase/firestore';
 import { getDownloadURL, ref } from 'firebase/storage';
-import { db, storage, FIRESTORE_COLLECTIONS } from '../services/firebase';
+import { db, storage, auth, FIRESTORE_COLLECTIONS } from '../services/firebase';
+import { CloudinaryService } from '../services/cloudinaryService';
 import {
   CalendarCheck,
   Search,
@@ -33,7 +34,8 @@ import {
   ISTDateInput,
 } from '../components/common';
 import { useAuth } from '../context/AuthContext';
-import { AttendanceRecord, User, AttendanceStatus } from '../types';
+import { AttendanceRecord, User, AttendanceStatus, LeaveRequest } from '../types';
+import { LEAVE_TYPE_LABELS, mergeApprovedLeavesIntoAttendance } from '../utils/leaveUtils';
 import { NavigationParams } from '../utils/notificationRouter';
 import { getFriendlyAdminErrorMessage } from '../utils/errorHandler';
 import { formatDateIST, getISTDateString, shiftISTDateString, validateDateRange } from '../utils/dateUtils';
@@ -135,6 +137,12 @@ export const AttendancePage: React.FC<AttendancePageProps> = ({ initialParams, o
   const [correctionLoading, setCorrectionLoading] = useState(false);
   const [correctionError, setCorrectionError] = useState('');
 
+  // Leave Requests State
+  const [leaveRequests, setLeaveRequests] = useState<LeaveRequest[]>([]);
+  const [leaveActionId, setLeaveActionId] = useState<string | null>(null);
+  const [rejectLeaveModalReq, setRejectLeaveModalReq] = useState<LeaveRequest | null>(null);
+  const [leaveRejectionReason, setLeaveRejectionReason] = useState('');
+
   const loadData = async (forceRefresh = false) => {
     if (forceRefresh && refreshing) return;
     if (forceRefresh) {
@@ -176,8 +184,18 @@ export const AttendancePage: React.FC<AttendancePageProps> = ({ initialParams, o
       }
     );
 
+    const unsubscribeLeaves = ApiService.subscribeToLeaveRequests(
+      (liveLeaves) => {
+        setLeaveRequests(liveLeaves);
+      },
+      (err) => {
+        console.warn('[AttendancePage] Leave requests listener note:', err?.message);
+      }
+    );
+
     return () => {
       unsubscribe();
+      unsubscribeLeaves();
     };
   }, []);
 
@@ -273,9 +291,17 @@ export const AttendancePage: React.FC<AttendancePageProps> = ({ initialParams, o
     let active = true;
     const loadPhotos = async () => {
       if (!photoReviewRecord) { setPhotoUrls({}); return; }
+      const adminToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '';
+      const resolvePhoto = async (photoPath?: string): Promise<string> => {
+        if (!photoPath) return '';
+        if (photoPath.startsWith('cloudinary_auth:')) {
+          return CloudinaryService.getSignedAttendancePhotoUrl(photoPath, adminToken);
+        }
+        return getDownloadURL(ref(storage, photoPath)).catch(() => '');
+      };
       const [punchIn, punchOut] = await Promise.all([
-        photoReviewRecord.punchInFacePhotoPath ? getDownloadURL(ref(storage, photoReviewRecord.punchInFacePhotoPath)).catch(() => '') : Promise.resolve(''),
-        photoReviewRecord.punchOutFacePhotoPath ? getDownloadURL(ref(storage, photoReviewRecord.punchOutFacePhotoPath)).catch(() => '') : Promise.resolve(''),
+        resolvePhoto(photoReviewRecord.punchInFacePhotoPath),
+        resolvePhoto(photoReviewRecord.punchOutFacePhotoPath),
       ]);
       if (active) setPhotoUrls({ punchIn, punchOut });
     };
@@ -299,8 +325,13 @@ export const AttendancePage: React.FC<AttendancePageProps> = ({ initialParams, o
     }
   };
 
+  const mergedRecords = useMemo(
+    () => mergeApprovedLeavesIntoAttendance(records, leaveRequests),
+    [records, leaveRequests]
+  );
+
   const filtered = useMemo(() => {
-    return records.filter(r => {
+    return mergedRecords.filter(r => {
       let matchDate = true;
       if (dateMode === 'single') {
         matchDate = !selectedDate || r.date === selectedDate;
@@ -319,7 +350,7 @@ export const AttendancePage: React.FC<AttendancePageProps> = ({ initialParams, o
 
       return matchDate && matchStaff && matchStatus && matchSearch;
     });
-  }, [records, dateMode, selectedDate, startDate, endDate, dateRangeError, selectedStaffId, selectedStatus, search]);
+  }, [mergedRecords, dateMode, selectedDate, startDate, endDate, dateRangeError, selectedStaffId, selectedStatus, search]);
 
   const presentCount = filtered.filter(r => r.status === 'present').length;
   const lateCount = filtered.filter(r => r.status === 'late' || r.isLate).length;
@@ -552,6 +583,7 @@ export const AttendancePage: React.FC<AttendancePageProps> = ({ initialParams, o
                 <option value="late">Late Arrival</option>
                 <option value="half_day">Half Day</option>
                 <option value="absent">Absent</option>
+                <option value="leave">Leave</option>
               </Select>
             </div>
 
@@ -697,6 +729,8 @@ export const AttendancePage: React.FC<AttendancePageProps> = ({ initialParams, o
                             ? 'success'
                             : rec.status === 'late'
                             ? 'warning'
+                            : rec.status === 'leave'
+                            ? 'info'
                             : 'neutral'
                         }
                         size="xs"
@@ -710,12 +744,14 @@ export const AttendancePage: React.FC<AttendancePageProps> = ({ initialParams, o
                         {(rec.punchInFacePhotoPath || rec.punchOutFacePhotoPath) && (
                           <ActionButton icon={ShieldCheck} label={`Review Photos${rec.facePhotoReviewStatus === 'pending' ? ' · Pending' : ''}`} onClick={() => setPhotoReviewRecord(rec)} variant="ghost" />
                         )}
-                        <ActionButton
-                          icon={Edit3}
-                          label="Manual Correction"
-                          onClick={() => handleOpenCorrection(rec)}
-                          variant="ghost"
-                        />
+                        {!String(rec.id || '').startsWith('leave_') && (
+                          <ActionButton
+                            icon={Edit3}
+                            label="Manual Correction"
+                            onClick={() => handleOpenCorrection(rec)}
+                            variant="ghost"
+                          />
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -739,6 +775,177 @@ export const AttendancePage: React.FC<AttendancePageProps> = ({ initialParams, o
           />
         )}
       </Card>
+
+      {/* Leave Requests Section */}
+      <Card className="overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-slate-100 dark:border-[#1E2E48]">
+          <div>
+            <h2 className="text-base font-bold text-slate-900 dark:text-white">Leave Requests</h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Review staff leave applications and update approval status
+            </p>
+          </div>
+          <Badge variant="warning" size="xs">
+            {leaveRequests.filter(r => r.status === 'pending').length} Pending
+          </Badge>
+        </div>
+
+        {leaveRequests.length === 0 ? (
+          <div className="py-8 text-center text-xs text-slate-500 dark:text-slate-400">
+            No leave requests submitted yet.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs min-w-[780px]">
+              <thead>
+                <tr className="border-b border-slate-100 dark:border-[#1E2E48] text-slate-500 dark:text-slate-400 uppercase tracking-wider text-[11px]">
+                  <th className="py-3 px-4 font-semibold">Staff &amp; Branch</th>
+                  <th className="py-3 px-4 font-semibold">Leave Type</th>
+                  <th className="py-3 px-4 font-semibold">Dates</th>
+                  <th className="py-3 px-4 font-semibold">Reason</th>
+                  <th className="py-3 px-4 font-semibold">Status</th>
+                  <th className="py-3 px-4 font-semibold text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-[#1E2E48]">
+                {leaveRequests.map(req => (
+                  <tr key={req.id} className="hover:bg-slate-50/70 dark:hover:bg-[#132038]">
+                    <td className="py-3 px-4">
+                      <p className="font-semibold text-slate-900 dark:text-white">{req.staffName}</p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {req.branchName || 'Store Staff'}
+                      </p>
+                    </td>
+                    <td className="py-3 px-4 font-medium text-slate-700 dark:text-slate-200">
+                      {LEAVE_TYPE_LABELS[req.leaveType] || req.leaveType}
+                    </td>
+                    <td className="py-3 px-4 whitespace-nowrap text-slate-700 dark:text-slate-200">
+                      {formatDateIST(req.fromDate)} — {formatDateIST(req.toDate)}
+                    </td>
+                    <td className="py-3 px-4 max-w-[240px]">
+                      <p className="text-slate-700 dark:text-slate-200 break-words">{req.reason}</p>
+                      {req.status === 'rejected' && req.rejectionReason && (
+                        <p className="text-[11px] text-rose-600 dark:text-rose-400 mt-0.5">
+                          Rejected: {req.rejectionReason}
+                        </p>
+                      )}
+                    </td>
+                    <td className="py-3 px-4">
+                      <Badge
+                        variant={
+                          req.status === 'approved'
+                            ? 'success'
+                            : req.status === 'pending'
+                            ? 'warning'
+                            : 'danger'
+                        }
+                        size="xs"
+                        dot
+                      >
+                        {req.status.toUpperCase()}
+                      </Badge>
+                    </td>
+                    <td className="py-3 px-4 text-right whitespace-nowrap">
+                      {req.status === 'pending' ? (
+                        <div className="inline-flex items-center gap-1.5">
+                          <ActionButton
+                            icon={CheckCircle}
+                            label="Approve"
+                            variant="primary"
+                            disabled={leaveActionId === req.id}
+                            onClick={async () => {
+                              if (!currentUser) return;
+                              setLeaveActionId(req.id);
+                              try {
+                                await ApiService.reviewLeaveRequest(req.id, 'approved', {
+                                  id: currentUser.id,
+                                  name: currentUser.name,
+                                });
+                                showSuccess(`Approved leave for ${req.staffName}.`);
+                              } catch (err: any) {
+                                showError(err, err?.message || 'Could not approve leave request.');
+                              } finally {
+                                setLeaveActionId(null);
+                              }
+                            }}
+                          />
+                          <ActionButton
+                            icon={XCircle}
+                            label="Reject"
+                            variant="danger"
+                            disabled={leaveActionId === req.id}
+                            onClick={() => {
+                              setRejectLeaveModalReq(req);
+                              setLeaveRejectionReason('');
+                            }}
+                          />
+                        </div>
+                      ) : (
+                        <span className="text-[11px] text-slate-400">
+                          {req.reviewedByName ? `By ${req.reviewedByName}` : 'Processed'}
+                        </span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+
+      {/* Reject Leave Reason Modal */}
+      <Modal
+        isOpen={Boolean(rejectLeaveModalReq)}
+        onClose={() => setRejectLeaveModalReq(null)}
+        title="Reject Leave Request"
+      >
+        {rejectLeaveModalReq && (
+          <form
+            className="space-y-4"
+            onSubmit={async e => {
+              e.preventDefault();
+              if (!currentUser) return;
+              setLeaveActionId(rejectLeaveModalReq.id);
+              try {
+                await ApiService.reviewLeaveRequest(
+                  rejectLeaveModalReq.id,
+                  'rejected',
+                  { id: currentUser.id, name: currentUser.name },
+                  leaveRejectionReason
+                );
+                showSuccess(`Rejected leave for ${rejectLeaveModalReq.staffName}.`);
+                setRejectLeaveModalReq(null);
+                setLeaveRejectionReason('');
+              } catch (err: any) {
+                showError(err, err?.message || 'Could not reject leave request.');
+              } finally {
+                setLeaveActionId(null);
+              }
+            }}
+          >
+            <p className="text-xs text-slate-600 dark:text-slate-300">
+              Rejecting {LEAVE_TYPE_LABELS[rejectLeaveModalReq.leaveType]} for{' '}
+              <strong>{rejectLeaveModalReq.staffName}</strong> ({formatDateIST(rejectLeaveModalReq.fromDate)} —{' '}
+              {formatDateIST(rejectLeaveModalReq.toDate)}).
+            </p>
+            <Input
+              label="Rejection Reason (Optional)"
+              placeholder="e.g. Store peak day, reschedule leave"
+              value={leaveRejectionReason}
+              onChange={e => setLeaveRejectionReason(e.target.value)}
+            />
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" type="button" onClick={() => setRejectLeaveModalReq(null)}>
+                Cancel
+              </Button>
+              <Button variant="danger" type="submit" disabled={leaveActionId === rejectLeaveModalReq.id}>
+                {leaveActionId === rejectLeaveModalReq.id ? 'Rejecting...' : 'Reject Leave'}
+              </Button>
+            </div>
+          </form>
+        )}
+      </Modal>
 
       {photoReviewRecord && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="dialog" aria-modal="true" aria-label="Review attendance photos">

@@ -233,6 +233,7 @@ describe('Staff Registration & Branch Validation (Mobile)', () => {
       livenessScore: 0.96,
       challengesCompleted: ['CENTER_FACE'],
       signature: 'sig',
+      facePhotoStoragePath: `attendance_face_photos/${staffA.id}/punch_in_test.jpg`,
     };
 
     // Near Branch 2 (which even matches global shopConfig!) must REJECT Branch 1 staff
