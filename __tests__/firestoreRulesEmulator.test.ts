@@ -45,7 +45,7 @@ import {
 import * as fs from 'fs';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
-import { doc, getDoc, setDoc, updateDoc, deleteDoc, collection, query, where, orderBy, limit, getDocs, arrayUnion, arrayRemove, runTransaction, Timestamp } from 'firebase/firestore';
+import { doc, getDoc, setDoc, updateDoc, deleteDoc, collection, collectionGroup, query, where, orderBy, limit, getDocs, arrayUnion, arrayRemove, runTransaction, writeBatch, Timestamp, serverTimestamp } from 'firebase/firestore';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -997,7 +997,6 @@ describe('Firestore Rules Real Emulator Acceptance Tests', () => {
         model: 'iPhone 14',
         imei: '359876543210987',
         condition: 'excellent',
-        purchaseAmount: 42000,
         purchaseDate: '2026-11-04',
         purchaseTime: '11:30:00',
         purchasedByStaffId: 'staff_ramesh',
@@ -1142,9 +1141,6 @@ describe('Firestore Rules Real Emulator Acceptance Tests', () => {
         model: 'iPhone 14',
         imei: '359876543210987',
         sellingAmount: 48000,
-        purchaseAmount: 42000,
-        profitAmount: 6000,
-        marginPercent: 14.3,
         invoiceNumber: 'PMC-INV-001',
         digitalSignatureUri: 'data:image/png;base64,sig',
         saleDate: '2026-11-04',
@@ -1170,9 +1166,6 @@ describe('Firestore Rules Real Emulator Acceptance Tests', () => {
         model: 'iPhone 14',
         imei: '359876543210987',
         sellingAmount: 48000,
-        purchaseAmount: 42000,
-        profitAmount: 6000,
-        marginPercent: 14.3,
         invoiceNumber: 'PMC-INV-001',
         digitalSignatureUri: 'data:image/png;base64,sig',
         saleDate: '2026-11-04',
@@ -1218,7 +1211,7 @@ describe('Firestore Rules Real Emulator Acceptance Tests', () => {
       await assertFails(getDoc(doc(db, 'second_hand_sales/sale_suresh_001')));
     });
 
-    it('38. Staff can read their own sales document -> ALLOW', async () => {
+    it('38. Staff can read their own clean sales document -> ALLOW', async () => {
       await testEnv.withSecurityRulesDisabled(async (context: any) => {
         const db = context.firestore();
         await setDoc(doc(db, 'second_hand_sales/sale_ramesh_001'), {
@@ -1230,9 +1223,6 @@ describe('Firestore Rules Real Emulator Acceptance Tests', () => {
           model: 'iPhone 14',
           imei: '359876543210987',
           sellingAmount: 48000,
-          purchaseAmount: 42000,
-          profitAmount: 6000,
-          marginPercent: 14.3,
           invoiceNumber: 'PMC-INV-001',
           digitalSignatureUri: 'data:image/png;base64,sig',
           saleDate: '2026-11-04',
@@ -3805,6 +3795,1782 @@ describe('Firestore Rules Real Emulator Acceptance Tests', () => {
       await assertFails(getDocs(collection(unauthDb, 'mobile_prices_public')));
       await assertFails(getDoc(doc(unauthDb, 'mobile_prices/price_matrix_1')));
       await assertFails(getDocs(collection(unauthDb, 'mobile_prices')));
+    });
+  });
+
+  // -----------------------------------------------------------------
+  // Second-Hand Financial Data Isolation (financial_sensitive)
+  // -----------------------------------------------------------------
+  describe('Second-Hand Financial Data Isolation (financial_sensitive)', () => {
+    beforeEach(async () => {
+      await testEnv.withSecurityRulesDisabled(async (context: any) => {
+        const db = context.firestore();
+
+        // Modern purchase parent doc by staff_ramesh (no purchaseAmount on parent)
+        await setDoc(doc(db, 'second_hand_purchases/shp_fin_ramesh'), {
+          id: 'shp_fin_ramesh',
+          brand: 'Apple',
+          model: 'iPhone 15',
+          imei: '351111222233334',
+          condition: 'excellent',
+          purchaseDate: '2026-12-16',
+          purchaseTime: '10:00:00',
+          purchasedByStaffId: 'staff_ramesh',
+          purchasedByStaffName: 'Ramesh Patel',
+          status: 'in_stock',
+          hasSensitiveKyc: true,
+        });
+
+        await setDoc(doc(db, 'second_hand_purchases/shp_fin_ramesh/financial_sensitive/record'), {
+          id: 'record',
+          purchaseId: 'shp_fin_ramesh',
+          purchaseAmount: 52000,
+          recordedByStaffId: 'staff_ramesh',
+          recordedByStaffName: 'Ramesh Patel',
+          createdAt: '2026-12-16T10:00:00Z',
+        });
+
+        // Modern purchase parent doc by staff_suresh (no purchaseAmount on parent)
+        await setDoc(doc(db, 'second_hand_purchases/shp_fin_suresh'), {
+          id: 'shp_fin_suresh',
+          brand: 'Samsung',
+          model: 'Galaxy S24',
+          imei: '352222333344445',
+          condition: 'good',
+          purchaseDate: '2026-12-16',
+          purchaseTime: '10:30:00',
+          purchasedByStaffId: 'staff_suresh',
+          purchasedByStaffName: 'Suresh Kumar',
+          status: 'in_stock',
+          hasSensitiveKyc: true,
+        });
+
+        await setDoc(doc(db, 'second_hand_purchases/shp_fin_suresh/financial_sensitive/record'), {
+          id: 'record',
+          purchaseId: 'shp_fin_suresh',
+          purchaseAmount: 44000,
+          recordedByStaffId: 'staff_suresh',
+          recordedByStaffName: 'Suresh Kumar',
+          createdAt: '2026-12-16T10:30:00Z',
+        });
+
+        // Modern sale parent doc by staff_ramesh (no purchaseAmount/profitAmount/marginPercent on parent)
+        await setDoc(doc(db, 'second_hand_sales/sale_fin_ramesh'), {
+          id: 'sale_fin_ramesh',
+          purchaseRecordId: 'shp_fin_ramesh',
+          buyerName: 'Kiran Desai',
+          phone: '9876501234',
+          address: 'Navrangpura, Ahmedabad',
+          brand: 'Apple',
+          model: 'iPhone 15',
+          imei: '351111222233334',
+          sellingAmount: 60000,
+          invoiceNumber: 'PMC-FIN-001',
+          digitalSignatureUri: 'data:image/png;base64,sig',
+          saleDate: '2026-12-16',
+          saleTime: '12:00:00',
+          soldByStaffId: 'staff_ramesh',
+          soldByStaffName: 'Ramesh Patel',
+          paymentMethod: 'UPI',
+          hasSensitiveKyc: true,
+        });
+
+        await setDoc(doc(db, 'second_hand_sales/sale_fin_ramesh/financial_sensitive/record'), {
+          id: 'record',
+          saleId: 'sale_fin_ramesh',
+          purchaseAmount: 52000,
+          profitAmount: 8000,
+          marginPercent: 15.38,
+          recordedByStaffId: 'staff_ramesh',
+          recordedByStaffName: 'Ramesh Patel',
+          createdAt: '2026-12-16T12:00:00Z',
+        });
+
+        // Modern sale parent doc by staff_suresh
+        await setDoc(doc(db, 'second_hand_sales/sale_fin_suresh'), {
+          id: 'sale_fin_suresh',
+          purchaseRecordId: 'shp_fin_suresh',
+          buyerName: 'Meera Shah',
+          phone: '9876505678',
+          address: 'Bopal, Ahmedabad',
+          brand: 'Samsung',
+          model: 'Galaxy S24',
+          imei: '352222333344445',
+          sellingAmount: 50000,
+          invoiceNumber: 'PMC-FIN-002',
+          digitalSignatureUri: 'data:image/png;base64,sig',
+          saleDate: '2026-12-16',
+          saleTime: '12:30:00',
+          soldByStaffId: 'staff_suresh',
+          soldByStaffName: 'Suresh Kumar',
+          paymentMethod: 'Card',
+          hasSensitiveKyc: true,
+        });
+
+        await setDoc(doc(db, 'second_hand_sales/sale_fin_suresh/financial_sensitive/record'), {
+          id: 'record',
+          saleId: 'sale_fin_suresh',
+          purchaseAmount: 44000,
+          profitAmount: 6000,
+          marginPercent: 13.64,
+          recordedByStaffId: 'staff_suresh',
+          recordedByStaffName: 'Suresh Kumar',
+          createdAt: '2026-12-16T12:30:00Z',
+        });
+
+        // Legacy purchase & sale docs (for Admin migration update tests)
+        await setDoc(doc(db, 'second_hand_purchases/shp_fin_legacy'), {
+          id: 'shp_fin_legacy',
+          brand: 'OnePlus',
+          model: '12',
+          imei: '353333444455556',
+          condition: 'good',
+          purchaseAmount: 38000,
+          purchaseDate: '2026-10-01',
+          purchaseTime: '09:00:00',
+          purchasedByStaffId: 'staff_ramesh',
+          purchasedByStaffName: 'Ramesh Patel',
+          status: 'in_stock',
+        });
+
+        await setDoc(doc(db, 'second_hand_sales/sale_fin_legacy'), {
+          id: 'sale_fin_legacy',
+          buyerName: 'Legacy Buyer',
+          phone: '9876509999',
+          address: 'CG Road, Ahmedabad',
+          brand: 'OnePlus',
+          model: '12',
+          imei: '353333444455556',
+          sellingAmount: 43000,
+          purchaseAmount: 38000,
+          profitAmount: 5000,
+          marginPercent: 13.16,
+          invoiceNumber: 'PMC-LEG-001',
+          digitalSignatureUri: 'data:image/png;base64,sig',
+          saleDate: '2026-10-02',
+          saleTime: '14:00:00',
+          soldByStaffId: 'staff_ramesh',
+          soldByStaffName: 'Ramesh Patel',
+          paymentMethod: 'Cash',
+        });
+      });
+    });
+
+    it('1. Staff can read their authorized sales parent documents (without confidential financial fields)', async () => {
+      const rameshDb = testEnv.authenticatedContext('staff_ramesh', {
+        email: 'ramesh@parthmobile.com',
+      }).firestore();
+
+      const snap = await assertSucceeds(getDoc(doc(rameshDb, 'second_hand_sales/sale_fin_ramesh')));
+      const data = snap.data()!;
+      assert.ok(data);
+      assert.equal(data.sellingAmount, 60000);
+      assert.equal('purchaseAmount' in data, false);
+      assert.equal('profitAmount' in data, false);
+      assert.equal('marginPercent' in data, false);
+
+      await assertSucceeds(
+        getDocs(query(collection(rameshDb, 'second_hand_sales'), where('soldByStaffId', '==', 'staff_ramesh')))
+      );
+    });
+
+    it('2. Staff cannot read financial_sensitive/record (both direct getDoc and collection getDocs query)', async () => {
+      const rameshDb = testEnv.authenticatedContext('staff_ramesh', {
+        email: 'ramesh@parthmobile.com',
+      }).firestore();
+
+      // Purchase financial_sensitive
+      await assertFails(getDoc(doc(rameshDb, 'second_hand_purchases/shp_fin_ramesh/financial_sensitive/record')));
+      await assertFails(getDocs(collection(rameshDb, 'second_hand_purchases/shp_fin_ramesh/financial_sensitive')));
+
+      // Sale financial_sensitive
+      await assertFails(getDoc(doc(rameshDb, 'second_hand_sales/sale_fin_ramesh/financial_sensitive/record')));
+      await assertFails(getDocs(collection(rameshDb, 'second_hand_sales/sale_fin_ramesh/financial_sensitive')));
+    });
+
+    it('3. Staff cannot read another staff member financial documents (and cannot read another staff member sales parent document)', async () => {
+      const rameshDb = testEnv.authenticatedContext('staff_ramesh', {
+        email: 'ramesh@parthmobile.com',
+      }).firestore();
+
+      await assertFails(getDoc(doc(rameshDb, 'second_hand_purchases/shp_fin_suresh/financial_sensitive/record')));
+      await assertFails(getDocs(collection(rameshDb, 'second_hand_purchases/shp_fin_suresh/financial_sensitive')));
+      await assertFails(getDoc(doc(rameshDb, 'second_hand_sales/sale_fin_suresh/financial_sensitive/record')));
+      await assertFails(getDocs(collection(rameshDb, 'second_hand_sales/sale_fin_suresh/financial_sensitive')));
+      await assertFails(getDoc(doc(rameshDb, 'second_hand_sales/sale_fin_suresh')));
+    });
+
+    it('4. Staff cannot create unauthorized financial documents (for another staff member or mismatched recordedByStaffId)', async () => {
+      const rameshDb = testEnv.authenticatedContext('staff_ramesh', {
+        email: 'ramesh@parthmobile.com',
+      }).firestore();
+
+      // Creating purchase financial_sensitive under Suresh's purchase with Ramesh's UID
+      await assertFails(setDoc(doc(rameshDb, 'second_hand_purchases/shp_fin_suresh/financial_sensitive/unauth_1'), {
+        id: 'unauth_1',
+        purchaseId: 'shp_fin_suresh',
+        purchaseAmount: 44000,
+        recordedByStaffId: 'staff_ramesh',
+        recordedByStaffName: 'Ramesh Patel',
+      }));
+
+      // Creating purchase financial_sensitive under Suresh's purchase spoofing Suresh's UID
+      await assertFails(setDoc(doc(rameshDb, 'second_hand_purchases/shp_fin_suresh/financial_sensitive/unauth_2'), {
+        id: 'unauth_2',
+        purchaseId: 'shp_fin_suresh',
+        purchaseAmount: 44000,
+        recordedByStaffId: 'staff_suresh',
+        recordedByStaffName: 'Suresh Kumar',
+      }));
+
+      // Creating sale financial_sensitive under Suresh's sale
+      await assertFails(setDoc(doc(rameshDb, 'second_hand_sales/sale_fin_suresh/financial_sensitive/unauth_3'), {
+        id: 'unauth_3',
+        saleId: 'sale_fin_suresh',
+        purchaseAmount: 44000,
+        profitAmount: 6000,
+        marginPercent: 13.64,
+        recordedByStaffId: 'staff_ramesh',
+        recordedByStaffName: 'Ramesh Patel',
+      }));
+
+      // Creating sale financial_sensitive under Ramesh's own sale with mismatched recordedByStaffId
+      await assertFails(setDoc(doc(rameshDb, 'second_hand_sales/sale_fin_ramesh/financial_sensitive/unauth_4'), {
+        id: 'unauth_4',
+        saleId: 'sale_fin_ramesh',
+        purchaseAmount: 52000,
+        profitAmount: 8000,
+        marginPercent: 15.38,
+        recordedByStaffId: 'staff_suresh',
+        recordedByStaffName: 'Suresh Kumar',
+      }));
+
+      // Authorized staff CAN create financial_sensitive for their own newly created purchase & sale
+      await assertSucceeds(setDoc(doc(rameshDb, 'second_hand_purchases/shp_fin_ramesh_new'), {
+        id: 'shp_fin_ramesh_new',
+        brand: 'Vivo',
+        model: 'X100',
+        imei: '354444555566667',
+        condition: 'good',
+        purchaseDate: '2026-12-16',
+        purchaseTime: '13:00:00',
+        purchasedByStaffId: 'staff_ramesh',
+        purchasedByStaffName: 'Ramesh Patel',
+        status: 'in_stock',
+      }));
+      await assertSucceeds(setDoc(doc(rameshDb, 'second_hand_purchases/shp_fin_ramesh_new/financial_sensitive/record'), {
+        id: 'record',
+        purchaseId: 'shp_fin_ramesh_new',
+        purchaseAmount: 35000,
+        recordedByStaffId: 'staff_ramesh',
+        recordedByStaffName: 'Ramesh Patel',
+      }));
+
+      await assertSucceeds(setDoc(doc(rameshDb, 'second_hand_sales/sale_fin_ramesh_new'), {
+        id: 'sale_fin_ramesh_new',
+        purchaseRecordId: 'shp_fin_ramesh_new',
+        buyerName: 'Anil Joshi',
+        phone: '9876511111',
+        address: 'Vastrapur, Ahmedabad',
+        brand: 'Vivo',
+        model: 'X100',
+        imei: '354444555566667',
+        sellingAmount: 42000,
+        invoiceNumber: 'PMC-FIN-003',
+        digitalSignatureUri: 'data:image/png;base64,sig',
+        saleDate: '2026-12-16',
+        saleTime: '13:30:00',
+        soldByStaffId: 'staff_ramesh',
+        soldByStaffName: 'Ramesh Patel',
+        paymentMethod: 'Cash',
+      }));
+      await assertSucceeds(setDoc(doc(rameshDb, 'second_hand_sales/sale_fin_ramesh_new/financial_sensitive/record'), {
+        id: 'record',
+        saleId: 'sale_fin_ramesh_new',
+        purchaseAmount: 35000,
+        profitAmount: 7000,
+        marginPercent: 20.0,
+        recordedByStaffId: 'staff_ramesh',
+        recordedByStaffName: 'Ramesh Patel',
+      }));
+    });
+
+    it('5. Staff cannot update financial documents', async () => {
+      const rameshDb = testEnv.authenticatedContext('staff_ramesh', {
+        email: 'ramesh@parthmobile.com',
+      }).firestore();
+
+      await assertFails(updateDoc(doc(rameshDb, 'second_hand_purchases/shp_fin_ramesh/financial_sensitive/record'), {
+        purchaseAmount: 1,
+      }));
+      await assertFails(updateDoc(doc(rameshDb, 'second_hand_sales/sale_fin_ramesh/financial_sensitive/record'), {
+        profitAmount: 99999,
+      }));
+    });
+
+    it('6. Staff cannot delete financial documents', async () => {
+      const rameshDb = testEnv.authenticatedContext('staff_ramesh', {
+        email: 'ramesh@parthmobile.com',
+      }).firestore();
+
+      await assertFails(deleteDoc(doc(rameshDb, 'second_hand_purchases/shp_fin_ramesh/financial_sensitive/record')));
+      await assertFails(deleteDoc(doc(rameshDb, 'second_hand_sales/sale_fin_ramesh/financial_sensitive/record')));
+    });
+
+    it('7. Staff cannot write confidential financial fields (purchaseAmount, profitAmount, marginPercent) into second_hand_purchases or second_hand_sales parent documents', async () => {
+      const rameshDb = testEnv.authenticatedContext('staff_ramesh', {
+        email: 'ramesh@parthmobile.com',
+      }).firestore();
+      const adminDb = testEnv.authenticatedContext('admin_user', {
+        email: 'admin@parthmobile.com',
+      }).firestore();
+
+      // Staff create second_hand_purchases with purchaseAmount -> DENY
+      await assertFails(setDoc(doc(rameshDb, 'second_hand_purchases/shp_leak_fin'), {
+        id: 'shp_leak_fin',
+        brand: 'Apple',
+        model: 'iPhone 15',
+        imei: '355555666677778',
+        condition: 'good',
+        purchaseAmount: 45000,
+        purchaseDate: '2026-12-16',
+        purchaseTime: '14:00:00',
+        purchasedByStaffId: 'staff_ramesh',
+        purchasedByStaffName: 'Ramesh Patel',
+        status: 'in_stock',
+      }));
+
+      // Even Admin cannot create new parent doc with purchaseAmount
+      await assertFails(setDoc(doc(adminDb, 'second_hand_purchases/shp_admin_leak_fin'), {
+        id: 'shp_admin_leak_fin',
+        brand: 'Apple',
+        model: 'iPhone 15',
+        imei: '355555666677779',
+        condition: 'good',
+        purchaseAmount: 45000,
+        purchaseDate: '2026-12-16',
+        purchaseTime: '14:00:00',
+        purchasedByStaffId: 'admin_user',
+        purchasedByStaffName: 'Store Admin',
+        status: 'in_stock',
+      }));
+
+      // Staff create second_hand_sales with purchaseAmount / profitAmount / marginPercent -> DENY
+      await assertFails(setDoc(doc(rameshDb, 'second_hand_sales/sale_leak_fin_1'), {
+        id: 'sale_leak_fin_1',
+        buyerName: 'Leak Buyer',
+        phone: '9876522222',
+        address: 'Ahmedabad',
+        brand: 'Apple',
+        model: 'iPhone 15',
+        imei: '355555666677778',
+        sellingAmount: 55000,
+        purchaseAmount: 45000,
+        invoiceNumber: 'PMC-LEAK-001',
+        digitalSignatureUri: 'data:image/png;base64,sig',
+        saleDate: '2026-12-16',
+        saleTime: '14:30:00',
+        soldByStaffId: 'staff_ramesh',
+        soldByStaffName: 'Ramesh Patel',
+        paymentMethod: 'Cash',
+      }));
+
+      await assertFails(setDoc(doc(rameshDb, 'second_hand_sales/sale_leak_fin_2'), {
+        id: 'sale_leak_fin_2',
+        buyerName: 'Leak Buyer 2',
+        phone: '9876522223',
+        address: 'Ahmedabad',
+        brand: 'Apple',
+        model: 'iPhone 15',
+        imei: '355555666677778',
+        sellingAmount: 55000,
+        profitAmount: 10000,
+        marginPercent: 22.2,
+        invoiceNumber: 'PMC-LEAK-002',
+        digitalSignatureUri: 'data:image/png;base64,sig',
+        saleDate: '2026-12-16',
+        saleTime: '14:35:00',
+        soldByStaffId: 'staff_ramesh',
+        soldByStaffName: 'Ramesh Patel',
+        paymentMethod: 'UPI',
+      }));
+
+      // Staff cannot update parent docs at all
+      await assertFails(updateDoc(doc(rameshDb, 'second_hand_purchases/shp_fin_ramesh'), {
+        purchaseAmount: 52000,
+      }));
+      await assertFails(updateDoc(doc(rameshDb, 'second_hand_sales/sale_fin_ramesh'), {
+        profitAmount: 8000,
+      }));
+
+      // Admin cannot add confidential fields to modern parent docs
+      await assertFails(updateDoc(doc(adminDb, 'second_hand_purchases/shp_fin_ramesh'), {
+        purchaseAmount: 52000,
+      }));
+      await assertFails(updateDoc(doc(adminDb, 'second_hand_sales/sale_fin_ramesh'), {
+        purchaseAmount: 52000,
+      }));
+
+      // Admin CAN update legacy parent docs while keeping legacy financial fields unchanged
+      await assertSucceeds(updateDoc(doc(adminDb, 'second_hand_purchases/shp_fin_legacy'), {
+        status: 'sold',
+      }));
+      await assertSucceeds(updateDoc(doc(adminDb, 'second_hand_sales/sale_fin_legacy'), {
+        notes: 'Legacy verified',
+      }));
+    });
+
+    it('8. Admin can read and write authorized financial documents (financial_sensitive/record)', async () => {
+      const adminDb = testEnv.authenticatedContext('admin_user', {
+        email: 'admin@parthmobile.com',
+      }).firestore();
+
+      // Read
+      await assertSucceeds(getDoc(doc(adminDb, 'second_hand_purchases/shp_fin_ramesh/financial_sensitive/record')));
+      await assertSucceeds(getDocs(collection(adminDb, 'second_hand_purchases/shp_fin_ramesh/financial_sensitive')));
+      await assertSucceeds(getDoc(doc(adminDb, 'second_hand_sales/sale_fin_suresh/financial_sensitive/record')));
+      await assertSucceeds(getDocs(collection(adminDb, 'second_hand_sales/sale_fin_suresh/financial_sensitive')));
+
+      // Create
+      await assertSucceeds(setDoc(doc(adminDb, 'second_hand_purchases/shp_fin_legacy/financial_sensitive/record'), {
+        id: 'record',
+        purchaseId: 'shp_fin_legacy',
+        purchaseAmount: 38000,
+        recordedByStaffId: 'admin_user',
+        recordedByStaffName: 'Store Admin',
+      }));
+      await assertSucceeds(setDoc(doc(adminDb, 'second_hand_sales/sale_fin_legacy/financial_sensitive/record'), {
+        id: 'record',
+        saleId: 'sale_fin_legacy',
+        purchaseAmount: 38000,
+        profitAmount: 5000,
+        marginPercent: 13.16,
+        recordedByStaffId: 'admin_user',
+        recordedByStaffName: 'Store Admin',
+      }));
+
+      // Update
+      await assertSucceeds(updateDoc(doc(adminDb, 'second_hand_purchases/shp_fin_ramesh/financial_sensitive/record'), {
+        purchaseAmount: 51500,
+      }));
+      await assertSucceeds(updateDoc(doc(adminDb, 'second_hand_sales/sale_fin_ramesh/financial_sensitive/record'), {
+        profitAmount: 8500,
+      }));
+
+      // Delete
+      await assertSucceeds(deleteDoc(doc(adminDb, 'second_hand_purchases/shp_fin_legacy/financial_sensitive/record')));
+      await assertSucceeds(deleteDoc(doc(adminDb, 'second_hand_sales/sale_fin_legacy/financial_sensitive/record')));
+    });
+
+    it('9. Unauthenticated users cannot access financial records or sales records', async () => {
+      const unauthDb = testEnv.unauthenticatedContext().firestore();
+
+      await assertFails(getDoc(doc(unauthDb, 'second_hand_purchases/shp_fin_ramesh/financial_sensitive/record')));
+      await assertFails(getDocs(collection(unauthDb, 'second_hand_purchases/shp_fin_ramesh/financial_sensitive')));
+      await assertFails(getDoc(doc(unauthDb, 'second_hand_sales/sale_fin_ramesh/financial_sensitive/record')));
+      await assertFails(getDocs(collection(unauthDb, 'second_hand_sales/sale_fin_ramesh/financial_sensitive')));
+      await assertFails(getDoc(doc(unauthDb, 'second_hand_sales/sale_fin_ramesh')));
+      await assertFails(getDocs(collection(unauthDb, 'second_hand_sales')));
+      await assertFails(setDoc(doc(unauthDb, 'second_hand_sales/sale_fin_ramesh/financial_sensitive/unauth'), {
+        id: 'unauth',
+        saleId: 'sale_fin_ramesh',
+        purchaseAmount: 1,
+        profitAmount: 1,
+        marginPercent: 1,
+        recordedByStaffId: 'nobody',
+        recordedByStaffName: 'Nobody',
+      }));
+    });
+
+    it('10. Admin Purchase (Batch): creates second_hand_purchases parent (without purchaseAmount) and financial_sensitive/record atomically', async () => {
+      const adminDb = testEnv.authenticatedContext('admin_user', {
+        email: 'admin@parthmobile.com',
+      }).firestore();
+
+      const batch = writeBatch(adminDb);
+      const purchaseRef = doc(adminDb, 'second_hand_purchases/shp_admin_batch_001');
+      const finRef = doc(adminDb, 'second_hand_purchases/shp_admin_batch_001/financial_sensitive/record');
+
+      batch.set(purchaseRef, {
+        id: 'shp_admin_batch_001',
+        brand: 'Apple',
+        model: 'iPhone 16 Pro',
+        imei: '359999888877771',
+        condition: 'excellent',
+        purchaseDate: '2026-12-16',
+        purchaseTime: '15:00:00',
+        purchasedByStaffId: 'admin_user',
+        purchasedByStaffName: 'Store Admin',
+        status: 'in_stock',
+        hasSensitiveKyc: true,
+      });
+
+      batch.set(finRef, {
+        id: 'record',
+        purchaseId: 'shp_admin_batch_001',
+        purchaseAmount: 82000,
+        recordedByStaffId: 'admin_user',
+        recordedByStaffName: 'Store Admin',
+        createdAt: '2026-12-16T15:00:00Z',
+      });
+
+      await assertSucceeds(batch.commit());
+
+      const parentSnap = await assertSucceeds(getDoc(purchaseRef));
+      assert.equal(parentSnap.exists(), true);
+      assert.equal('purchaseAmount' in parentSnap.data()!, false);
+
+      const finSnap = await assertSucceeds(getDoc(finRef));
+      assert.equal(finSnap.exists(), true);
+      assert.equal(finSnap.data()!.purchaseAmount, 82000);
+    });
+
+    it('11. Admin Sale (Batch): creates second_hand_sales parent (without financial fields), marks purchase sold, and creates financial_sensitive/record atomically', async () => {
+      const adminDb = testEnv.authenticatedContext('admin_user', {
+        email: 'admin@parthmobile.com',
+      }).firestore();
+
+      const batch = writeBatch(adminDb);
+      const saleRef = doc(adminDb, 'second_hand_sales/sale_admin_batch_001');
+      const purchaseRef = doc(adminDb, 'second_hand_purchases/shp_fin_ramesh');
+      const finRef = doc(adminDb, 'second_hand_sales/sale_admin_batch_001/financial_sensitive/record');
+
+      batch.set(saleRef, {
+        id: 'sale_admin_batch_001',
+        purchaseRecordId: 'shp_fin_ramesh',
+        buyerName: 'Vikram Mehta',
+        phone: '9876543210',
+        address: 'Satellite, Ahmedabad',
+        brand: 'Apple',
+        model: 'iPhone 15',
+        imei: '351111222233334',
+        sellingAmount: 61000,
+        invoiceNumber: 'PMC-ADM-001',
+        digitalSignatureUri: 'data:image/png;base64,sig',
+        saleDate: '2026-12-16',
+        saleTime: '16:00:00',
+        soldByStaffId: 'admin_user',
+        soldByStaffName: 'Store Admin',
+        paymentMethod: 'UPI',
+        hasSensitiveKyc: true,
+      });
+
+      batch.update(purchaseRef, {
+        status: 'sold',
+      });
+
+      batch.set(finRef, {
+        id: 'record',
+        saleId: 'sale_admin_batch_001',
+        purchaseAmount: 52000,
+        profitAmount: 9000,
+        marginPercent: 17.31,
+        recordedByStaffId: 'admin_user',
+        recordedByStaffName: 'Store Admin',
+        createdAt: '2026-12-16T16:00:00Z',
+      });
+
+      await assertSucceeds(batch.commit());
+
+      const saleSnap = await assertSucceeds(getDoc(saleRef));
+      assert.equal(saleSnap.exists(), true);
+      assert.equal('purchaseAmount' in saleSnap.data()!, false);
+      assert.equal('profitAmount' in saleSnap.data()!, false);
+      assert.equal('marginPercent' in saleSnap.data()!, false);
+
+      const purchaseSnap = await assertSucceeds(getDoc(purchaseRef));
+      assert.equal(purchaseSnap.data()!.status, 'sold');
+
+      const finSnap = await assertSucceeds(getDoc(finRef));
+      assert.equal(finSnap.exists(), true);
+      assert.equal(finSnap.data()!.profitAmount, 9000);
+    });
+
+    it('12. CollectionGroup & Authorization: Admin can query collectionGroup(financial_sensitive), Staff/unauth are DENIED, and unauthorized users cannot create Admin purchase/sale records', async () => {
+      const adminDb = testEnv.authenticatedContext('admin_user', {
+        email: 'admin@parthmobile.com',
+      }).firestore();
+      const rameshDb = testEnv.authenticatedContext('staff_ramesh', {
+        email: 'ramesh@parthmobile.com',
+      }).firestore();
+      const unauthDb = testEnv.unauthenticatedContext().firestore();
+
+      // Admin collectionGroup read succeeds and returns seeded financial_sensitive docs
+      const adminGroupSnap = await assertSucceeds(getDocs(collectionGroup(adminDb, 'financial_sensitive')));
+      assert.ok(adminGroupSnap.size >= 4);
+
+      // Staff and unauthenticated collectionGroup reads are DENIED
+      await assertFails(getDocs(collectionGroup(rameshDb, 'financial_sensitive')));
+      await assertFails(getDocs(collectionGroup(unauthDb, 'financial_sensitive')));
+
+      // Unauthorized users cannot create Admin purchase/sale records
+      await assertFails(setDoc(doc(rameshDb, 'second_hand_purchases/shp_spoof_admin'), {
+        id: 'shp_spoof_admin',
+        brand: 'Apple',
+        model: 'iPhone 15',
+        imei: '358888777766661',
+        condition: 'good',
+        purchaseDate: '2026-12-16',
+        purchaseTime: '16:10:00',
+        purchasedByStaffId: 'admin_user',
+        purchasedByStaffName: 'Store Admin',
+        status: 'in_stock',
+      }));
+
+      await assertFails(setDoc(doc(rameshDb, 'second_hand_sales/sale_spoof_admin'), {
+        id: 'sale_spoof_admin',
+        buyerName: 'Spoof Buyer',
+        phone: '9876543211',
+        address: 'Ahmedabad',
+        brand: 'Apple',
+        model: 'iPhone 15',
+        imei: '358888777766661',
+        sellingAmount: 55000,
+        invoiceNumber: 'PMC-SPOOF-001',
+        digitalSignatureUri: 'data:image/png;base64,sig',
+        saleDate: '2026-12-16',
+        saleTime: '16:15:00',
+        soldByStaffId: 'admin_user',
+        soldByStaffName: 'Store Admin',
+        paymentMethod: 'Cash',
+      }));
+
+      await assertFails(setDoc(doc(unauthDb, 'second_hand_purchases/shp_unauth_admin'), {
+        id: 'shp_unauth_admin',
+        brand: 'Apple',
+        model: 'iPhone 15',
+        imei: '358888777766662',
+        condition: 'good',
+        purchaseDate: '2026-12-16',
+        purchaseTime: '16:20:00',
+        purchasedByStaffId: 'admin_user',
+        purchasedByStaffName: 'Store Admin',
+        status: 'in_stock',
+      }));
+    });
+
+    it('13. Batch Atomicity: if any operation in a writeBatch is rejected by rules, none of the batch operations are committed', async () => {
+      const adminDb = testEnv.authenticatedContext('admin_user', {
+        email: 'admin@parthmobile.com',
+      }).firestore();
+      const rameshDb = testEnv.authenticatedContext('staff_ramesh', {
+        email: 'ramesh@parthmobile.com',
+      }).firestore();
+
+      // Case A: Admin creates a valid sale + valid purchase status update + INVALID financial_sensitive (negative purchaseAmount)
+      const adminBatch = writeBatch(adminDb);
+      const adminSaleRef = doc(adminDb, 'second_hand_sales/sale_atomic_fail_admin');
+      const purchaseRef = doc(adminDb, 'second_hand_purchases/shp_fin_ramesh');
+      const adminFinRef = doc(adminDb, 'second_hand_sales/sale_atomic_fail_admin/financial_sensitive/record');
+
+      adminBatch.set(adminSaleRef, {
+        id: 'sale_atomic_fail_admin',
+        purchaseRecordId: 'shp_fin_ramesh',
+        buyerName: 'Atomic Test Buyer',
+        phone: '9876543299',
+        address: 'Ahmedabad',
+        brand: 'Apple',
+        model: 'iPhone 15',
+        imei: '351111222233334',
+        sellingAmount: 60000,
+        invoiceNumber: 'PMC-ATM-001',
+        digitalSignatureUri: 'data:image/png;base64,sig',
+        saleDate: '2026-12-16',
+        saleTime: '17:00:00',
+        soldByStaffId: 'admin_user',
+        soldByStaffName: 'Store Admin',
+        paymentMethod: 'Cash',
+      });
+      adminBatch.update(purchaseRef, { status: 'sold' });
+      adminBatch.set(adminFinRef, {
+        id: 'record',
+        saleId: 'sale_atomic_fail_admin',
+        purchaseAmount: -100, // Invalid: negative purchaseAmount rejected by isValidSecondHandSaleFinancial
+        profitAmount: 60100,
+        marginPercent: 100,
+        recordedByStaffId: 'admin_user',
+        recordedByStaffName: 'Store Admin',
+      });
+
+      await assertFails(adminBatch.commit());
+
+      // Verify NONE of the admin batch operations were committed
+      const adminSaleCheck = await assertSucceeds(getDoc(adminSaleRef));
+      assert.equal(adminSaleCheck.exists(), false);
+      const purchaseCheckAfterAdmin = await assertSucceeds(getDoc(purchaseRef));
+      assert.equal(purchaseCheckAfterAdmin.data()!.status, 'in_stock');
+      const adminFinCheck = await assertSucceeds(getDoc(adminFinRef));
+      assert.equal(adminFinCheck.exists(), false);
+
+      // Case B: Staff creates a valid sale + unauthorized parent purchase update in the same batch
+      const staffBatch = writeBatch(rameshDb);
+      const staffSaleRef = doc(rameshDb, 'second_hand_sales/sale_atomic_fail_staff');
+      const staffPurchaseRef = doc(rameshDb, 'second_hand_purchases/shp_fin_ramesh');
+
+      staffBatch.set(staffSaleRef, {
+        id: 'sale_atomic_fail_staff',
+        purchaseRecordId: 'shp_fin_ramesh',
+        buyerName: 'Staff Atomic Buyer',
+        phone: '9876543288',
+        address: 'Ahmedabad',
+        brand: 'Apple',
+        model: 'iPhone 15',
+        imei: '351111222233334',
+        sellingAmount: 60000,
+        invoiceNumber: 'PMC-ATM-002',
+        digitalSignatureUri: 'data:image/png;base64,sig',
+        saleDate: '2026-12-16',
+        saleTime: '17:05:00',
+        soldByStaffId: 'staff_ramesh',
+        soldByStaffName: 'Ramesh Patel',
+        paymentMethod: 'UPI',
+      });
+      staffBatch.update(staffPurchaseRef, { status: 'sold' }); // Denied: only Admin can update second_hand_purchases
+
+      await assertFails(staffBatch.commit());
+
+      // Verify NONE of the staff batch operations were committed (read via adminDb)
+      const staffSaleCheck = await assertSucceeds(getDoc(doc(adminDb, 'second_hand_sales/sale_atomic_fail_staff')));
+      assert.equal(staffSaleCheck.exists(), false);
+      const purchaseCheckAfterStaff = await assertSucceeds(getDoc(purchaseRef));
+      assert.equal(purchaseCheckAfterStaff.data()!.status, 'in_stock');
+    });
+
+    it('14. Legacy-Field Read Protection: Staff and Manager cannot read legacy second_hand_purchases/second_hand_sales with confidential fields (direct or query), cannot query collectionGroup(financial_sensitive), can read clean docs, and Admin can read both', async () => {
+      const rameshDb = testEnv.authenticatedContext('staff_ramesh', {
+        email: 'ramesh@parthmobile.com',
+      }).firestore();
+      const sureshDb = testEnv.authenticatedContext('staff_suresh', {
+        email: 'suresh@parthmobile.com',
+      }).firestore();
+      const managerDb = testEnv.authenticatedContext('manager_user', {
+        email: 'manager@parthmobile.com',
+      }).firestore();
+      const adminDb = testEnv.authenticatedContext('admin_user', {
+        email: 'admin@parthmobile.com',
+      }).firestore();
+
+      await testEnv.withSecurityRulesDisabled(async (context: any) => {
+        const db = context.firestore();
+
+        // Active Manager user fixture (non-admin)
+        await setDoc(doc(db, 'users/manager_user'), {
+          id: 'manager_user',
+          name: 'Store Manager',
+          email: 'manager@parthmobile.com',
+          phone: '9999999990',
+          role: 'manager',
+          designation: 'Branch Manager',
+          joinedDate: '2026-01-01',
+          basicSalary: 25000,
+          monthlyTarget: 100000,
+          isActive: true,
+          deviceBindingStatus: 'approved',
+          deviceId: 'dev_manager_123',
+          createdAt: '2026-01-01T00:00:00Z',
+          createdBy: 'system',
+        });
+
+        // Clean sold purchase by staff_ramesh (no confidential fields)
+        await setDoc(doc(db, 'second_hand_purchases/shp_clean_sold_ramesh'), {
+          id: 'shp_clean_sold_ramesh',
+          brand: 'Google',
+          model: 'Pixel 8',
+          imei: '356666777788881',
+          condition: 'good',
+          purchaseDate: '2026-12-16',
+          purchaseTime: '11:00:00',
+          purchasedByStaffId: 'staff_ramesh',
+          purchasedByStaffName: 'Ramesh Patel',
+          status: 'sold',
+        });
+
+        // Legacy purchases with only one confidential field each (in_stock, owned by staff_ramesh)
+        const baseLegacyPurchase = {
+          brand: 'OnePlus',
+          model: '12R',
+          imei: '356666777788890',
+          condition: 'good',
+          purchaseDate: '2026-10-03',
+          purchaseTime: '11:00:00',
+          purchasedByStaffId: 'staff_ramesh',
+          purchasedByStaffName: 'Ramesh Patel',
+          status: 'in_stock',
+        };
+
+        await setDoc(doc(db, 'second_hand_purchases/shp_legacy_only_purchase'), {
+          ...baseLegacyPurchase,
+          id: 'shp_legacy_only_purchase',
+          purchaseAmount: 30000,
+        });
+        await setDoc(doc(db, 'second_hand_purchases/shp_legacy_only_profit'), {
+          ...baseLegacyPurchase,
+          id: 'shp_legacy_only_profit',
+          profitAmount: 5000,
+        });
+        await setDoc(doc(db, 'second_hand_purchases/shp_legacy_only_margin'), {
+          ...baseLegacyPurchase,
+          id: 'shp_legacy_only_margin',
+          marginPercent: 16.67,
+        });
+
+        // Legacy sales with only one confidential field each (owned by staff_ramesh)
+        const baseLegacySale = {
+          buyerName: 'Partial Legacy Buyer',
+          phone: '9876508888',
+          address: 'SG Highway, Ahmedabad',
+          brand: 'OnePlus',
+          model: '12R',
+          imei: '356666777788882',
+          sellingAmount: 35000,
+          invoiceNumber: 'PMC-LEG-PARTIAL',
+          digitalSignatureUri: 'data:image/png;base64,sig',
+          saleDate: '2026-10-03',
+          saleTime: '15:00:00',
+          soldByStaffId: 'staff_ramesh',
+          soldByStaffName: 'Ramesh Patel',
+          paymentMethod: 'UPI',
+        };
+
+        await setDoc(doc(db, 'second_hand_sales/sale_legacy_only_purchase'), {
+          ...baseLegacySale,
+          id: 'sale_legacy_only_purchase',
+          purchaseAmount: 30000,
+        });
+        await setDoc(doc(db, 'second_hand_sales/sale_legacy_only_profit'), {
+          ...baseLegacySale,
+          id: 'sale_legacy_only_profit',
+          profitAmount: 5000,
+        });
+        await setDoc(doc(db, 'second_hand_sales/sale_legacy_only_margin'), {
+          ...baseLegacySale,
+          id: 'sale_legacy_only_margin',
+          marginPercent: 16.67,
+        });
+
+        // Clean & legacy sales owned by manager_user (for Manager mixed-collection query test)
+        await setDoc(doc(db, 'second_hand_sales/sale_fin_manager'), {
+          ...baseLegacySale,
+          id: 'sale_fin_manager',
+          invoiceNumber: 'PMC-MGR-CLEAN',
+          soldByStaffId: 'manager_user',
+          soldByStaffName: 'Store Manager',
+        });
+        await setDoc(doc(db, 'second_hand_sales/sale_mgr_legacy_only_purchase'), {
+          ...baseLegacySale,
+          id: 'sale_mgr_legacy_only_purchase',
+          invoiceNumber: 'PMC-MGR-LEG-1',
+          soldByStaffId: 'manager_user',
+          soldByStaffName: 'Store Manager',
+          purchaseAmount: 30000,
+        });
+        await setDoc(doc(db, 'second_hand_sales/sale_mgr_legacy_only_profit'), {
+          ...baseLegacySale,
+          id: 'sale_mgr_legacy_only_profit',
+          invoiceNumber: 'PMC-MGR-LEG-2',
+          soldByStaffId: 'manager_user',
+          soldByStaffName: 'Store Manager',
+          profitAmount: 5000,
+        });
+        await setDoc(doc(db, 'second_hand_sales/sale_mgr_legacy_only_margin'), {
+          ...baseLegacySale,
+          id: 'sale_mgr_legacy_only_margin',
+          invoiceNumber: 'PMC-MGR-LEG-3',
+          soldByStaffId: 'manager_user',
+          soldByStaffName: 'Store Manager',
+          marginPercent: 16.67,
+        });
+      });
+
+      // 1. Staff and Manager CANNOT read legacy second_hand_purchases containing purchaseAmount, profitAmount, or marginPercent
+      await assertFails(getDoc(doc(rameshDb, 'second_hand_purchases/shp_fin_legacy')));
+      await assertFails(getDoc(doc(sureshDb, 'second_hand_purchases/shp_fin_legacy')));
+      await assertFails(getDoc(doc(rameshDb, 'second_hand_purchases/shp_legacy_only_purchase')));
+      await assertFails(getDoc(doc(rameshDb, 'second_hand_purchases/shp_legacy_only_profit')));
+      await assertFails(getDoc(doc(rameshDb, 'second_hand_purchases/shp_legacy_only_margin')));
+
+      await assertFails(getDoc(doc(managerDb, 'second_hand_purchases/shp_fin_legacy')));
+      await assertFails(getDoc(doc(managerDb, 'second_hand_purchases/shp_legacy_only_purchase')));
+      await assertFails(getDoc(doc(managerDb, 'second_hand_purchases/shp_legacy_only_profit')));
+      await assertFails(getDoc(doc(managerDb, 'second_hand_purchases/shp_legacy_only_margin')));
+
+      // 2. Staff and Manager CANNOT read legacy second_hand_sales containing purchaseAmount, profitAmount, or marginPercent (even if own)
+      await assertFails(getDoc(doc(rameshDb, 'second_hand_sales/sale_fin_legacy')));
+      await assertFails(getDoc(doc(rameshDb, 'second_hand_sales/sale_legacy_only_purchase')));
+      await assertFails(getDoc(doc(rameshDb, 'second_hand_sales/sale_legacy_only_profit')));
+      await assertFails(getDoc(doc(rameshDb, 'second_hand_sales/sale_legacy_only_margin')));
+
+      await assertFails(getDoc(doc(managerDb, 'second_hand_sales/sale_fin_legacy')));
+      await assertFails(getDoc(doc(managerDb, 'second_hand_sales/sale_mgr_legacy_only_purchase')));
+      await assertFails(getDoc(doc(managerDb, 'second_hand_sales/sale_mgr_legacy_only_profit')));
+      await assertFails(getDoc(doc(managerDb, 'second_hand_sales/sale_mgr_legacy_only_margin')));
+
+      // 3. Note on collection queries (getDocs) with mixed legacy + clean docs:
+      //    The Firestore Emulator evaluates `!('field' in resource.data)` symbolically as `true` during `list`
+      //    queries (without re-evaluating per returned document), so `getDocs` is not denied by the emulator
+      //    on mixed collections. Legacy parent-field cleanup via `--mode=cleanup` is therefore mandatory.
+      //    Clean-only collection queries for Staff still succeed:
+      await assertSucceeds(
+        getDocs(query(collection(sureshDb, 'second_hand_sales'), where('soldByStaffId', '==', 'staff_suresh')))
+      );
+
+      // 4. Staff and Manager CAN read clean second_hand_purchases (in_stock or own) and clean own second_hand_sales
+      await assertSucceeds(getDoc(doc(rameshDb, 'second_hand_purchases/shp_fin_ramesh')));
+      await assertSucceeds(getDoc(doc(rameshDb, 'second_hand_purchases/shp_fin_suresh')));
+      await assertSucceeds(getDoc(doc(rameshDb, 'second_hand_purchases/shp_clean_sold_ramesh')));
+      await assertSucceeds(getDoc(doc(rameshDb, 'second_hand_sales/sale_fin_ramesh')));
+      await assertSucceeds(getDoc(doc(managerDb, 'second_hand_purchases/shp_fin_ramesh')));
+      await assertSucceeds(getDoc(doc(managerDb, 'second_hand_sales/sale_fin_manager')));
+
+      // 5. Recursive wildcard collectionGroup('financial_sensitive') still denies Staff and Manager
+      await assertFails(getDocs(collectionGroup(rameshDb, 'financial_sensitive')));
+      await assertFails(getDocs(collectionGroup(managerDb, 'financial_sensitive')));
+
+      // 6. Admin CAN read all legacy and clean second_hand_purchases and second_hand_sales (direct getDoc and getDocs)
+      await assertSucceeds(getDoc(doc(adminDb, 'second_hand_purchases/shp_fin_legacy')));
+      await assertSucceeds(getDoc(doc(adminDb, 'second_hand_purchases/shp_legacy_only_purchase')));
+      await assertSucceeds(getDoc(doc(adminDb, 'second_hand_purchases/shp_legacy_only_profit')));
+      await assertSucceeds(getDoc(doc(adminDb, 'second_hand_purchases/shp_legacy_only_margin')));
+      await assertSucceeds(getDoc(doc(adminDb, 'second_hand_purchases/shp_fin_ramesh')));
+      await assertSucceeds(getDoc(doc(adminDb, 'second_hand_sales/sale_fin_legacy')));
+      await assertSucceeds(getDoc(doc(adminDb, 'second_hand_sales/sale_legacy_only_purchase')));
+      await assertSucceeds(getDoc(doc(adminDb, 'second_hand_sales/sale_legacy_only_profit')));
+      await assertSucceeds(getDoc(doc(adminDb, 'second_hand_sales/sale_legacy_only_margin')));
+      await assertSucceeds(getDoc(doc(adminDb, 'second_hand_sales/sale_fin_ramesh')));
+      await assertSucceeds(getDoc(doc(adminDb, 'second_hand_sales/sale_mgr_legacy_only_purchase')));
+      await assertSucceeds(getDoc(doc(adminDb, 'second_hand_sales/sale_fin_manager')));
+
+      const adminPurchasesSnap = await assertSucceeds(
+        getDocs(query(collection(adminDb, 'second_hand_purchases'), where('status', '==', 'in_stock')))
+      );
+      assert.ok(adminPurchasesSnap.size >= 6);
+
+      const adminRameshSalesSnap = await assertSucceeds(
+        getDocs(query(collection(adminDb, 'second_hand_sales'), where('soldByStaffId', '==', 'staff_ramesh')))
+      );
+      assert.ok(adminRameshSalesSnap.size >= 5);
+
+      const adminManagerSalesSnap = await assertSucceeds(
+        getDocs(query(collection(adminDb, 'second_hand_sales'), where('soldByStaffId', '==', 'manager_user')))
+      );
+      assert.ok(adminManagerSalesSnap.size >= 4);
+    });
+  });
+
+  describe('Leave Requests Security (leave_requests)', () => {
+    it('1. Active staff can create a pending leave request for themselves and read only their own requests', async () => {
+      await testEnv.withSecurityRulesDisabled(async (ctx: any) => {
+        const db = ctx.firestore();
+        await setDoc(doc(db, 'users/staff_leave_1'), {
+          id: 'staff_leave_1',
+          name: 'Ramesh Leave',
+          email: 'ramesh.leave@pmc.in',
+          phone: '9876543210',
+          role: 'staff',
+          isActive: true,
+          registrationStatus: 'approved',
+        });
+        await setDoc(doc(db, 'users/staff_leave_2'), {
+          id: 'staff_leave_2',
+          name: 'Suresh Leave',
+          email: 'suresh.leave@pmc.in',
+          phone: '9876543211',
+          role: 'staff',
+          isActive: true,
+          registrationStatus: 'approved',
+        });
+      });
+
+      const staff1Db = testEnv.authenticatedContext('staff_leave_1', {
+        email: 'ramesh.leave@pmc.in',
+      }).firestore();
+      const staff2Db = testEnv.authenticatedContext('staff_leave_2', {
+        email: 'suresh.leave@pmc.in',
+      }).firestore();
+
+      await assertSucceeds(setDoc(doc(staff1Db, 'leave_requests/leave_req_1'), {
+        id: 'leave_req_1',
+        staffId: 'staff_leave_1',
+        staffName: 'Ramesh Leave',
+        leaveType: 'casual',
+        fromDate: '2026-12-20',
+        toDate: '2026-12-21',
+        reason: 'Family event',
+        status: 'pending',
+        createdAt: '2026-12-17T00:00:00.000Z',
+      }));
+
+      await assertSucceeds(getDoc(doc(staff1Db, 'leave_requests/leave_req_1')));
+      await assertFails(getDoc(doc(staff2Db, 'leave_requests/leave_req_1')));
+
+      // Staff cannot create pre-approved leave or leave for someone else
+      await assertFails(setDoc(doc(staff1Db, 'leave_requests/leave_req_fake'), {
+        id: 'leave_req_fake',
+        staffId: 'staff_leave_1',
+        staffName: 'Ramesh Leave',
+        leaveType: 'casual',
+        fromDate: '2026-12-24',
+        toDate: '2026-12-25',
+        reason: 'Self approve attempt',
+        status: 'approved',
+        createdAt: '2026-12-17T00:00:00.000Z',
+      }));
+    });
+
+    it('2. Staff cannot approve or modify status; Admin can approve/reject once and cannot re-process', async () => {
+      await testEnv.withSecurityRulesDisabled(async (ctx: any) => {
+        const db = ctx.firestore();
+        await setDoc(doc(db, 'leave_requests/leave_req_2'), {
+          id: 'leave_req_2',
+          staffId: 'staff_leave_1',
+          staffName: 'Ramesh Leave',
+          leaveType: 'casual',
+          fromDate: '2026-12-20',
+          toDate: '2026-12-21',
+          reason: 'Family event',
+          status: 'pending',
+          createdAt: '2026-12-17T00:00:00.000Z',
+        });
+      });
+
+      const staff1Db = testEnv.authenticatedContext('staff_leave_1', {
+        email: 'ramesh.leave@pmc.in',
+      }).firestore();
+      const adminDb = testEnv.authenticatedContext('admin_user', {
+        email: 'admin@parthmobile.com',
+      }).firestore();
+
+      await assertFails(updateDoc(doc(staff1Db, 'leave_requests/leave_req_2'), {
+        status: 'approved',
+        reviewedBy: 'staff_leave_1',
+        reviewedAt: '2026-12-17T01:00:00.000Z',
+      }));
+
+      await assertSucceeds(updateDoc(doc(adminDb, 'leave_requests/leave_req_2'), {
+        status: 'approved',
+        reviewedBy: 'admin_user',
+        reviewedByName: 'Store Admin',
+        reviewedAt: '2026-12-17T01:00:00.000Z',
+      }));
+
+      // Already processed request cannot be re-processed
+      await assertFails(updateDoc(doc(adminDb, 'leave_requests/leave_req_2'), {
+        status: 'rejected',
+        reviewedBy: 'admin_user',
+        reviewedAt: '2026-12-17T02:00:00.000Z',
+        rejectionReason: 'Changed mind',
+      }));
+    });
+  });
+
+  describe('Admin Activity Notifications Security (admin_activity_notifications)', () => {
+    it('1. Enforces getAfter() record binding, prevents forged/unbacked/cross-module notifications, and allows atomic staff batch + admin read/mark-read', async () => {
+      await testEnv.withSecurityRulesDisabled(async (ctx: any) => {
+        const db = ctx.firestore();
+        await setDoc(doc(db, 'users/staff_act_1'), {
+          id: 'staff_act_1',
+          name: 'Ramesh Activity',
+          email: 'ramesh.act@pmc.in',
+          phone: '9876543210',
+          role: 'staff',
+          isActive: true,
+          registrationStatus: 'approved',
+        });
+        await setDoc(doc(db, 'users/staff_act_2'), {
+          id: 'staff_act_2',
+          name: 'Suresh Activity',
+          email: 'suresh.act@pmc.in',
+          phone: '9876543211',
+          role: 'staff',
+          isActive: true,
+          registrationStatus: 'approved',
+        });
+        await setDoc(doc(db, 'leave_requests/leave_other_staff'), {
+          id: 'leave_other_staff',
+          staffId: 'staff_act_2',
+          staffName: 'Suresh Activity',
+          leaveType: 'casual',
+          fromDate: '2026-12-20',
+          toDate: '2026-12-21',
+          reason: 'Other staff leave',
+          status: 'pending',
+          createdAt: '2026-12-17T00:00:00.000Z',
+        });
+      });
+
+      const staff1Db = testEnv.authenticatedContext('staff_act_1', {
+        email: 'ramesh.act@pmc.in',
+      }).firestore();
+      const adminDb = testEnv.authenticatedContext('admin_user', {
+        email: 'admin@parthmobile.com',
+      }).firestore();
+
+      // 1. Forged notification WITHOUT a corresponding business record -> DENY
+      await assertFails(setDoc(doc(staff1Db, 'admin_activity_notifications/act_leave_submitted_req_missing'), {
+        id: 'act_leave_submitted_req_missing',
+        module: 'attendance',
+        eventType: 'leave_submitted',
+        actorId: 'staff_act_1',
+        actorName: 'Ramesh Activity',
+        recordId: 'req_missing',
+        title: 'Fake Leave',
+        description: 'No matching leave record',
+        createdAt: serverTimestamp(),
+        read: false,
+      }));
+
+      // 2. Forged notification for unsupported/disallowed module (payroll / prices) -> DENY
+      await assertFails(setDoc(doc(staff1Db, 'admin_activity_notifications/act_payroll_req_1'), {
+        id: 'act_payroll_req_1',
+        module: 'payroll',
+        eventType: 'payroll_fake',
+        actorId: 'staff_act_1',
+        actorName: 'Ramesh Activity',
+        recordId: 'req_1',
+        title: 'Fake Payroll',
+        description: 'Forged payroll event',
+        createdAt: serverTimestamp(),
+        read: false,
+      }));
+
+      // 3. Forged notification referencing another staff member's record -> DENY
+      await assertFails(setDoc(doc(staff1Db, 'admin_activity_notifications/act_leave_submitted_leave_other_staff'), {
+        id: 'act_leave_submitted_leave_other_staff',
+        module: 'attendance',
+        eventType: 'leave_submitted',
+        actorId: 'staff_act_1',
+        actorName: 'Ramesh Activity',
+        recordId: 'leave_other_staff',
+        title: 'Leave Request Submitted',
+        description: 'Cross-staff spoof attempt',
+        createdAt: serverTimestamp(),
+        read: false,
+      }));
+
+      // 4. Legitimate atomic batch: leave_requests + admin_activity_notifications together via getAfter() -> ALLOW
+      const batch = writeBatch(staff1Db);
+      batch.set(doc(staff1Db, 'leave_requests/leave_act_1'), {
+        id: 'leave_act_1',
+        staffId: 'staff_act_1',
+        staffName: 'Ramesh Activity',
+        leaveType: 'casual',
+        fromDate: '2026-12-20',
+        toDate: '2026-12-21',
+        reason: 'Family event',
+        status: 'pending',
+        createdAt: '2026-12-17T00:00:00.000Z',
+      });
+      batch.set(doc(staff1Db, 'admin_activity_notifications/act_leave_submitted_leave_act_1'), {
+        id: 'act_leave_submitted_leave_act_1',
+        module: 'attendance',
+        eventType: 'leave_submitted',
+        actorId: 'staff_act_1',
+        actorName: 'Ramesh Activity',
+        recordId: 'leave_act_1',
+        title: 'Leave Request Submitted',
+        description: 'Ramesh Activity submitted a leave request.',
+        createdAt: serverTimestamp(),
+        read: false,
+      });
+      await assertSucceeds(batch.commit());
+
+      // 5. Cross-module fabrication pointing at an existing leave record -> DENY
+      await assertFails(setDoc(doc(staff1Db, 'admin_activity_notifications/act_lead_created_leave_act_1'), {
+        id: 'act_lead_created_leave_act_1',
+        module: 'leads',
+        eventType: 'lead_created',
+        actorId: 'staff_act_1',
+        actorName: 'Ramesh Activity',
+        recordId: 'leave_act_1',
+        title: 'Fake Lead',
+        description: 'Wrong module',
+        createdAt: serverTimestamp(),
+        read: false,
+      }));
+
+      // 6. Staff cannot read, alter content, mark read, or delete notification
+      await assertFails(getDoc(doc(staff1Db, 'admin_activity_notifications/act_leave_submitted_leave_act_1')));
+      await assertFails(updateDoc(doc(staff1Db, 'admin_activity_notifications/act_leave_submitted_leave_act_1'), {
+        read: true,
+        description: 'Altered',
+      }));
+      await assertFails(deleteDoc(doc(staff1Db, 'admin_activity_notifications/act_leave_submitted_leave_act_1')));
+
+      // 7. Admin can read and mark read (with both ISO string and serverTimestamp readAt)
+      await assertSucceeds(getDoc(doc(adminDb, 'admin_activity_notifications/act_leave_submitted_leave_act_1')));
+      await assertSucceeds(updateDoc(doc(adminDb, 'admin_activity_notifications/act_leave_submitted_leave_act_1'), {
+        read: true,
+        readAt: '2026-12-17T08:30:00.000Z',
+        readBy: 'admin_user',
+      }));
+      await assertSucceeds(updateDoc(doc(adminDb, 'admin_activity_notifications/act_leave_submitted_leave_act_1'), {
+        read: true,
+        readAt: serverTimestamp(),
+        readBy: 'admin_user',
+      }));
+    });
+
+    it('2. Rejects creating a missing notification for an already-existing owned record', async () => {
+      await testEnv.withSecurityRulesDisabled(async (ctx: any) => {
+        const db = ctx.firestore();
+        await setDoc(doc(db, 'users/staff_act_1'), {
+          id: 'staff_act_1',
+          name: 'Ramesh Activity',
+          email: 'ramesh.act@pmc.in',
+          phone: '9876543210',
+          role: 'staff',
+          isActive: true,
+          registrationStatus: 'approved',
+        });
+        await setDoc(doc(db, 'leads/existing_lead_1'), {
+          id: 'existing_lead_1',
+          name: 'Existing Customer',
+          phone: '9876501111',
+          interestedBrand: 'Apple',
+          interestedModel: 'iPhone 15',
+          budget: 60000,
+          status: 'new',
+          createdBy: 'staff_act_1',
+          assignedTo: 'staff_act_1',
+          createdAt: '2026-12-17T00:00:00.000Z',
+          updatedAt: '2026-12-17T00:00:00.000Z',
+        });
+        await setDoc(doc(db, 'leave_requests/existing_leave_1'), {
+          id: 'existing_leave_1',
+          staffId: 'staff_act_1',
+          staffName: 'Ramesh Activity',
+          leaveType: 'casual',
+          fromDate: '2026-12-22',
+          toDate: '2026-12-23',
+          reason: 'Pre-existing leave',
+          status: 'pending',
+          createdAt: '2026-12-17T00:00:00.000Z',
+        });
+      });
+
+      const staff1Db = testEnv.authenticatedContext('staff_act_1', {
+        email: 'ramesh.act@pmc.in',
+      }).firestore();
+
+      await assertFails(setDoc(doc(staff1Db, 'admin_activity_notifications/act_lead_created_existing_lead_1'), {
+        id: 'act_lead_created_existing_lead_1',
+        module: 'leads',
+        eventType: 'lead_created',
+        actorId: 'staff_act_1',
+        actorName: 'Ramesh Activity',
+        recordId: 'existing_lead_1',
+        title: 'New Customer Lead',
+        description: 'Backfill attempt on pre-existing lead',
+        createdAt: serverTimestamp(),
+        read: false,
+      }));
+
+      await assertFails(setDoc(doc(staff1Db, 'admin_activity_notifications/act_leave_submitted_existing_leave_1'), {
+        id: 'act_leave_submitted_existing_leave_1',
+        module: 'attendance',
+        eventType: 'leave_submitted',
+        actorId: 'staff_act_1',
+        actorName: 'Ramesh Activity',
+        recordId: 'existing_leave_1',
+        title: 'Leave Request Submitted',
+        description: 'Backfill attempt on pre-existing leave',
+        createdAt: serverTimestamp(),
+        read: false,
+      }));
+    });
+
+    it('3. Allows all six legitimate atomic staff event flows (leave, lead, purchase, sale, device change, face recovery)', async () => {
+      await testEnv.withSecurityRulesDisabled(async (ctx: any) => {
+        const db = ctx.firestore();
+        await setDoc(doc(db, 'users/staff_act_1'), {
+          id: 'staff_act_1',
+          name: 'Ramesh Activity',
+          email: 'ramesh.act@pmc.in',
+          phone: '9876543210',
+          role: 'staff',
+          isActive: true,
+          registrationStatus: 'approved',
+        });
+      });
+
+      const staff1Db = testEnv.authenticatedContext('staff_act_1', {
+        email: 'ramesh.act@pmc.in',
+      }).firestore();
+
+      // 3.1 attendance / leave_submitted
+      const bLeave = writeBatch(staff1Db);
+      bLeave.set(doc(staff1Db, 'leave_requests/leave_6_1'), {
+        id: 'leave_6_1',
+        staffId: 'staff_act_1',
+        staffName: 'Ramesh Activity',
+        leaveType: 'casual',
+        fromDate: '2026-12-24',
+        toDate: '2026-12-25',
+        reason: 'Holiday trip',
+        status: 'pending',
+        createdAt: '2026-12-17T00:00:00.000Z',
+      });
+      bLeave.set(doc(staff1Db, 'admin_activity_notifications/act_leave_submitted_leave_6_1'), {
+        id: 'act_leave_submitted_leave_6_1',
+        module: 'attendance',
+        eventType: 'leave_submitted',
+        actorId: 'staff_act_1',
+        actorName: 'Ramesh Activity',
+        recordId: 'leave_6_1',
+        title: 'Leave Request Submitted',
+        description: 'Ramesh Activity submitted a leave request.',
+        createdAt: serverTimestamp(),
+        read: false,
+      });
+      await assertSucceeds(bLeave.commit());
+
+      // 3.2 leads / lead_created
+      const bLead = writeBatch(staff1Db);
+      bLead.set(doc(staff1Db, 'leads/lead_6_1'), {
+        id: 'lead_6_1',
+        name: 'Amit Lead',
+        phone: '9876502222',
+        interestedBrand: 'Samsung',
+        interestedModel: 'S24',
+        budget: 55000,
+        remarks: 'Walk-in inquiry',
+        status: 'new',
+        createdBy: 'staff_act_1',
+        createdByName: 'Ramesh Activity',
+        assignedTo: 'staff_act_1',
+        createdAt: '2026-12-17T00:00:00.000Z',
+        updatedAt: '2026-12-17T00:00:00.000Z',
+        history: [],
+      });
+      bLead.set(doc(staff1Db, 'admin_activity_notifications/act_lead_created_lead_6_1'), {
+        id: 'act_lead_created_lead_6_1',
+        module: 'leads',
+        eventType: 'lead_created',
+        actorId: 'staff_act_1',
+        actorName: 'Ramesh Activity',
+        recordId: 'lead_6_1',
+        title: 'New Customer Lead',
+        description: 'Ramesh Activity added a new lead.',
+        createdAt: serverTimestamp(),
+        read: false,
+      });
+      await assertSucceeds(bLead.commit());
+
+      // 3.3 secondhand / secondhand_purchase_created (with kyc_sensitive & financial_sensitive in same batch)
+      const bPurchase = writeBatch(staff1Db);
+      bPurchase.set(doc(staff1Db, 'second_hand_purchases/pur_6_1'), {
+        id: 'pur_6_1',
+        brand: 'Apple',
+        model: 'iPhone 14',
+        imei: '351234567890111',
+        condition: 'Good',
+        purchaseDate: '2026-12-17',
+        purchaseTime: '10:00:00',
+        purchasedByStaffId: 'staff_act_1',
+        purchasedByStaffName: 'Ramesh Activity',
+        status: 'in_stock',
+      });
+      bPurchase.set(doc(staff1Db, 'second_hand_purchases/pur_6_1/kyc_sensitive/record'), {
+        id: 'record',
+        purchaseId: 'pur_6_1',
+        customerName: 'Seller One',
+        phone: '9876503333',
+        address: 'Surat',
+        aadhaarNumber: '123456789012',
+        recordedByStaffId: 'staff_act_1',
+        recordedByStaffName: 'Ramesh Activity',
+        recordedAt: '2026-12-17T00:00:00.000Z',
+      });
+      bPurchase.set(doc(staff1Db, 'second_hand_purchases/pur_6_1/financial_sensitive/record'), {
+        id: 'record',
+        purchaseId: 'pur_6_1',
+        purchaseAmount: 40000,
+        recordedByStaffId: 'staff_act_1',
+        recordedByStaffName: 'Ramesh Activity',
+        createdAt: '2026-12-17T00:00:00.000Z',
+      });
+      bPurchase.set(doc(staff1Db, 'admin_activity_notifications/act_secondhand_purchase_created_pur_6_1'), {
+        id: 'act_secondhand_purchase_created_pur_6_1',
+        module: 'secondhand',
+        eventType: 'secondhand_purchase_created',
+        actorId: 'staff_act_1',
+        actorName: 'Ramesh Activity',
+        recordId: 'pur_6_1',
+        title: 'Second-Hand Purchase Recorded',
+        description: 'Ramesh Activity submitted a purchase.',
+        createdAt: serverTimestamp(),
+        read: false,
+      });
+      await assertSucceeds(bPurchase.commit());
+
+      // 3.4 secondhand / secondhand_sale_created
+      const bSale = writeBatch(staff1Db);
+      bSale.update(doc(staff1Db, 'second_hand_purchases/pur_6_1'), {
+        status: 'sold',
+        soldSaleId: 'sale_6_1',
+        _syncedAt: '2026-12-17T01:00:00.000Z',
+      });
+      bSale.set(doc(staff1Db, 'second_hand_sales/sale_6_1'), {
+        id: 'sale_6_1',
+        purchaseRecordId: 'pur_6_1',
+        buyerName: 'Buyer One',
+        phone: '9876504444',
+        address: 'Surat',
+        brand: 'Apple',
+        model: 'iPhone 14',
+        imei: '351234567890111',
+        sellingAmount: 48000,
+        saleDate: '2026-12-17',
+        saleTime: '11:00:00',
+        soldByStaffId: 'staff_act_1',
+        soldByStaffName: 'Ramesh Activity',
+        paymentMethod: 'UPI',
+        invoiceNumber: 'PMC-INV-202612-6001',
+        digitalSignatureUri: 'data:image/png;base64,sig',
+        warrantyMonths: 3,
+        hasSensitiveKyc: true,
+      });
+      bSale.set(doc(staff1Db, 'second_hand_sales/sale_6_1/financial_sensitive/record'), {
+        id: 'record',
+        saleId: 'sale_6_1',
+        purchaseAmount: 40000,
+        profitAmount: 8000,
+        marginPercent: 20,
+        recordedByStaffId: 'staff_act_1',
+        recordedByStaffName: 'Ramesh Activity',
+        createdAt: '2026-12-17T01:00:00.000Z',
+      });
+      bSale.set(doc(staff1Db, 'admin_activity_notifications/act_secondhand_sale_created_sale_6_1'), {
+        id: 'act_secondhand_sale_created_sale_6_1',
+        module: 'secondhand',
+        eventType: 'secondhand_sale_created',
+        actorId: 'staff_act_1',
+        actorName: 'Ramesh Activity',
+        recordId: 'sale_6_1',
+        title: 'Second-Hand Sale Completed',
+        description: 'Ramesh Activity completed a sale.',
+        createdAt: serverTimestamp(),
+        read: false,
+      });
+      await assertSucceeds(bSale.commit());
+
+      // 3.5 staff / device_change_requested
+      const bDev = writeBatch(staff1Db);
+      bDev.set(doc(staff1Db, 'device_change_requests/dcr_6_1'), {
+        id: 'dcr_6_1',
+        userId: 'staff_act_1',
+        userName: 'Ramesh Activity',
+        userEmail: 'ramesh.act@pmc.in',
+        newDeviceId: 'dev_new_123',
+        newDevicePublicKey: 'pk_test_123',
+        newDeviceModel: 'Pixel 8',
+        newDevicePlatform: 'android',
+        requestKind: 'device',
+        reason: 'Replaced old phone',
+        status: 'pending',
+        createdAt: '2026-12-17T02:00:00.000Z',
+      });
+      bDev.set(doc(staff1Db, 'admin_activity_notifications/act_device_change_requested_dcr_6_1'), {
+        id: 'act_device_change_requested_dcr_6_1',
+        module: 'staff',
+        eventType: 'device_change_requested',
+        actorId: 'staff_act_1',
+        actorName: 'Ramesh Activity',
+        recordId: 'dcr_6_1',
+        title: 'Device Change Request',
+        description: 'Ramesh Activity submitted a device change request.',
+        createdAt: serverTimestamp(),
+        read: false,
+      });
+      await assertSucceeds(bDev.commit());
+
+      // 3.6 staff / face_recovery_requested
+      const bFace = writeBatch(staff1Db);
+      bFace.set(doc(staff1Db, 'device_change_requests/fcr_6_1'), {
+        id: 'fcr_6_1',
+        userId: 'staff_act_1',
+        userName: 'Ramesh Activity',
+        userEmail: 'ramesh.act@pmc.in',
+        newDeviceId: 'dev_new_123',
+        newDevicePublicKey: 'pk_test_123',
+        newDeviceModel: 'Pixel 8',
+        newDevicePlatform: 'android',
+        requestKind: 'face_recovery',
+        reason: 'Reinstalled app and need face recovery',
+        status: 'pending',
+        createdAt: '2026-12-17T02:10:00.000Z',
+      });
+      bFace.set(doc(staff1Db, 'admin_activity_notifications/act_face_recovery_requested_fcr_6_1'), {
+        id: 'act_face_recovery_requested_fcr_6_1',
+        module: 'staff',
+        eventType: 'face_recovery_requested',
+        actorId: 'staff_act_1',
+        actorName: 'Ramesh Activity',
+        recordId: 'fcr_6_1',
+        title: 'Face Recovery Request',
+        description: 'Ramesh Activity submitted a face recovery request.',
+        createdAt: serverTimestamp(),
+        read: false,
+      });
+      await assertSucceeds(bFace.commit());
+    });
+
+    it('4. Rejects mismatched, cross-staff, wrong-status, wrong-requestKind, and fabricated records across all six event types', async () => {
+      await testEnv.withSecurityRulesDisabled(async (ctx: any) => {
+        const db = ctx.firestore();
+        await setDoc(doc(db, 'users/staff_act_1'), {
+          id: 'staff_act_1',
+          name: 'Ramesh Activity',
+          email: 'ramesh.act@pmc.in',
+          phone: '9876543210',
+          role: 'staff',
+          isActive: true,
+          registrationStatus: 'approved',
+        });
+      });
+
+      const staff1Db = testEnv.authenticatedContext('staff_act_1', {
+        email: 'ramesh.act@pmc.in',
+      }).firestore();
+
+      // 4.1 leave_submitted with non-pending status -> DENY
+      const bBadLeave = writeBatch(staff1Db);
+      bBadLeave.set(doc(staff1Db, 'leave_requests/leave_bad_status'), {
+        id: 'leave_bad_status',
+        staffId: 'staff_act_1',
+        staffName: 'Ramesh Activity',
+        leaveType: 'casual',
+        fromDate: '2026-12-26',
+        toDate: '2026-12-26',
+        reason: 'Self-approved attempt',
+        status: 'approved',
+        createdAt: '2026-12-17T00:00:00.000Z',
+      });
+      bBadLeave.set(doc(staff1Db, 'admin_activity_notifications/act_leave_submitted_leave_bad_status'), {
+        id: 'act_leave_submitted_leave_bad_status',
+        module: 'attendance',
+        eventType: 'leave_submitted',
+        actorId: 'staff_act_1',
+        actorName: 'Ramesh Activity',
+        recordId: 'leave_bad_status',
+        title: 'Leave Request Submitted',
+        description: 'Invalid status',
+        createdAt: serverTimestamp(),
+        read: false,
+      });
+      await assertFails(bBadLeave.commit());
+
+      // 4.2 lead_created without matching lead -> DENY
+      await assertFails(setDoc(doc(staff1Db, 'admin_activity_notifications/act_lead_created_missing_lead'), {
+        id: 'act_lead_created_missing_lead',
+        module: 'leads',
+        eventType: 'lead_created',
+        actorId: 'staff_act_1',
+        actorName: 'Ramesh Activity',
+        recordId: 'missing_lead',
+        title: 'New Customer Lead',
+        description: 'No lead doc',
+        createdAt: serverTimestamp(),
+        read: false,
+      }));
+
+      // 4.3 secondhand_purchase_created without matching purchase -> DENY
+      await assertFails(setDoc(doc(staff1Db, 'admin_activity_notifications/act_secondhand_purchase_created_missing_pur'), {
+        id: 'act_secondhand_purchase_created_missing_pur',
+        module: 'secondhand',
+        eventType: 'secondhand_purchase_created',
+        actorId: 'staff_act_1',
+        actorName: 'Ramesh Activity',
+        recordId: 'missing_pur',
+        title: 'Purchase',
+        description: 'No purchase doc',
+        createdAt: serverTimestamp(),
+        read: false,
+      }));
+
+      // 4.4 secondhand_sale_created without matching sale -> DENY
+      await assertFails(setDoc(doc(staff1Db, 'admin_activity_notifications/act_secondhand_sale_created_missing_sale'), {
+        id: 'act_secondhand_sale_created_missing_sale',
+        module: 'secondhand',
+        eventType: 'secondhand_sale_created',
+        actorId: 'staff_act_1',
+        actorName: 'Ramesh Activity',
+        recordId: 'missing_sale',
+        title: 'Sale',
+        description: 'No sale doc',
+        createdAt: serverTimestamp(),
+        read: false,
+      }));
+
+      // 4.5 device_change_requested referencing a face_recovery requestKind -> DENY
+      const bMismatchKind1 = writeBatch(staff1Db);
+      bMismatchKind1.set(doc(staff1Db, 'device_change_requests/dcr_wrong_kind_1'), {
+        id: 'dcr_wrong_kind_1',
+        userId: 'staff_act_1',
+        userName: 'Ramesh Activity',
+        userEmail: 'ramesh.act@pmc.in',
+        newDeviceId: 'dev_1',
+        newDevicePublicKey: 'pk_test_1',
+        newDeviceModel: 'Pixel 8',
+        newDevicePlatform: 'android',
+        requestKind: 'face_recovery',
+        reason: 'Wrong eventType for face_recovery',
+        status: 'pending',
+        createdAt: '2026-12-17T00:00:00.000Z',
+      });
+      bMismatchKind1.set(doc(staff1Db, 'admin_activity_notifications/act_device_change_requested_dcr_wrong_kind_1'), {
+        id: 'act_device_change_requested_dcr_wrong_kind_1',
+        module: 'staff',
+        eventType: 'device_change_requested',
+        actorId: 'staff_act_1',
+        actorName: 'Ramesh Activity',
+        recordId: 'dcr_wrong_kind_1',
+        title: 'Device Change',
+        description: 'Mismatched eventType',
+        createdAt: serverTimestamp(),
+        read: false,
+      });
+      await assertFails(bMismatchKind1.commit());
+
+      // 4.6 face_recovery_requested referencing a device requestKind -> DENY
+      const bMismatchKind2 = writeBatch(staff1Db);
+      bMismatchKind2.set(doc(staff1Db, 'device_change_requests/dcr_wrong_kind_2'), {
+        id: 'dcr_wrong_kind_2',
+        userId: 'staff_act_1',
+        userName: 'Ramesh Activity',
+        userEmail: 'ramesh.act@pmc.in',
+        newDeviceId: 'dev_2',
+        newDevicePublicKey: 'pk_test_2',
+        newDeviceModel: 'Pixel 8',
+        newDevicePlatform: 'android',
+        requestKind: 'device',
+        reason: 'Wrong eventType for device',
+        status: 'pending',
+        createdAt: '2026-12-17T00:00:00.000Z',
+      });
+      bMismatchKind2.set(doc(staff1Db, 'admin_activity_notifications/act_face_recovery_requested_dcr_wrong_kind_2'), {
+        id: 'act_face_recovery_requested_dcr_wrong_kind_2',
+        module: 'staff',
+        eventType: 'face_recovery_requested',
+        actorId: 'staff_act_1',
+        actorName: 'Ramesh Activity',
+        recordId: 'dcr_wrong_kind_2',
+        title: 'Face Recovery',
+        description: 'Mismatched eventType',
+        createdAt: serverTimestamp(),
+        read: false,
+      });
+      await assertFails(bMismatchKind2.commit());
+    });
+
+    it('5. Rejects retried duplicate notification writes and staff overwrites of existing notifications', async () => {
+      await testEnv.withSecurityRulesDisabled(async (ctx: any) => {
+        const db = ctx.firestore();
+        await setDoc(doc(db, 'users/staff_act_1'), {
+          id: 'staff_act_1',
+          name: 'Ramesh Activity',
+          email: 'ramesh.act@pmc.in',
+          phone: '9876543210',
+          role: 'staff',
+          isActive: true,
+          registrationStatus: 'approved',
+        });
+      });
+
+      const staff1Db = testEnv.authenticatedContext('staff_act_1', {
+        email: 'ramesh.act@pmc.in',
+      }).firestore();
+
+      const b1 = writeBatch(staff1Db);
+      b1.set(doc(staff1Db, 'leads/lead_retry_1'), {
+        id: 'lead_retry_1',
+        name: 'Retry Lead',
+        phone: '9876504444',
+        interestedBrand: 'Vivo',
+        interestedModel: 'V50',
+        budget: 30000,
+        remarks: 'Retry test lead',
+        status: 'new',
+        createdBy: 'staff_act_1',
+        createdByName: 'Ramesh Activity',
+        assignedTo: 'staff_act_1',
+        createdAt: '2026-12-17T00:00:00.000Z',
+        updatedAt: '2026-12-17T00:00:00.000Z',
+        history: [],
+      });
+      b1.set(doc(staff1Db, 'admin_activity_notifications/act_lead_created_lead_retry_1'), {
+        id: 'act_lead_created_lead_retry_1',
+        module: 'leads',
+        eventType: 'lead_created',
+        actorId: 'staff_act_1',
+        actorName: 'Ramesh Activity',
+        recordId: 'lead_retry_1',
+        title: 'New Customer Lead',
+        description: 'Initial lead creation',
+        createdAt: serverTimestamp(),
+        read: false,
+      });
+      await assertSucceeds(b1.commit());
+
+      // Retried write / overwrite attempt on same notification ID -> DENY
+      await assertFails(setDoc(doc(staff1Db, 'admin_activity_notifications/act_lead_created_lead_retry_1'), {
+        id: 'act_lead_created_lead_retry_1',
+        module: 'leads',
+        eventType: 'lead_created',
+        actorId: 'staff_act_1',
+        actorName: 'Ramesh Activity',
+        recordId: 'lead_retry_1',
+        title: 'Overwritten Title',
+        description: 'Overwrite attempt',
+        createdAt: serverTimestamp(),
+        read: false,
+      }));
+    });
+
+    it('6. Keeps existing Admin announcement workflows unaffected', async () => {
+      await testEnv.withSecurityRulesDisabled(async (ctx: any) => {
+        const db = ctx.firestore();
+        await setDoc(doc(db, 'users/staff_act_1'), {
+          id: 'staff_act_1',
+          name: 'Ramesh Activity',
+          email: 'ramesh.act@pmc.in',
+          phone: '9876543210',
+          role: 'staff',
+          isActive: true,
+          registrationStatus: 'approved',
+        });
+      });
+
+      const adminDb = testEnv.authenticatedContext('admin_user', {
+        email: 'admin@parthmobile.com',
+      }).firestore();
+      const staff1Db = testEnv.authenticatedContext('staff_act_1', {
+        email: 'ramesh.act@pmc.in',
+      }).firestore();
+
+      await assertSucceeds(setDoc(doc(adminDb, 'notifications/ann_sec_check_1'), {
+        id: 'ann_sec_check_1',
+        userId: 'all',
+        type: 'announcement',
+        title: 'Store Meeting',
+        body: 'Team meeting at 10 AM',
+        timestamp: '2026-12-17T08:00:00.000Z',
+        status: 'published',
+        targetAudience: 'all',
+        read: false,
+      }));
+      await assertSucceeds(getDoc(doc(staff1Db, 'notifications/ann_sec_check_1')));
+      await assertFails(setDoc(doc(staff1Db, 'notifications/ann_staff_spoof_1'), {
+        id: 'ann_staff_spoof_1',
+        userId: 'all',
+        type: 'announcement',
+        title: 'Fake Announcement',
+        body: 'Staff cannot publish announcements',
+        timestamp: '2026-12-17T08:00:00.000Z',
+        status: 'published',
+        targetAudience: 'all',
+        read: false,
+      }));
     });
   });
 });

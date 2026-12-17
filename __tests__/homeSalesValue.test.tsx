@@ -171,9 +171,9 @@ describe('Home Screen — Performance Overview Sales Value', () => {
     });
 
     it('9. handles permission-denied and network-error states without showing misleading ₹0', async () => {
-      jest
+      const mySalesSpy = jest
         .spyOn(FirestoreSyncService, 'fetchMySecondHandSales')
-        .mockRejectedValueOnce({ code: 'permission-denied', message: 'Missing or insufficient permissions.' });
+        .mockRejectedValue({ code: 'permission-denied', message: 'Missing or insufficient permissions.' });
 
       let permTree!: ReactTestRenderer.ReactTestRenderer;
       await act(async () => {
@@ -185,9 +185,7 @@ describe('Home Screen — Performance Overview Sales Value', () => {
       expect(permText).toContain('Restricted');
       expect(permText).toContain('RESTRICTED');
 
-      jest
-        .spyOn(FirestoreSyncService, 'fetchMySecondHandSales')
-        .mockRejectedValueOnce(new Error('Network request failed'));
+      mySalesSpy.mockRejectedValue(new Error('Network request failed'));
 
       let netTree!: ReactTestRenderer.ReactTestRenderer;
       await act(async () => {
@@ -198,6 +196,7 @@ describe('Home Screen — Performance Overview Sales Value', () => {
       expect(netText).toContain('Sales Value');
       expect(netText).toContain('Offline');
       expect(netText).toContain('OFFLINE');
+      mySalesSpy.mockRestore();
     });
 
     it('10. Admin sees sales from all staff via fetchAllSecondHandSalesAdmin, while Staff is blocked from Admin query', async () => {

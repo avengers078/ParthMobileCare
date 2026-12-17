@@ -22,6 +22,20 @@ jest.mock('firebase/firestore', () => ({
   setDoc: (...args: any[]) => mockSetDoc(...args),
   getDoc: (...args: any[]) => mockGetDoc(...args),
   getDocs: (...args: any[]) => mockGetDocs(...args),
+  serverTimestamp: jest.fn(() => ({ _serverTimestamp: true })),
+  writeBatch: jest.fn(() => {
+    const ops: Array<() => Promise<any>> = [];
+    return {
+      set: (ref: any, data: any) => ops.push(() => mockSetDoc(ref, data)),
+      update: (ref: any, data: any) => ops.push(() => mockSetDoc(ref, data)),
+      delete: () => ops.push(async () => undefined),
+      commit: async () => {
+        for (const op of ops) {
+          await op();
+        }
+      },
+    };
+  }),
 }));
 
 jest.mock('../src/services/deviceSecurityService', () => ({

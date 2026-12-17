@@ -107,6 +107,8 @@ admin-dashboard/Test_Attendance_Export_*.xlsx
 
 # Private Firebase cleanup backup
 scripts/backup_staff_cleanup_20261122.json
+backups/
+*.backup.json
 
 # Generated Android React Native bundle
 android/app/src/main/assets/index.android.bundle

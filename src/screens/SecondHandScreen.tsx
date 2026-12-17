@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   View,
   Text,
@@ -34,6 +34,8 @@ import {
 import { SecondHandPurchase, SecondHandSale } from '../types';
 import { StorageService } from '../services/storageService';
 import { SecondHandService } from '../services/secondHandService';
+import { FirestoreSyncService } from '../services/firestoreSync';
+import { filterEligibleCompletedSales } from '../services/staffPerformanceService';
 import { CloudinaryService } from '../services/cloudinaryService';
 import { formatCurrency, formatDate } from '../utils/format';
 import { sendWhatsAppMessage, MESSAGE_TEMPLATES } from '../utils/whatsapp';
@@ -45,14 +47,32 @@ import {
   validateMobileNumber,
 } from '../utils/validation';
 
-export const SecondHandScreen: React.FC<{ navigation?: any }> = ({ navigation }) => {
-  const { currentUser, isAdmin, isManager } = useAuth();
+export type SecondHandTab = 'purchases' | 'sales' | 'imei_search';
+
+export function resolveSecondHandInitialTab(initialTab?: unknown): SecondHandTab {
+  if (initialTab === 'sales' || initialTab === 'imei_search' || initialTab === 'purchases') {
+    return initialTab;
+  }
+  return 'purchases';
+}
+
+export const SecondHandScreen: React.FC<{
+  navigation?: any;
+  route?: { params?: { initialTab?: SecondHandTab } };
+}> = ({ navigation, route }) => {
+  const { currentUser, isAdmin } = useAuth();
   const { colors, isDark } = useTheme();
   const { config } = useShopConfig();
 
-  const [activeTab, setActiveTab] = useState<'purchases' | 'sales' | 'imei_search'>('purchases');
+  const [activeTab, setActiveTab] = useState<SecondHandTab>(() =>
+    resolveSecondHandInitialTab(route?.params?.initialTab)
+  );
   const [purchases, setPurchases] = useState<SecondHandPurchase[]>([]);
   const [sales, setSales] = useState<SecondHandSale[]>([]);
+
+  useEffect(() => {
+    setActiveTab(resolveSecondHandInitialTab(route?.params?.initialTab));
+  }, [route?.params?.initialTab]);
 
   // Modals
   const [purchaseModalVisible, setPurchaseModalVisible] = useState(false);
@@ -112,13 +132,35 @@ export const SecondHandScreen: React.FC<{ navigation?: any }> = ({ navigation })
 
   const loadData = useCallback(async () => {
     await StorageService.recoverUnsyncedPurchases().catch(() => {});
-    const [pList, sList] = await Promise.all([
+    const [pList, localSales] = await Promise.all([
       StorageService.getPurchases(),
       StorageService.getSales(),
     ]);
     setPurchases(pList);
-    setSales(sList);
-  }, []);
+    setSales(localSales);
+
+    if (currentUser?.id) {
+      try {
+        const remoteSales = isAdmin
+          ? await FirestoreSyncService.fetchAllSecondHandSalesAdmin()
+          : await FirestoreSyncService.fetchMySecondHandSales(currentUser.id);
+        if (Array.isArray(remoteSales) && remoteSales.length > 0) {
+          setSales(remoteSales);
+        }
+      } catch {
+        // Offline / fallback keeps localSales
+      }
+    }
+  }, [currentUser?.id, isAdmin]);
+
+  const completedSales = useMemo(
+    () =>
+      filterEligibleCompletedSales(sales, {
+        staffId: currentUser?.id,
+        isAdmin,
+      }),
+    [sales, currentUser?.id, isAdmin]
+  );
 
   useEffect(() => {
     loadData();
@@ -458,7 +500,9 @@ export const SecondHandScreen: React.FC<{ navigation?: any }> = ({ navigation })
 
       Alert.alert(
         'Sale Completed!',
-        `Invoice ${recordedSale.invoiceNumber} generated! Profit: ${formatCurrency(recordedSale.profitAmount)}`,
+        isAdmin
+          ? `Invoice ${recordedSale.invoiceNumber} generated! Profit: ${formatCurrency(recordedSale.profitAmount)}`
+          : `Invoice ${recordedSale.invoiceNumber} generated for ${formatCurrency(recordedSale.sellingAmount)}!`,
         [
           {
             text: 'View Invoice',
@@ -543,7 +587,17 @@ export const SecondHandScreen: React.FC<{ navigation?: any }> = ({ navigation })
     setSaleSignature('');
   };
 
-  const inStockList = purchases.filter(p => p.status === 'in_stock');
+  const visiblePurchases = useMemo(
+    () =>
+      isAdmin
+        ? purchases
+        : purchases.filter(
+            p => p.status === 'in_stock' || (currentUser?.id && p.purchasedByStaffId === currentUser.id)
+          ),
+    [purchases, isAdmin, currentUser?.id]
+  );
+
+  const inStockList = visiblePurchases.filter(p => p.status === 'in_stock');
 
   return (
     <ScreenContainer edges={['top', 'left', 'right']}>
@@ -581,13 +635,13 @@ export const SecondHandScreen: React.FC<{ navigation?: any }> = ({ navigation })
       <View style={styles.tabBarSection}>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tabChipsScroll}>
           <FilterChip
-            label={`Purchases (${purchases.length})`}
+            label={`Purchases (${visiblePurchases.length})`}
             icon={<AppIcon name="package" size={16} color={activeTab === 'purchases' ? '#FFFFFF' : colors.warning} />}
             active={activeTab === 'purchases'}
             onPress={() => setActiveTab('purchases')}
           />
           <FilterChip
-            label={`Sales (${sales.length})`}
+            label={`Sales (${completedSales.length})`}
             icon={<AppIcon name="wallet" size={16} color={activeTab === 'sales' ? '#FFFFFF' : colors.success} />}
             active={activeTab === 'sales'}
             onPress={() => setActiveTab('sales')}
@@ -604,7 +658,7 @@ export const SecondHandScreen: React.FC<{ navigation?: any }> = ({ navigation })
       {/* --- Tab 1: Purchases (Stock) --- */}
       {activeTab === 'purchases' && (
         <FlatList
-          data={purchases}
+          data={visiblePurchases}
           keyExtractor={item => item.id}
           contentContainerStyle={styles.listContent}
           showsVerticalScrollIndicator={false}
@@ -646,15 +700,17 @@ export const SecondHandScreen: React.FC<{ navigation?: any }> = ({ navigation })
                   },
                 ]}
               >
-                <View>
-                  <Text style={[styles.amountLabel, { color: colors.textSecondary }]}>
-                    Purchase Cost
-                  </Text>
-                  <Text style={[styles.amountValue, { color: colors.text }]}>
-                    {formatCurrency(item.purchaseAmount)}
-                  </Text>
-                </View>
-                <View style={{ alignItems: 'flex-end' }}>
+                {isAdmin && (
+                  <View>
+                    <Text style={[styles.amountLabel, { color: colors.textSecondary }]}>
+                      Purchase Cost
+                    </Text>
+                    <Text style={[styles.amountValue, { color: colors.text }]}>
+                      {formatCurrency(item.purchaseAmount)}
+                    </Text>
+                  </View>
+                )}
+                <View style={{ alignItems: isAdmin ? 'flex-end' : 'flex-start' }}>
                   <Text style={[styles.amountLabel, { color: colors.textSecondary }]}>
                     Purchased On
                   </Text>
@@ -705,11 +761,17 @@ export const SecondHandScreen: React.FC<{ navigation?: any }> = ({ navigation })
       {/* --- Tab 2: Sales Records --- */}
       {activeTab === 'sales' && (
         <FlatList
-          data={sales}
+          data={completedSales}
           keyExtractor={item => item.id}
           contentContainerStyle={styles.listContent}
           showsVerticalScrollIndicator={false}
-          renderItem={({ item }) => (
+          renderItem={({ item }) => {
+            const purchaseCost = Number(item.purchaseAmount || 0);
+            const sellingPrice = Number(item.sellingAmount || 0);
+            const profit = Number.isFinite(item.profitAmount)
+              ? Number(item.profitAmount)
+              : sellingPrice - purchaseCost;
+            return (
             <AppCard
               style={styles.recordCard}
               onPress={() => {
@@ -733,6 +795,9 @@ export const SecondHandScreen: React.FC<{ navigation?: any }> = ({ navigation })
                 <Text style={[styles.infoLabel, { color: colors.textSecondary }]}>
                   Buyer: <Text style={{ color: colors.text, fontWeight: '600' }}>{item.buyerName}</Text> ({item.phone})
                 </Text>
+                <Text style={[styles.dateValue, { color: colors.textSecondary }]}>
+                  {formatDate(item.saleDate)}
+                </Text>
               </View>
 
               <View
@@ -749,29 +814,31 @@ export const SecondHandScreen: React.FC<{ navigation?: any }> = ({ navigation })
                     Selling Price
                   </Text>
                   <Text style={[styles.amountValue, { color: colors.accent }]}>
-                    {formatCurrency(item.sellingAmount)}
+                    {formatCurrency(sellingPrice)}
                   </Text>
                 </View>
 
-                {(isAdmin || isManager) && (
-                  <View style={{ alignItems: 'center' }}>
-                    <Text style={[styles.amountLabel, { color: colors.textSecondary }]}>
-                      Net Profit
-                    </Text>
-                    <Text style={[styles.amountValue, { color: colors.primary }]}>
-                      +{formatCurrency(item.profitAmount)} ({item.marginPercent}%)
-                    </Text>
-                  </View>
+                {isAdmin && (
+                  <>
+                    <View style={{ alignItems: 'center' }}>
+                      <Text style={[styles.amountLabel, { color: colors.textSecondary }]}>
+                        Purchase Cost
+                      </Text>
+                      <Text style={[styles.dateValue, { color: colors.text }]}>
+                        {formatCurrency(purchaseCost)}
+                      </Text>
+                    </View>
+
+                    <View style={{ alignItems: 'flex-end' }}>
+                      <Text style={[styles.amountLabel, { color: colors.textSecondary }]}>
+                        Profit
+                      </Text>
+                      <Text style={[styles.amountValue, { color: profit >= 0 ? colors.primary : colors.danger }]}>
+                        {profit >= 0 ? `+${formatCurrency(profit)}` : formatCurrency(profit)}
+                      </Text>
+                    </View>
+                  </>
                 )}
-
-                <View style={{ alignItems: 'flex-end' }}>
-                  <Text style={[styles.amountLabel, { color: colors.textSecondary }]}>
-                    Payment
-                  </Text>
-                  <Text style={[styles.dateValue, { color: colors.text }]}>
-                    {item.paymentMethod}
-                  </Text>
-                </View>
               </View>
 
               {/* Invoice button */}
@@ -808,12 +875,13 @@ export const SecondHandScreen: React.FC<{ navigation?: any }> = ({ navigation })
                 </TouchableOpacity>
               </View>
             </AppCard>
-          )}
+            );
+          }}
           ListEmptyComponent={
             <EmptyState
               icon={<AppIcon name="wallet" size={28} color={colors.success} />}
               title="No Sales Recorded"
-              description="No second-hand sales recorded yet. Tap '+ Sell' to sell a phone from stock!"
+              description="No sales recorded yet."
               actionTitle="+ Sell Phone"
               onActionPress={() => setSaleModalVisible(true)}
             />
@@ -893,7 +961,7 @@ export const SecondHandScreen: React.FC<{ navigation?: any }> = ({ navigation })
                         Bought from {p.customerName} on {formatDate(p.purchaseDate)}
                       </Text>
                       <Text style={{ fontSize: 12, color: colors.textSecondary, marginTop: 2 }}>
-                        Phone: {p.phone} • Aadhaar: {p.aadhaarNumber} • Cost: {formatCurrency(p.purchaseAmount)}
+                        Phone: {p.phone} • Aadhaar: {p.aadhaarNumber}{isAdmin ? ` • Cost: ${formatCurrency(p.purchaseAmount)}` : ''}
                       </Text>
                     </View>
                   ))}
@@ -1145,8 +1213,12 @@ export const SecondHandScreen: React.FC<{ navigation?: any }> = ({ navigation })
                 ]}
                 onPress={() => {
                   setSelectedStockItem(stock);
-                  const suggested = Math.round(stock.purchaseAmount * 1.2 / 500) * 500;
-                  setSaleAmount(suggested.toString());
+                  if (isAdmin && stock.purchaseAmount > 0) {
+                    const suggested = Math.round(stock.purchaseAmount * 1.2 / 500) * 500;
+                    setSaleAmount(suggested.toString());
+                  } else {
+                    setSaleAmount('');
+                  }
                 }}
               >
                 <Text style={{ fontWeight: '700', fontSize: 13, color: colors.text }}>
@@ -1155,9 +1227,11 @@ export const SecondHandScreen: React.FC<{ navigation?: any }> = ({ navigation })
                 <Text style={{ fontSize: 11, color: colors.primary, marginTop: 2 }}>
                   IMEI: {stock.imei}
                 </Text>
-                <Text style={{ fontSize: 11, color: colors.textSecondary, marginTop: 2 }}>
-                  Cost: {formatCurrency(stock.purchaseAmount)}
-                </Text>
+                {isAdmin && (
+                  <Text style={{ fontSize: 11, color: colors.textSecondary, marginTop: 2 }}>
+                    Cost: {formatCurrency(stock.purchaseAmount)}
+                  </Text>
+                )}
               </TouchableOpacity>
             ))}
           </ScrollView>
@@ -1223,7 +1297,7 @@ export const SecondHandScreen: React.FC<{ navigation?: any }> = ({ navigation })
           onChangeText={setSaleAmount}
         />
 
-        {selectedStockItem && saleAmount ? (
+        {isAdmin && selectedStockItem && saleAmount ? (
           <View style={[styles.marginPreviewBox, { backgroundColor: isDark ? 'rgba(34,197,94,0.1)' : '#F0FDF4' }]}>
             <Text style={{ fontSize: 13, fontWeight: '700', color: colors.accent }}>
               Projected Profit: {formatCurrency(parseFloat(saleAmount) - selectedStockItem.purchaseAmount)}

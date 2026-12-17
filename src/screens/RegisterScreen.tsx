@@ -44,7 +44,9 @@ import {
   OutlineButton,
   Input,
   KeyboardAwareFormContainer,
+  CalendarDatePickerField,
 } from '../components';
+import { getTodayDateString } from '../utils/format';
 import { OnDeviceFaceAuthView } from '../components/OnDeviceFaceAuthView';
 import { RADIUS, SPACING, TYPOGRAPHY } from '../theme';
 import FirebaseService from '../services/firebase';
@@ -112,10 +114,6 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({ navigation }) =>
   const [currentAddress, setCurrentAddress] = useState('');
   const [dateOfBirth, setDateOfBirth] = useState('');
   const [dobDisplay, setDobDisplay] = useState('');
-  const [dobPickerVisible, setDobPickerVisible] = useState(false);
-  const [pickerYear, setPickerYear] = useState(1998);
-  const [pickerMonth, setPickerMonth] = useState(5);
-  const [pickerDay, setPickerDay] = useState(14);
   const [branchId, setBranchId] = useState('');
   const [branches, setBranches] = useState<Branch[]>([]);
   const [branchesLoading, setBranchesLoading] = useState(true);
@@ -227,40 +225,6 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({ navigation }) =>
   useEffect(() => {
     loadActiveBranches();
   }, []);
-
-  const handleDobChange = (raw: string) => {
-    const masked = formatDobInputMask(raw);
-    setDobDisplay(masked);
-    if (masked.length === 10) {
-      const parsed = parseDobDisplayToIso(masked);
-      setDateOfBirth(parsed.valid ? parsed.value : '');
-    } else {
-      setDateOfBirth('');
-    }
-  };
-
-  const openDobPicker = () => {
-    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateOfBirth);
-    if (match) {
-      setPickerYear(Number(match[1]));
-      setPickerMonth(Number(match[2]));
-      setPickerDay(Number(match[3]));
-    }
-    setDobPickerVisible(true);
-  };
-
-  const confirmDobPicker = () => {
-    const daysInMonth = new Date(Date.UTC(pickerYear, pickerMonth, 0)).getUTCDate();
-    const safeDay = Math.min(pickerDay, daysInMonth);
-    const dd = String(safeDay).padStart(2, '0');
-    const mm = String(pickerMonth).padStart(2, '0');
-    const yyyy = String(pickerYear);
-    const display = `${dd}/${mm}/${yyyy}`;
-    const iso = `${yyyy}-${mm}-${dd}`;
-    setDobDisplay(display);
-    setDateOfBirth(iso);
-    setDobPickerVisible(false);
-  };
 
   // Validation for Step 1
   const validateForm = (): boolean => {
@@ -1037,88 +1001,21 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({ navigation }) =>
                 />
               </View>
 
-              {/* Date of Birth (DD/MM/YYYY + Calendar Picker) */}
-              <View>
-                <Input
-                  label="Date of Birth (DD/MM/YYYY) *"
-                  placeholder="14/05/1998"
-                  value={dobDisplay}
-                  onChangeText={handleDobChange}
-                  keyboardType="number-pad"
-                  maxLength={10}
-                  rightIcon={
-                    <TouchableOpacity onPress={openDobPicker} accessibilityLabel="Open Date of Birth calendar">
-                      <Calendar size={18} color={colors.primary} />
-                    </TouchableOpacity>
-                  }
-                />
-                <Modal
-                  visible={dobPickerVisible}
-                  transparent
-                  animationType="fade"
-                  onRequestClose={() => setDobPickerVisible(false)}
-                >
-                  <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'center', padding: 20 }}>
-                    <View style={{ backgroundColor: colors.card, borderRadius: RADIUS.lg, padding: 16, borderWidth: 1, borderColor: colors.border }}>
-                      <Text style={{ fontSize: 15, fontWeight: '700', color: colors.text, marginBottom: 12 }}>
-                        Select Date of Birth
-                      </Text>
-                      <View style={{ flexDirection: 'row', gap: 8, height: 180 }}>
-                        <ScrollView style={{ flex: 1 }} showsVerticalScrollIndicator={false}>
-                          {Array.from({ length: 31 }, (_, i) => i + 1).map(d => (
-                            <TouchableOpacity
-                              key={d}
-                              onPress={() => setPickerDay(d)}
-                              style={{ paddingVertical: 8, alignItems: 'center', borderRadius: 8, backgroundColor: pickerDay === d ? `${colors.primary}18` : 'transparent' }}
-                            >
-                              <Text style={{ fontSize: 13, fontWeight: pickerDay === d ? '700' : '500', color: pickerDay === d ? colors.primary : colors.text }}>
-                                {String(d).padStart(2, '0')}
-                              </Text>
-                            </TouchableOpacity>
-                          ))}
-                        </ScrollView>
-                        <ScrollView style={{ flex: 1 }} showsVerticalScrollIndicator={false}>
-                          {['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'].map((mName, idx) => {
-                            const m = idx + 1;
-                            return (
-                              <TouchableOpacity
-                                key={mName}
-                                onPress={() => setPickerMonth(m)}
-                                style={{ paddingVertical: 8, alignItems: 'center', borderRadius: 8, backgroundColor: pickerMonth === m ? `${colors.primary}18` : 'transparent' }}
-                              >
-                                <Text style={{ fontSize: 13, fontWeight: pickerMonth === m ? '700' : '500', color: pickerMonth === m ? colors.primary : colors.text }}>
-                                  {mName}
-                                </Text>
-                              </TouchableOpacity>
-                            );
-                          })}
-                        </ScrollView>
-                        <ScrollView style={{ flex: 1 }} showsVerticalScrollIndicator={false}>
-                          {Array.from({ length: 80 }, (_, i) => new Date().getFullYear() - i).map(y => (
-                            <TouchableOpacity
-                              key={y}
-                              onPress={() => setPickerYear(y)}
-                              style={{ paddingVertical: 8, alignItems: 'center', borderRadius: 8, backgroundColor: pickerYear === y ? `${colors.primary}18` : 'transparent' }}
-                            >
-                              <Text style={{ fontSize: 13, fontWeight: pickerYear === y ? '700' : '500', color: pickerYear === y ? colors.primary : colors.text }}>
-                                {y}
-                              </Text>
-                            </TouchableOpacity>
-                          ))}
-                        </ScrollView>
-                      </View>
-                      <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 12, marginTop: 14 }}>
-                        <TouchableOpacity onPress={() => setDobPickerVisible(false)} style={{ paddingHorizontal: 14, paddingVertical: 8 }}>
-                          <Text style={{ fontSize: 13, fontWeight: '600', color: colors.textSecondary }}>Cancel</Text>
-                        </TouchableOpacity>
-                        <TouchableOpacity onPress={confirmDobPicker} style={{ paddingHorizontal: 16, paddingVertical: 8, borderRadius: 8, backgroundColor: colors.primary }}>
-                          <Text style={{ fontSize: 13, fontWeight: '700', color: '#FFFFFF' }}>Confirm</Text>
-                        </TouchableOpacity>
-                      </View>
-                    </View>
-                  </View>
-                </Modal>
-              </View>
+              {/* Date of Birth (DD/MM/YYYY + Native-Style Calendar Picker) */}
+              <CalendarDatePickerField
+                label="Date of Birth (DD/MM/YYYY) *"
+                placeholder="DD/MM/YYYY"
+                value={dateOfBirth}
+                displayFormat="DD/MM/YYYY"
+                minimumDate="1940-01-01"
+                maximumDate={getTodayDateString()}
+                defaultYear={1998}
+                onChange={(iso) => {
+                  setDateOfBirth(iso);
+                  setDobDisplay(formatDobDisplay(iso));
+                }}
+                testID="register-dob-picker"
+              />
 
               {/* Assigned Branch Selector (Active Branches Only) */}
               <View style={{ marginBottom: 12 }}>

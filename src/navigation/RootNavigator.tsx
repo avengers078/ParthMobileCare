@@ -86,8 +86,15 @@ const CustomBottomTabBar: React.FC<BottomTabBarProps> = React.memo(({
             canPreventDefault: true,
           });
 
-          if (!isFocused && !event.defaultPrevented) {
-            navigation.navigate(route.name);
+          if (!event.defaultPrevented) {
+            if (route.name === 'LeadsTab') {
+              navigation.navigate('LeadsTab', {
+                initialFilter: 'all',
+                filterRequestId: Date.now(),
+              });
+            } else if (!isFocused) {
+              navigation.navigate(route.name);
+            }
           }
         };
 
