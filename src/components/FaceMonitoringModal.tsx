@@ -19,7 +19,6 @@ import {
   ShieldCheck,
   ShieldAlert,
   Search,
-  Filter,
   Smartphone,
   Calendar,
   UserCheck,
@@ -33,8 +32,8 @@ import { useTheme } from '../context/ThemeContext';
 import { useAlert } from '../context/AlertContext';
 import { StorageService } from '../services/storageService';
 import { FaceRecognitionService } from '../services/faceRecognitionService';
+import { getTodayDateString } from '../utils/format';
 import { AuditService } from '../services/auditService';
-import { SPACING, RADIUS, TYPOGRAPHY } from '../theme';
 import { ModalCard, Input, Button, PrimaryButton, FilterChip } from '../components';
 
 interface FaceMonitoringModalProps {
@@ -202,7 +201,7 @@ export const FaceMonitoringModal: React.FC<FaceMonitoringModalProps> = ({
 
     setActionLoading(true);
     try {
-      const today = new Date().toISOString().slice(0, 10);
+      const today = getTodayDateString();
       const timeStr = correctionReason.trim() ? (correctionTime.trim() || '10:00:00') : '10:00:00';
 
       const record = {
@@ -261,7 +260,11 @@ export const FaceMonitoringModal: React.FC<FaceMonitoringModalProps> = ({
   const filteredStaff = staffList.filter(staff => {
     const tmpl = templatesMap[staff.id];
     const status: FaceEnrollmentStatus = tmpl
-      ? (tmpl.approvalStatus === 'pending' ? 'pending_approval' : (tmpl.approvalStatus || 'approved'))
+      ? (tmpl.approvalStatus === 'pending'
+          ? 'pending_approval'
+          : tmpl.approvalStatus === 'recovery_unsubmitted'
+          ? 'not_enrolled'
+          : (tmpl.approvalStatus || 'approved'))
       : (staff.faceEnrollmentStatus || 'not_enrolled');
 
     // Status filter
@@ -405,7 +408,11 @@ export const FaceMonitoringModal: React.FC<FaceMonitoringModalProps> = ({
             renderItem={({ item }) => {
               const tmpl = templatesMap[item.id];
               const status: FaceEnrollmentStatus = tmpl
-                ? (tmpl.approvalStatus === 'pending' ? 'pending_approval' : (tmpl.approvalStatus || 'approved'))
+                ? (tmpl.approvalStatus === 'pending'
+                    ? 'pending_approval'
+                    : tmpl.approvalStatus === 'recovery_unsubmitted'
+                    ? 'not_enrolled'
+                    : (tmpl.approvalStatus || 'approved'))
                 : (item.faceEnrollmentStatus || 'not_enrolled');
               const failedAttempts = item.failedVerificationAttempts || 0;
 

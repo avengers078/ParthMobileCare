@@ -4,8 +4,8 @@ import {
   Text,
   StyleSheet,
   FlatList,
+  Platform,
   TouchableOpacity,
-  ScrollView,
   RefreshControl,
 } from 'react-native';
 import {
@@ -15,17 +15,14 @@ import {
   MapPin,
   ShoppingCart,
   Tag,
-  Trash2,
   Users,
   Wallet,
   Sparkles,
   AlertTriangle,
   Zap,
-  Info,
-  Calendar,
-  X,
 } from 'lucide-react-native';
 import { useTheme } from '../context/ThemeContext';
+import { getTodayDateString } from '../utils/format';
 import {
   ScreenContainer,
   AppHeader,
@@ -40,7 +37,7 @@ import { AppNotification } from '../types';
 import { StorageService } from '../services/storageService';
 import { FirestoreSyncService } from '../services/firestoreSync';
 import { formatDate } from '../utils/format';
-import { RADIUS, SPACING, TYPOGRAPHY, SHADOWS } from '../theme';
+import { RADIUS, SPACING, TYPOGRAPHY } from '../theme';
 
 interface NotificationsScreenProps {
   navigation: any;
@@ -121,7 +118,7 @@ export const NotificationsScreen: React.FC<NotificationsScreenProps> = ({ naviga
 
   const isExpired = (item: AppNotification): boolean => {
     if (!item.expiryDate) return false;
-    const todayStr = new Date().toISOString().split('T')[0];
+    const todayStr = getTodayDateString();
     return item.expiryDate < todayStr;
   };
 
@@ -130,7 +127,7 @@ export const NotificationsScreen: React.FC<NotificationsScreenProps> = ({ naviga
       // Announcement lifecycle checks for staff UI
       if (n.type === 'announcement') {
         if (n.status === 'draft' || n.status === 'archived') return false;
-        const todayStr = new Date().toISOString().split('T')[0];
+        const todayStr = getTodayDateString();
         if (n.startDate && n.startDate > todayStr) return false;
       }
       if (filterType === 'all') return true;
@@ -234,6 +231,11 @@ export const NotificationsScreen: React.FC<NotificationsScreenProps> = ({ naviga
         keyExtractor={item => item.id}
         contentContainerStyle={styles.listContent}
         showsVerticalScrollIndicator={false}
+        initialNumToRender={8}
+        maxToRenderPerBatch={8}
+        windowSize={5}
+        removeClippedSubviews={Platform.OS === 'android'}
+        updateCellsBatchingPeriod={50}
         refreshControl={
           <RefreshControl
             refreshing={refreshing}

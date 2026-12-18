@@ -17,8 +17,20 @@ import {
   RotateCcw,
   Sparkles,
   Camera,
+  ChevronDown,
 } from 'lucide-react';
 import { ApiService } from '../services/api';
+import {
+  DateFilterState,
+  DEFAULT_DATE_FILTER_STATE,
+  formatDateIST,
+  formatDateTimeIST,
+  getISTDateString,
+  getISTQuickPresetRange,
+  matchesDateFilter,
+  toISTDateKey,
+  validateDateRange,
+} from '../utils/dateUtils';
 import { CloudinaryService } from '../services/cloudinaryService';
 import { useToast } from '../context/ToastContext';
 import {
@@ -33,10 +45,15 @@ import {
   Card,
   ExportDropdown,
   TablePagination,
+  RefreshButton,
+  DateFilterBar,
+  ISTDateInput,
 } from '../components/common';
 import { useAuth } from '../context/AuthContext';
 import { CustomerLead, LeadStatus, User } from '../types';
 import { NavigationParams } from '../utils/notificationRouter';
+import { getFriendlyAdminErrorMessage } from '../utils/errorHandler';
+import { DEFAULT_PAGE_SIZE, paginateItems } from '../utils/pagination';
 
 interface LeadsPageProps {
   initialParams?: NavigationParams | null;
@@ -46,19 +63,31 @@ interface LeadsPageProps {
 export const LeadsPage: React.FC<LeadsPageProps> = ({ initialParams, onClearParams }) => {
   const { currentUser } = useAuth();
   const { showSuccess, showError } = useToast();
-  const [leads, setLeads] = useState<CustomerLead[]>([]);
-  const [users, setUsers] = useState<User[]>([]);
-  const [loading, setLoading] = useState(true);
+  const cachedLeads = ApiService.getStaleCache<CustomerLead[]>('leads');
+  const cachedUsers = ApiService.getStaleCache<User[]>('users');
+  const hasCachedLeads = Boolean(cachedLeads && cachedUsers);
+
+  const [leads, setLeads] = useState<CustomerLead[]>(() => cachedLeads ?? []);
+  const [users, setUsers] = useState<User[]>(() => cachedUsers ?? []);
+  const [loading, setLoading] = useState(!hasCachedLeads);
+  const [refreshing, setRefreshing] = useState(false);
 
   // Filters & Search
   const [search, setSearch] = useState('');
   const [filterStatus, setFilterStatus] = useState<string>('all');
   const [filterStaff, setFilterStaff] = useState<string>('all');
   const [filterSource, setFilterSource] = useState<string>('all');
+  const [createdDateFilter, setCreatedDateFilter] = useState<DateFilterState>(DEFAULT_DATE_FILTER_STATE);
+  const [followUpMode, setFollowUpMode] = useState<'all' | 'overdue' | 'today' | 'week' | 'custom'>('all');
+  const [followUpCustomStart, setFollowUpCustomStart] = useState<string>(() => getISTDateString());
+  const [followUpCustomEnd, setFollowUpCustomEnd] = useState<string>(() => getISTDateString());
+  const [followUpDraftStart, setFollowUpDraftStart] = useState<string>(() => getISTDateString());
+  const [followUpDraftEnd, setFollowUpDraftEnd] = useState<string>(() => getISTDateString());
+  const [followUpCustomOpen, setFollowUpCustomOpen] = useState<boolean>(false);
 
   // Pagination
   const [currentPage, setCurrentPage] = useState(1);
-  const [pageSize, setPageSize] = useState(15);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
 
   // Modals
   const [addModalOpen, setAddModalOpen] = useState(false);
@@ -84,19 +113,29 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({ initialParams, onClearPara
   const [formSubmitting, setFormSubmitting] = useState(false);
   const [formError, setFormError] = useState('');
 
-  const loadLeads = async () => {
-    setLoading(true);
+  const loadLeads = async (isManual = false) => {
+    if (isManual && refreshing) return;
+    if (isManual) {
+      setRefreshing(true);
+    } else if (!hasCachedLeads) {
+      setLoading(true);
+    }
     try {
       const [l, u] = await Promise.all([
-        ApiService.getLeads(),
-        ApiService.getUsers(),
+        ApiService.getLeads(isManual),
+        ApiService.getUsers(isManual),
       ]);
       setLeads(l);
       setUsers(u);
+      if (isManual) {
+        showSuccess('Customer leads refreshed successfully.');
+      }
     } catch (err) {
       console.warn('Leads load error:', err);
+      showError(err, 'We could not load customer leads. Please try again.');
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
   };
 
@@ -141,14 +180,17 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({ initialParams, onClearPara
       if (target) {
         handleOpenEdit(target);
         onClearParams?.();
-      } else if (leads.length > 0) {
-        showError(new Error('Record unavailable'), 'This record is no longer available.');
+      } else {
+        showError(
+          new Error('Record unavailable'),
+          'This customer lead is no longer available or has been deleted.'
+        );
         onClearParams?.();
       }
     }
   }, [initialParams, leads, loading]);
 
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = getISTDateString();
 
   const handleOpenAdd = () => {
     setFormData({
@@ -224,8 +266,12 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({ initialParams, onClearPara
       setAddModalOpen(false);
       await loadLeads();
     } catch (err: any) {
-      setFormError(err?.message || 'Failed to save lead.');
-      showError(err, 'Failed to save lead.');
+      const friendly = getFriendlyAdminErrorMessage(err, 'We could not save this customer lead. Please try again.', {
+        module: 'LeadsPage',
+        action: 'createLead',
+      });
+      setFormError(friendly);
+      showError(err, friendly);
     } finally {
       setFormSubmitting(false);
     }
@@ -311,8 +357,12 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({ initialParams, onClearPara
       setEditModalOpen(false);
       await loadLeads();
     } catch (err: any) {
-      setFormError(err?.message || 'Failed to update lead.');
-      showError(err, 'Failed to update lead.');
+      const friendly = getFriendlyAdminErrorMessage(err, 'We could not update this customer lead. Please try again.', {
+        module: 'LeadsPage',
+        action: 'updateLead',
+      });
+      setFormError(friendly);
+      showError(err, friendly);
     } finally {
       setFormSubmitting(false);
     }
@@ -369,7 +419,14 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({ initialParams, onClearPara
     }
   };
 
+  const followUpRangeError = useMemo(() => {
+    if (followUpMode !== 'custom') return null;
+    return validateDateRange(followUpCustomStart, followUpCustomEnd).error ?? null;
+  }, [followUpMode, followUpCustomStart, followUpCustomEnd]);
+
   const filtered = useMemo(() => {
+    const todayIST = getISTDateString();
+    const weekRange = getISTQuickPresetRange('week');
     return leads.filter(l => {
       const q = search.toLowerCase().trim();
       const matchSearch =
@@ -381,16 +438,50 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({ initialParams, onClearPara
       const matchStatus = filterStatus === 'all' || l.status === filterStatus;
       const matchStaff = filterStaff === 'all' || l.assignedTo === filterStaff || l.createdBy === filterStaff;
       const matchSource = filterSource === 'all' || (l.remarks && l.remarks.includes(`[Source: ${filterSource}]`));
+      const matchCreatedDate = matchesDateFilter(l.createdAt, createdDateFilter);
 
-      return matchSearch && matchStatus && matchStaff && matchSource;
+      let matchFollowUp = true;
+      if (followUpMode !== 'all') {
+        const followUpKey = toISTDateKey(l.followUpDate);
+        if (!followUpKey) {
+          matchFollowUp = false;
+        } else if (followUpMode === 'overdue') {
+          matchFollowUp = followUpKey < todayIST && l.status !== 'purchased' && l.status !== 'lost';
+        } else if (followUpMode === 'today') {
+          matchFollowUp = followUpKey === todayIST;
+        } else if (followUpMode === 'week') {
+          matchFollowUp = followUpKey >= weekRange.startDate && followUpKey <= weekRange.endDate;
+        } else if (followUpMode === 'custom') {
+          if (followUpRangeError) {
+            matchFollowUp = false;
+          } else {
+            matchFollowUp =
+              (!followUpCustomStart || followUpKey >= followUpCustomStart) &&
+              (!followUpCustomEnd || followUpKey <= followUpCustomEnd);
+          }
+        }
+      }
+
+      return matchSearch && matchStatus && matchStaff && matchSource && matchCreatedDate && matchFollowUp;
     });
-  }, [leads, search, filterStatus, filterStaff, filterSource]);
+  }, [
+    leads,
+    search,
+    filterStatus,
+    filterStaff,
+    filterSource,
+    createdDateFilter,
+    followUpMode,
+    followUpCustomStart,
+    followUpCustomEnd,
+    followUpRangeError,
+  ]);
 
   // Paginated records
-  const paginatedLeads = useMemo(() => {
-    const start = (currentPage - 1) * pageSize;
-    return filtered.slice(start, start + pageSize);
-  }, [filtered, currentPage, pageSize]);
+  const paginatedLeads = useMemo(
+    () => paginateItems(filtered, currentPage, pageSize),
+    [filtered, currentPage, pageSize]
+  );
 
   // Export prepared data
   const exportData = useMemo(() => {
@@ -403,10 +494,10 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({ initialParams, onClearPara
       Budget: l.budget,
       Status: l.status.toUpperCase(),
       Assigned_Staff: l.assignedToName || 'Unassigned',
-      Follow_Up_Date: l.followUpDate || '—',
+      Follow_Up_Date: formatDateIST(l.followUpDate, '—'),
       Follow_Up_Time: l.followUpTime || '—',
       Created_By: l.createdByName || '—',
-      Created_At: l.createdAt,
+      Created_At: formatDateTimeIST(l.createdAt, '—'),
       Remarks: l.remarks || '',
     }));
   }, [filtered]);
@@ -498,7 +589,7 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({ initialParams, onClearPara
             </div>
 
             {/* Action Cluster */}
-            <div className="flex items-center gap-2.5 shrink-0 self-start sm:self-auto">
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0 self-start sm:self-auto">
               <ExportDropdown
                 data={exportData}
                 filename="ParthMobileCare_Leads"
@@ -515,14 +606,10 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({ initialParams, onClearPara
                 Add New Lead
               </Button>
 
-              <Button
-                variant="outline"
-                size="sm"
-                icon={RotateCcw}
-                onClick={loadLeads}
-                loading={loading}
+              <RefreshButton
+                refreshing={refreshing}
+                onRefresh={() => loadLeads(true)}
                 title="Refresh Leads"
-                className="h-8 w-8 p-0 flex items-center justify-center shrink-0"
               />
             </div>
           </div>
@@ -562,6 +649,154 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({ initialParams, onClearPara
                 ))}
               </Select>
             </div>
+          </div>
+
+          {/* Independent Date Filters: Lead Created Date & Follow-up Due Date */}
+          <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+            <DateFilterBar
+              label="Lead Created"
+              value={createdDateFilter}
+              onChange={next => {
+                setCreatedDateFilter(next);
+                setCurrentPage(1);
+              }}
+              presets={['all', 'today', 'yesterday', 'week', 'month']}
+              allowCustomRange
+              showReset
+              compact
+              allDatesHint="All lead creation dates (IST)"
+            />
+
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 mr-1">
+                Follow-up Due
+              </span>
+              {(
+                [
+                  { id: 'all', label: 'All Follow-ups' },
+                  { id: 'overdue', label: 'Overdue' },
+                  { id: 'today', label: 'Due Today' },
+                  { id: 'week', label: 'This Week' },
+                  { id: 'custom', label: 'Custom Range' },
+                ] as const
+              ).map(opt => {
+                const active = followUpMode === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => {
+                      if (opt.id === 'custom') {
+                        setFollowUpDraftStart(followUpCustomStart || getISTDateString());
+                        setFollowUpDraftEnd(followUpCustomEnd || getISTDateString());
+                        setFollowUpCustomOpen(true);
+                      } else {
+                        setFollowUpCustomOpen(false);
+                        setFollowUpMode(opt.id);
+                        setCurrentPage(1);
+                      }
+                    }}
+                    className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-all ${
+                      (opt.id === 'custom' ? followUpCustomOpen || active : !followUpCustomOpen && active)
+                        ? 'bg-[#194D9C] text-white shadow-sm'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+
+              {followUpMode !== 'all' && !followUpCustomOpen && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFollowUpCustomOpen(false);
+                    setFollowUpMode('all');
+                    setCurrentPage(1);
+                  }}
+                  className="text-xs font-semibold text-[#194D9C] dark:text-blue-400 hover:underline px-1.5 py-1"
+                >
+                  Reset
+                </button>
+              )}
+            </div>
+
+            {followUpCustomOpen && (
+              <div className="p-3 rounded-xl border border-slate-200 dark:border-[#24344D] bg-slate-50/80 dark:bg-[#0D1729]/80 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Follow-up Custom Date Range
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_auto] gap-2.5 items-end">
+                  <ISTDateInput
+                    label="Start Date"
+                    ariaLabel="Follow-up Start Date"
+                    value={followUpDraftStart}
+                    onChange={setFollowUpDraftStart}
+                    invalid={!validateDateRange(followUpDraftStart, followUpDraftEnd).valid}
+                  />
+                  <ISTDateInput
+                    label="End Date"
+                    ariaLabel="Follow-up End Date"
+                    value={followUpDraftEnd}
+                    min={followUpDraftStart || undefined}
+                    onChange={setFollowUpDraftEnd}
+                    invalid={!validateDateRange(followUpDraftStart, followUpDraftEnd).valid}
+                  />
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={
+                        !followUpDraftStart ||
+                        !followUpDraftEnd ||
+                        !validateDateRange(followUpDraftStart, followUpDraftEnd).valid
+                      }
+                      onClick={() => {
+                        if (!validateDateRange(followUpDraftStart, followUpDraftEnd).valid) return;
+                        setFollowUpCustomStart(followUpDraftStart);
+                        setFollowUpCustomEnd(followUpDraftEnd);
+                        setFollowUpMode('custom');
+                        setCurrentPage(1);
+                      }}
+                      className={`h-9 px-3 text-xs font-bold rounded-xl transition-all ${
+                        followUpDraftStart &&
+                        followUpDraftEnd &&
+                        validateDateRange(followUpDraftStart, followUpDraftEnd).valid
+                          ? 'bg-[#194D9C] text-white hover:bg-blue-700 shadow-sm'
+                          : 'bg-slate-200 dark:bg-slate-800 text-slate-400 dark:text-slate-500 cursor-not-allowed'
+                      }`}
+                    >
+                      Apply
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFollowUpCustomOpen(false);
+                        setFollowUpMode('all');
+                        setCurrentPage(1);
+                      }}
+                      className="h-9 px-2.5 text-xs font-semibold rounded-xl border border-slate-200 dark:border-[#24344D] bg-white dark:bg-[#17243A] text-slate-600 dark:text-slate-300 hover:bg-slate-100"
+                    >
+                      Reset
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFollowUpCustomOpen(false)}
+                      className="h-9 px-2.5 text-xs font-semibold rounded-xl text-slate-500 dark:text-slate-400 hover:bg-slate-200/70"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+                {!validateDateRange(followUpDraftStart, followUpDraftEnd).valid && (
+                  <p className="text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                    {validateDateRange(followUpDraftStart, followUpDraftEnd).error}
+                  </p>
+                )}
+              </div>
+            )}
           </div>
         </div>
 
@@ -645,25 +880,32 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({ initialParams, onClearPara
 
                       <td className="py-3.5 px-4">
                         {/* Quick inline status switcher */}
-                        <select
-                          value={lead.status}
-                          onChange={e => handleInlineStatusChange(lead, e.target.value as LeadStatus)}
-                          className="text-[11px] font-bold rounded-lg px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-1 focus:ring-brand-500"
-                        >
-                          <option value="new">NEW</option>
-                          <option value="follow_up">FOLLOW-UP</option>
-                          <option value="interested">INTERESTED</option>
-                          <option value="purchased">PURCHASED</option>
-                          <option value="lost">LOST</option>
-                        </select>
+                        <div className="relative inline-flex items-center">
+                          <select
+                            aria-label="Lead status"
+                            value={lead.status}
+                            onChange={e => handleInlineStatusChange(lead, e.target.value as LeadStatus)}
+                            className="appearance-none text-[11px] font-bold rounded-lg pl-2.5 pr-7 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-1 focus:ring-brand-500 cursor-pointer"
+                          >
+                            <option value="new">NEW</option>
+                            <option value="follow_up">FOLLOW-UP</option>
+                            <option value="interested">INTERESTED</option>
+                            <option value="purchased">PURCHASED</option>
+                            <option value="lost">LOST</option>
+                          </select>
+                          <ChevronDown className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400" />
+                        </div>
                       </td>
 
                       <td className="py-3.5 px-4">
                         {lead.followUpDate ? (
                           <div>
                             <div className="flex items-center space-x-1 text-slate-700 dark:text-slate-300 font-medium">
-                              <Calendar className="w-3.5 h-3.5 text-slate-400" />
-                              <span>{lead.followUpDate}</span>
+                              <Calendar className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                              <span>
+                                {formatDateIST(lead.followUpDate)}
+                                {lead.followUpTime ? ` • ${lead.followUpTime}` : ''}
+                              </span>
                             </div>
                             {isOverdue && (
                               <span className="inline-block mt-0.5 text-[10px] font-bold text-rose-600">
@@ -823,11 +1065,10 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({ initialParams, onClearPara
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <Input
+            <ISTDateInput
               label="Follow-up Date"
-              type="date"
               value={formData.followUpDate}
-              onChange={e => setFormData({ ...formData, followUpDate: e.target.value })}
+              onChange={iso => setFormData({ ...formData, followUpDate: iso })}
             />
             <Input
               label="Follow-up Time"
@@ -857,7 +1098,7 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({ initialParams, onClearPara
                 <Camera className="w-3.5 h-3.5 text-brand-600" />
                 Device Damage / Repair Photos ({((selectedLead.inquiryPhotos || selectedLead.repairPhotos) || []).length})
               </span>
-              <div className="grid grid-cols-4 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                 {((selectedLead.inquiryPhotos || selectedLead.repairPhotos) || []).map((imgUrl, idx) => (
                   <a
                     key={idx}
@@ -989,11 +1230,10 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({ initialParams, onClearPara
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <Input
+            <ISTDateInput
               label="Follow-up Date"
-              type="date"
               value={formData.followUpDate}
-              onChange={e => setFormData({ ...formData, followUpDate: e.target.value })}
+              onChange={iso => setFormData({ ...formData, followUpDate: iso })}
             />
             <Input
               label="Follow-up Time"
@@ -1022,7 +1262,7 @@ export const LeadsPage: React.FC<LeadsPageProps> = ({ initialParams, onClearPara
                 <Camera className="w-3.5 h-3.5 text-brand-600" />
                 Device Damage / Repair Photos ({((selectedLead.inquiryPhotos || selectedLead.repairPhotos) || []).length})
               </span>
-              <div className="grid grid-cols-4 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                 {((selectedLead.inquiryPhotos || selectedLead.repairPhotos) || []).map((imgUrl, idx) => (
                   <a
                     key={idx}

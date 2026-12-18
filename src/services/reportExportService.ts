@@ -2,7 +2,6 @@ import { NativeModules, Platform, Share } from 'react-native';
 import { AppAlertService } from '../context/AlertContext';
 import * as XLSX from 'xlsx';
 import { StorageService } from './storageService';
-import { SecondHandService } from './secondHandService';
 import { StaffPerformanceService } from './staffPerformanceService';
 import { DEFAULT_SHOP_CONFIG } from '../constants';
 import { formatCurrency, getTodayDateString } from '../utils/format';
@@ -102,7 +101,7 @@ export class ReportExportService {
   static async getFullReportData(
     currentUser?: User | null,
     isAdmin: boolean = true,
-    isManager: boolean = false,
+    _isManager: boolean = false,
     filterOptions?: ReportFilterOptions
   ): Promise<{
     summaryData: ReportExportData;

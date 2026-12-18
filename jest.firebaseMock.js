@@ -25,6 +25,15 @@ const firebaseMock = {
   deleteDoc: jest.fn(async () => {}),
   updateDoc: jest.fn(async () => {}),
   getDoc: jest.fn().mockResolvedValue({ exists: () => false, data: () => ({}) }),
+  runTransaction: jest.fn(async (_db, updateFn) => {
+    const tx = {
+      get: (ref) => firebaseMock.getDoc(ref),
+      set: (ref, data, opts) => firebaseMock.setDoc(ref, data, opts),
+      update: (ref, data) => firebaseMock.updateDoc(ref, data),
+      delete: (ref) => firebaseMock.deleteDoc(ref),
+    };
+    return await updateFn(tx);
+  }),
   getDocs: jest.fn(async () => ({ empty: true, docs: [], forEach: () => {} })),
   onSnapshot: jest.fn((_ref, cb) => () => {}),
   collection: jest.fn((...args) => ({})),

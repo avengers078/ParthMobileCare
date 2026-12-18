@@ -10,7 +10,6 @@ import {
   Keyboard,
   BackHandler,
   useWindowDimensions,
-  LayoutAnimation,
 } from 'react-native';
 import { SafeAreaView, Edge } from 'react-native-safe-area-context';
 import { useTheme } from '../context/ThemeContext';
@@ -45,7 +44,7 @@ export const ScreenContainer: React.FC<ScreenContainerProps> = ({
   onRefresh,
   edges = ['top', 'left', 'right'],
   keyboardAvoiding = true,
-  dismissKeyboardOnTap = true,
+  dismissKeyboardOnTap: _dismissKeyboardOnTap = true,
 }) => {
   const { colors } = useTheme();
   const { height: windowHeight } = useWindowDimensions();
@@ -130,7 +129,7 @@ export const ScreenContainer: React.FC<ScreenContainerProps> = ({
           if (typeof targetNode?.measureLayout === 'function') {
             targetNode.measureLayout(
               scrollResponder,
-              (_x: number, top: number, _w: number, height: number) => {
+              (_x: number, top: number, _w: number, _height: number) => {
                 if (top !== undefined && !isNaN(top)) {
                   const targetY = Math.max(0, top - 60);
                   scrollViewRef.current?.scrollTo({
@@ -143,7 +142,7 @@ export const ScreenContainer: React.FC<ScreenContainerProps> = ({
             );
           }
         }
-      } catch (_) {}
+      } catch {}
     }, Platform.OS === 'android' ? 100 : 50);
   };
 

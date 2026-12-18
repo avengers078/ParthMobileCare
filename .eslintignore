@@ -1,0 +1,9 @@
+admin-dashboard/
+functions/
+android/
+ios/
+coverage/
+dist/
+build/
+.bundle/
+vendor/

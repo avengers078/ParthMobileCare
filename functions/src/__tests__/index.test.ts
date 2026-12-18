@@ -80,8 +80,8 @@ describe('Phase 1: Secure Firebase Staff Account Provisioning', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
-    db = (admin.firestore as any)();
-    auth = (admin.auth as any)();
+    db = (admin as any).firestore();
+    auth = (admin as any).auth();
   });
 
   describe('normalizePhone', () => {
@@ -219,6 +219,35 @@ describe('Phase 1: Secure Firebase Staff Account Provisioning', () => {
 
       const result = await verifyCallerIsActiveAdmin('active_admin_uid');
       expect(result).toEqual(adminData);
+    });
+
+    it('rejects retired admin@parthmobile.com email when no admin profile or claim exists', async () => {
+      const docRef = db.collection().doc();
+      docRef.get.mockResolvedValueOnce({ exists: false });
+
+      await expect(
+        verifyCallerIsActiveAdmin('legacy_uid', { email: 'admin@parthmobile.com', email_verified: true })
+      ).rejects.toThrow(/Caller profile does not exist/);
+    });
+
+    it('rejects unverified parthmobilecare07@gmail.com when no admin profile or claim exists', async () => {
+      const docRef = db.collection().doc();
+      docRef.get.mockResolvedValueOnce({ exists: false });
+
+      await expect(
+        verifyCallerIsActiveAdmin('unverified_uid', { email: 'parthmobilecare07@gmail.com', email_verified: false })
+      ).rejects.toThrow(/Caller profile does not exist/);
+    });
+
+    it('authorizes verified parthmobilecare07@gmail.com when profile lookup falls back', async () => {
+      const docRef = db.collection().doc();
+      docRef.get.mockResolvedValueOnce({ exists: false });
+
+      const result = await verifyCallerIsActiveAdmin('admin_uid', {
+        email: 'parthmobilecare07@gmail.com',
+        email_verified: true,
+      });
+      expect(result).toMatchObject({ id: 'admin_uid', role: 'admin', isActive: true });
     });
   });
 

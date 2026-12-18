@@ -28,6 +28,7 @@ describe('Biometric Face Recognition Attendance System', () => {
     role: 'staff',
     designation: 'Sales Specialist',
     joinedDate: '2026-01-01',
+    branchId: 'branch_1',
     basicSalary: 25000,
     monthlyTarget: 250000,
     isActive: true,
@@ -41,6 +42,21 @@ describe('Biometric Face Recognition Attendance System', () => {
   beforeEach(async () => {
     // Clear storage keys between tests
     await StorageService.deleteFaceTemplate(testUser.id, 'TEST');
+    const { FirestoreSyncService } = require('../src/services/firestoreSync');
+    jest.spyOn(FirestoreSyncService, 'fetchBranches').mockResolvedValue([
+      {
+        id: 'branch_1',
+        branchName: 'Main Branch',
+        completeAddress: 'Shop 1',
+        city: 'Surat',
+        state: 'Gujarat',
+        pinCode: '395001',
+        latitude: DEFAULT_SHOP_CONFIG.latitude,
+        longitude: DEFAULT_SHOP_CONFIG.longitude,
+        allowedRadiusMeters: DEFAULT_SHOP_CONFIG.allowedRadiusMeters,
+        isActive: true,
+      },
+    ]);
   });
 
   describe('1. 128-Dimensional Biometric Embedding & Mathematical Matching', () => {

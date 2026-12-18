@@ -4,40 +4,31 @@ import {
   Text,
   StyleSheet,
   TouchableOpacity,
-  ScrollView,
-  KeyboardAvoidingView,
   Platform,
   Image,
   ActivityIndicator,
   Keyboard,
-  BackHandler,
-  TouchableWithoutFeedback,
   AppState,
   AppStateStatus,
+  Modal,
+  ScrollView,
 } from 'react-native';
 import {
   Eye,
   EyeOff,
-  User as UserIcon,
   Mail,
-  Phone,
-  Briefcase,
-  Lock,
   CheckCircle,
-  ScanFace,
   ShieldCheck,
   ArrowRight,
-  ArrowLeft,
   RotateCcw,
   Camera,
+  Calendar,
   Image as ImageIcon,
-  UploadCloud,
 } from 'lucide-react-native';
 import {
   createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
   sendEmailVerification,
-  signOut,
   type User as FirebaseUser,
 } from 'firebase/auth';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
@@ -49,7 +40,6 @@ import { useAlert } from '../context/AlertContext';
 import { useAuth } from '../context/AuthContext';
 import {
   ScreenContainer,
-  AppCard,
   PrimaryButton,
   OutlineButton,
   Input,
@@ -58,11 +48,23 @@ import {
 import { OnDeviceFaceAuthView } from '../components/OnDeviceFaceAuthView';
 import { RADIUS, SPACING, TYPOGRAPHY } from '../theme';
 import FirebaseService from '../services/firebase';
+import { FirestoreSyncService } from '../services/firestoreSync';
 import { StorageService } from '../services/storageService';
 import { CloudinaryService } from '../services/cloudinaryService';
 import { DeviceSecurityService } from '../services/deviceSecurityService';
 import { FaceRecognitionService } from '../services/faceRecognitionService';
 import { safeCheckDuplicate, safeEnrollLocal } from '../services/onDeviceFaceAuth';
+import { Branch } from '../types';
+import {
+  validateFullName,
+  normalizeIndianMobile,
+  validateCurrentAddress,
+  validateDateOfBirth,
+  validateBranchAssignment,
+  formatDobDisplay,
+  formatDobInputMask,
+  parseDobDisplayToIso,
+} from '../utils/staffValidation';
 
 const APP_LOGO = require('../assets/logo.png');
 const REQUIRED_SAMPLES = 3;
@@ -107,13 +109,23 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({ navigation }) =>
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
   const [designation, setDesignation] = useState('Sales Executive');
+  const [currentAddress, setCurrentAddress] = useState('');
+  const [dateOfBirth, setDateOfBirth] = useState('');
+  const [dobDisplay, setDobDisplay] = useState('');
+  const [dobPickerVisible, setDobPickerVisible] = useState(false);
+  const [pickerYear, setPickerYear] = useState(1998);
+  const [pickerMonth, setPickerMonth] = useState(5);
+  const [pickerDay, setPickerDay] = useState(14);
+  const [branchId, setBranchId] = useState('');
+  const [branches, setBranches] = useState<Branch[]>([]);
+  const [branchesLoading, setBranchesLoading] = useState(true);
+  const [branchesError, setBranchesError] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
 
   // Keyboard awareness and scrolling refs
-  const scrollViewRef = useRef<any>(null);
   const nameInputRef = useRef<any>(null);
   const emailInputRef = useRef<any>(null);
   const phoneInputRef = useRef<any>(null);
@@ -122,7 +134,7 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({ navigation }) =>
   const confirmPasswordInputRef = useRef<any>(null);
 
   const [keyboardVisible, setKeyboardVisible] = useState(false);
-  const [keyboardHeight, setKeyboardHeight] = useState(0);
+  const [, setKeyboardHeight] = useState(0);
 
   // Email verification state
   const [checkingVerification, setCheckingVerification] = useState(false);
@@ -148,6 +160,12 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({ navigation }) =>
       if (registrationDraft.email && !email) setEmail(registrationDraft.email);
       if (registrationDraft.phone && !phone) setPhone(registrationDraft.phone);
       if (registrationDraft.designation && !designation) setDesignation(registrationDraft.designation);
+      if (registrationDraft.currentAddress && !currentAddress) setCurrentAddress(registrationDraft.currentAddress);
+      if (registrationDraft.dateOfBirth && !dateOfBirth) {
+        setDateOfBirth(registrationDraft.dateOfBirth);
+        setDobDisplay(formatDobDisplay(registrationDraft.dateOfBirth));
+      }
+      if (registrationDraft.branchId && !branchId) setBranchId(registrationDraft.branchId);
       if ((registrationDraft as any).avatarUrl && !avatarUrl) setAvatarUrl((registrationDraft as any).avatarUrl);
     }
 
@@ -162,6 +180,7 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({ navigation }) =>
     } else if (authStatus === 'authenticated_unverified' || registrationDraft?.step === 'verify_email') {
       setStep('verify_email');
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authStatus, registrationDraft]);
 
   // 2. Automatically detect email verification when app resumes from background (e.g. Gmail / Browser)
@@ -175,18 +194,79 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({ navigation }) =>
             setStep('face_enrollment');
             showSuccess('Email Verified!', 'Your email confirmation was detected. Please complete face enrollment.');
           }
-        } catch (_) {}
+        } catch (err: any) {
+          if (__DEV__) {
+            console.warn('[RegisterScreen] Background verification check failed:', err?.code || err?.message);
+          }
+        }
       }
     };
 
     const sub = AppState.addEventListener('change', handleAppStateChange);
     return () => sub.remove();
-  }, [step]);
+  }, [step, checkEmailVerification, saveRegistrationProgress, showSuccess]);
+
+  const loadActiveBranches = async () => {
+    setBranchesLoading(true);
+    setBranchesError('');
+    try {
+      const list = await FirestoreSyncService.fetchBranches({ activeOnly: true });
+      setBranches((list as Branch[]).filter(b => b.isActive));
+    } catch (err: any) {
+      const code = String(err?.code || err?.message || '').toLowerCase();
+      if (code.includes('permission-denied') || code.includes('permission_denied') || code.includes('insufficient permissions')) {
+        setBranchesError('Permission denied while loading store branches. Please contact your store administrator or retry.');
+      } else {
+        setBranchesError('Unable to load store branches. Check internet connection and retry.');
+      }
+    } finally {
+      setBranchesLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadActiveBranches();
+  }, []);
+
+  const handleDobChange = (raw: string) => {
+    const masked = formatDobInputMask(raw);
+    setDobDisplay(masked);
+    if (masked.length === 10) {
+      const parsed = parseDobDisplayToIso(masked);
+      setDateOfBirth(parsed.valid ? parsed.value : '');
+    } else {
+      setDateOfBirth('');
+    }
+  };
+
+  const openDobPicker = () => {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateOfBirth);
+    if (match) {
+      setPickerYear(Number(match[1]));
+      setPickerMonth(Number(match[2]));
+      setPickerDay(Number(match[3]));
+    }
+    setDobPickerVisible(true);
+  };
+
+  const confirmDobPicker = () => {
+    const daysInMonth = new Date(Date.UTC(pickerYear, pickerMonth, 0)).getUTCDate();
+    const safeDay = Math.min(pickerDay, daysInMonth);
+    const dd = String(safeDay).padStart(2, '0');
+    const mm = String(pickerMonth).padStart(2, '0');
+    const yyyy = String(pickerYear);
+    const display = `${dd}/${mm}/${yyyy}`;
+    const iso = `${yyyy}-${mm}-${dd}`;
+    setDobDisplay(display);
+    setDateOfBirth(iso);
+    setDobPickerVisible(false);
+  };
 
   // Validation for Step 1
   const validateForm = (): boolean => {
-    if (!name.trim() || name.trim().length < 2) {
-      showWarning('Validation Error', 'Full Name must be at least 2 characters.');
+    const nameCheck = validateFullName(name);
+    if (!nameCheck.valid) {
+      showWarning('Validation Error', nameCheck.error || 'Full Name must be at least 2 characters.');
       return false;
     }
     const emailRegex = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
@@ -194,9 +274,25 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({ navigation }) =>
       showWarning('Validation Error', 'Please enter a valid email address.');
       return false;
     }
-    const cleanPhone = phone.trim().replace(/\D/g, '');
-    if (cleanPhone.length < 10) {
-      showWarning('Validation Error', 'Please enter a valid 10-digit mobile number.');
+    const phoneCheck = normalizeIndianMobile(phone);
+    if (!phoneCheck.valid) {
+      showWarning('Validation Error', phoneCheck.error || 'Please enter a valid 10-digit Indian mobile number.');
+      return false;
+    }
+    const addressCheck = validateCurrentAddress(currentAddress);
+    if (!addressCheck.valid) {
+      showWarning('Validation Error', addressCheck.error || 'Current residential address is required.');
+      return false;
+    }
+    const parsedDob = parseDobDisplayToIso(dobDisplay);
+    const dobCheck = parsedDob.valid ? validateDateOfBirth(parsedDob.value) : parsedDob;
+    if (!dobCheck.valid) {
+      showWarning('Validation Error', dobCheck.error || 'Enter a valid Date of Birth in DD/MM/YYYY format.');
+      return false;
+    }
+    const branchCheck = validateBranchAssignment(branchId, branches);
+    if (!branchCheck.valid) {
+      showWarning('Validation Error', branchCheck.error || 'Please select your Assigned Branch.');
       return false;
     }
     if (!designation.trim()) {
@@ -226,11 +322,15 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({ navigation }) =>
 
       // 1. Persist registration draft BEFORE creating Firebase Auth user so
       // onAuthStateChanged immediately detects an active registration and does not sign out
+      const normalizedPhone = normalizeIndianMobile(phone).value;
       await saveRegistrationProgress({
-        name: name.trim(),
+        name: validateFullName(name).value,
         email: cleanEmail,
-        phone: phone.trim(),
+        phone: normalizedPhone,
         designation: designation.trim(),
+        currentAddress: validateCurrentAddress(currentAddress).value,
+        dateOfBirth: dateOfBirth.trim(),
+        branchId: branchId.trim(),
         step: 'verify_email',
         emailVerified: false,
         registeredAt: new Date().toISOString(),
@@ -602,8 +702,11 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({ navigation }) =>
       const staffName = (name.trim() || activeDraft?.name || currentUser.displayName || 'Staff Member').trim();
       // Ensure email matches currentUser.email exactly as registered in Firebase Auth (canonical lowercase)
       const staffEmail = (currentUser.email || email.trim() || activeDraft?.email || '').trim().toLowerCase();
-      const staffPhone = (phone.trim() || activeDraft?.phone || '').trim();
+      const staffPhone = normalizeIndianMobile(phone.trim() || activeDraft?.phone || '').value;
       const staffDesignation = (designation.trim() || activeDraft?.designation || 'Sales Executive').trim();
+      const staffCurrentAddress = (currentAddress.trim() || activeDraft?.currentAddress || '').trim();
+      const staffDob = (dateOfBirth.trim() || activeDraft?.dateOfBirth || '').trim();
+      const staffBranchId = (branchId.trim() || activeDraft?.branchId || '').trim();
 
       // Payload validation
       if (!staffName || staffName.length < 1 || staffName.length > 100) {
@@ -690,7 +793,11 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({ navigation }) =>
         phone: staffPhone,
         role: 'staff',
         designation: staffDesignation,
+        ...(staffCurrentAddress ? { currentAddress: staffCurrentAddress } : {}),
+        ...(staffDob ? { dateOfBirth: staffDob } : {}),
+        ...(staffBranchId ? { branchId: staffBranchId } : {}),
         joinedDate,
+        updatedAt: nowIso,
         basicSalary: 0,
         monthlyTarget: 0,
         isActive: false,
@@ -917,6 +1024,158 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({ navigation }) =>
                   onSubmitEditing={() => passwordInputRef.current?.focus()}
                   blurOnSubmit={false}
                 />
+              </View>
+
+              {/* Current Residential Address */}
+              <View>
+                <Input
+                  label="Current Residential Address *"
+                  placeholder="House no., street, area, city"
+                  value={currentAddress}
+                  onChangeText={setCurrentAddress}
+                  multiline
+                />
+              </View>
+
+              {/* Date of Birth (DD/MM/YYYY + Calendar Picker) */}
+              <View>
+                <Input
+                  label="Date of Birth (DD/MM/YYYY) *"
+                  placeholder="14/05/1998"
+                  value={dobDisplay}
+                  onChangeText={handleDobChange}
+                  keyboardType="number-pad"
+                  maxLength={10}
+                  rightIcon={
+                    <TouchableOpacity onPress={openDobPicker} accessibilityLabel="Open Date of Birth calendar">
+                      <Calendar size={18} color={colors.primary} />
+                    </TouchableOpacity>
+                  }
+                />
+                <Modal
+                  visible={dobPickerVisible}
+                  transparent
+                  animationType="fade"
+                  onRequestClose={() => setDobPickerVisible(false)}
+                >
+                  <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'center', padding: 20 }}>
+                    <View style={{ backgroundColor: colors.card, borderRadius: RADIUS.lg, padding: 16, borderWidth: 1, borderColor: colors.border }}>
+                      <Text style={{ fontSize: 15, fontWeight: '700', color: colors.text, marginBottom: 12 }}>
+                        Select Date of Birth
+                      </Text>
+                      <View style={{ flexDirection: 'row', gap: 8, height: 180 }}>
+                        <ScrollView style={{ flex: 1 }} showsVerticalScrollIndicator={false}>
+                          {Array.from({ length: 31 }, (_, i) => i + 1).map(d => (
+                            <TouchableOpacity
+                              key={d}
+                              onPress={() => setPickerDay(d)}
+                              style={{ paddingVertical: 8, alignItems: 'center', borderRadius: 8, backgroundColor: pickerDay === d ? `${colors.primary}18` : 'transparent' }}
+                            >
+                              <Text style={{ fontSize: 13, fontWeight: pickerDay === d ? '700' : '500', color: pickerDay === d ? colors.primary : colors.text }}>
+                                {String(d).padStart(2, '0')}
+                              </Text>
+                            </TouchableOpacity>
+                          ))}
+                        </ScrollView>
+                        <ScrollView style={{ flex: 1 }} showsVerticalScrollIndicator={false}>
+                          {['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'].map((mName, idx) => {
+                            const m = idx + 1;
+                            return (
+                              <TouchableOpacity
+                                key={mName}
+                                onPress={() => setPickerMonth(m)}
+                                style={{ paddingVertical: 8, alignItems: 'center', borderRadius: 8, backgroundColor: pickerMonth === m ? `${colors.primary}18` : 'transparent' }}
+                              >
+                                <Text style={{ fontSize: 13, fontWeight: pickerMonth === m ? '700' : '500', color: pickerMonth === m ? colors.primary : colors.text }}>
+                                  {mName}
+                                </Text>
+                              </TouchableOpacity>
+                            );
+                          })}
+                        </ScrollView>
+                        <ScrollView style={{ flex: 1 }} showsVerticalScrollIndicator={false}>
+                          {Array.from({ length: 80 }, (_, i) => new Date().getFullYear() - i).map(y => (
+                            <TouchableOpacity
+                              key={y}
+                              onPress={() => setPickerYear(y)}
+                              style={{ paddingVertical: 8, alignItems: 'center', borderRadius: 8, backgroundColor: pickerYear === y ? `${colors.primary}18` : 'transparent' }}
+                            >
+                              <Text style={{ fontSize: 13, fontWeight: pickerYear === y ? '700' : '500', color: pickerYear === y ? colors.primary : colors.text }}>
+                                {y}
+                              </Text>
+                            </TouchableOpacity>
+                          ))}
+                        </ScrollView>
+                      </View>
+                      <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 12, marginTop: 14 }}>
+                        <TouchableOpacity onPress={() => setDobPickerVisible(false)} style={{ paddingHorizontal: 14, paddingVertical: 8 }}>
+                          <Text style={{ fontSize: 13, fontWeight: '600', color: colors.textSecondary }}>Cancel</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity onPress={confirmDobPicker} style={{ paddingHorizontal: 16, paddingVertical: 8, borderRadius: 8, backgroundColor: colors.primary }}>
+                          <Text style={{ fontSize: 13, fontWeight: '700', color: '#FFFFFF' }}>Confirm</Text>
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+                  </View>
+                </Modal>
+              </View>
+
+              {/* Assigned Branch Selector (Active Branches Only) */}
+              <View style={{ marginBottom: 12 }}>
+                <Text style={[TYPOGRAPHY.caption, { color: colors.text, fontWeight: '600', marginBottom: 6 }]}>
+                  Assigned Store Branch *
+                </Text>
+                {branchesLoading ? (
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 10 }}>
+                    <ActivityIndicator size="small" color={colors.primary} />
+                    <Text style={{ fontSize: 12, color: colors.textSecondary }}>Loading branches...</Text>
+                  </View>
+                ) : branchesError ? (
+                  <View style={{ padding: 10, borderRadius: 10, borderWidth: 1, borderColor: colors.danger }}>
+                    <Text style={{ fontSize: 12, color: colors.danger, marginBottom: 6 }}>{branchesError}</Text>
+                    <TouchableOpacity onPress={loadActiveBranches}>
+                      <Text style={{ fontSize: 12, fontWeight: '700', color: colors.primary }}>Retry Loading Branches</Text>
+                    </TouchableOpacity>
+                  </View>
+                ) : branches.filter(b => b.isActive).length === 0 ? (
+                  <Text style={{ fontSize: 12, color: colors.textSecondary, paddingVertical: 6 }}>
+                    No active branches configured yet. Ask your store administrator to add branches in Shop Settings.
+                  </Text>
+                ) : (
+                  <View style={{ gap: 8 }}>
+                    {branches
+                      .filter(b => b.isActive)
+                      .map(b => {
+                        const selected = branchId === b.id;
+                        const lockedByInvite = Boolean(registrationDraft?.branchId);
+                        return (
+                          <TouchableOpacity
+                            key={b.id}
+                            disabled={lockedByInvite && !selected}
+                            onPress={() => {
+                              if (!lockedByInvite) setBranchId(b.id);
+                            }}
+                            activeOpacity={0.75}
+                            style={{
+                              padding: 12,
+                              borderRadius: RADIUS.md,
+                              borderWidth: 1.5,
+                              borderColor: selected ? colors.primary : colors.border,
+                              backgroundColor: selected ? `${colors.primary}12` : colors.card,
+                              opacity: lockedByInvite && !selected ? 0.5 : 1,
+                            }}
+                          >
+                            <Text style={{ fontSize: 13, fontWeight: '700', color: colors.text }}>
+                              {b.branchName}{lockedByInvite && selected ? ' (Assigned by Admin)' : ''}
+                            </Text>
+                            <Text style={{ fontSize: 11, color: colors.textSecondary, marginTop: 2 }}>
+                              {[b.completeAddress, b.city, b.state, b.pinCode].filter(Boolean).join(', ')}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                  </View>
+                )}
               </View>
 
               {/* Password Field */}

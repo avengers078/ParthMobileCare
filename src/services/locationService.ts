@@ -1,4 +1,4 @@
-import { PermissionsAndroid, Platform } from 'react-native';
+import { Linking, PermissionsAndroid, Platform } from 'react-native';
 import Geolocation from '@react-native-community/geolocation';
 import { GeoPoint } from '../types';
 import { calculateDistanceMeters, isValidCoordinate } from '../utils/geo';
@@ -60,6 +60,67 @@ export class LocationService {
       };
     }
     return { valid: true };
+  }
+
+  /**
+   * Opens Android App Settings so the user can grant permanently denied Location permission.
+   */
+  static async openAppSettings(): Promise<void> {
+    try {
+      await Linking.openSettings();
+    } catch (e) {
+      console.warn('[LocationService] Failed to open App Settings:', e);
+    }
+  }
+
+  /**
+   * Opens Android Location Source Settings so the user can turn on GPS/Location Services.
+   */
+  static async openLocationSettings(): Promise<void> {
+    try {
+      if (Platform.OS === 'android' && typeof (Linking as any).sendIntent === 'function') {
+        await (Linking as any).sendIntent('android.settings.LOCATION_SOURCE_SETTINGS');
+        return;
+      }
+      await Linking.openSettings();
+    } catch {
+      await Linking.openSettings().catch(() => {});
+    }
+  }
+
+  /**
+   * Checks current Android location permission status without prompting.
+   */
+  static async checkLocationPermissions(): Promise<LocationPermissionStatus> {
+    if (Platform.OS !== 'android') {
+      return { granted: true, isPrecise: true, canAskAgain: true };
+    }
+    try {
+      const hasFine = await PermissionsAndroid.check(
+        PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION
+      );
+      if (hasFine) {
+        return { granted: true, isPrecise: true, canAskAgain: true };
+      }
+      const hasCoarse = await PermissionsAndroid.check(
+        PermissionsAndroid.PERMISSIONS.ACCESS_COARSE_LOCATION
+      );
+      return {
+        granted: hasCoarse,
+        isPrecise: false,
+        canAskAgain: true,
+        message: hasCoarse
+          ? 'Approximate location granted. Precise Location is required for shop geo-fencing.'
+          : 'Location permission is required for shop attendance.',
+      };
+    } catch (e: any) {
+      return {
+        granted: false,
+        isPrecise: false,
+        canAskAgain: true,
+        message: e?.message || 'Error checking location permissions.',
+      };
+    }
   }
 
   /**

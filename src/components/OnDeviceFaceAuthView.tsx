@@ -1,9 +1,9 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ActivityIndicator, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { FaceAuth, FaceAuthView, type AuthMode, type AuthResult, type FaceAuthModels } from 'react-native-offline-face-auth';
 import * as TFLite from 'react-native-fast-tflite';
 import { useTheme } from '../context/ThemeContext';
-import { initializeOnDeviceFaceAuth } from '../services/onDeviceFaceAuth';
+import { initializeOnDeviceFaceAuth, isFaceAuthReady } from '../services/onDeviceFaceAuth';
 
 const blazeFaceAsset = require('../assets/faceModels/blazeface.tflite');
 const faceMeshAsset = require('../assets/faceModels/face_mesh.tflite');
@@ -44,20 +44,48 @@ function createMockEmbeddingB64(): string {
   return out;
 }
 
-const dummyErrorPlugin = {
-  state: 'error' as const,
-  model: undefined,
-  error: new Error('Native TFLite module is not installed in this build.'),
-};
-
 const isNativeTfliteAvailable = () => typeof (global as any).__loadTensorflowModel === 'function';
-const useFallbackModel = (_asset: any) => dummyErrorPlugin;
-const useModelHook = (asset: any, delegate?: any) => {
-  if (!isNativeTfliteAvailable() || typeof (TFLite as any)?.useTensorflowModel !== 'function') {
-    return dummyErrorPlugin;
+
+let cachedModels: FaceAuthModels | null = null;
+let cachedModelsPromise: Promise<FaceAuthModels> | null = null;
+
+/**
+ * Load the 5 TFLite face models once per app session and reuse them across all
+ * OnDeviceFaceAuthView mounts. react-native-fast-tflite's useTensorflowModel
+ * allocates fresh native TFLite interpreters on every mount (~85-90 MB Native Heap
+ * per open/close cycle), so caching them here prevents unbounded native growth.
+ */
+async function loadSharedFaceModels(): Promise<FaceAuthModels> {
+  if (cachedModels) return cachedModels;
+  if (!isNativeTfliteAvailable() || typeof TFLite?.loadTensorflowModel !== 'function') {
+    throw new Error('Native TFLite module is not installed in this build.');
   }
-  return (TFLite as any).useTensorflowModel(asset, delegate);
-};
+  if (!cachedModelsPromise) {
+    cachedModelsPromise = Promise.all([
+      TFLite.loadTensorflowModel(blazeFaceAsset),
+      TFLite.loadTensorflowModel(faceMeshAsset),
+      TFLite.loadTensorflowModel(faceNetAsset),
+      TFLite.loadTensorflowModel(spoof27Asset),
+      TFLite.loadTensorflowModel(spoof40Asset),
+    ])
+      .then(([blazeface, faceMesh, embedding, liveness0, liveness1]) => {
+        const loaded = {
+          blazeface,
+          faceMesh,
+          embedding,
+          liveness0,
+          liveness1,
+        } as unknown as FaceAuthModels;
+        cachedModels = loaded;
+        return loaded;
+      })
+      .catch((err) => {
+        cachedModelsPromise = null;
+        throw err;
+      });
+  }
+  return cachedModelsPromise;
+}
 
 interface OnDeviceFaceAuthViewProps {
   mode: AuthMode;
@@ -75,39 +103,51 @@ export const OnDeviceFaceAuthView: React.FC<OnDeviceFaceAuthViewProps> = ({
   onClose,
 }) => {
   const { colors } = useTheme();
-  const [ready, setReady] = useState(FaceAuth.isInitialized());
-  const [error, setError] = useState('');
-  const blaze = useModelHook(blazeFaceAsset);
-  const mesh = useModelHook(faceMeshAsset);
-  const embedding = useModelHook(faceNetAsset);
-  const live27 = useModelHook(spoof27Asset);
-  const live40 = useModelHook(spoof40Asset);
+  const [ready, setReady] = useState(() => isFaceAuthReady());
+  const [models, setModels] = useState<FaceAuthModels | undefined>(() => cachedModels ?? undefined);
+  const [error, _setError] = useState('');
 
-  useEffect(() => {
-    let mounted = true;
+  const initFaceAuthAndModels = React.useCallback((isMountedRef: { current: boolean }) => {
+    _setError('');
     initializeOnDeviceFaceAuth().then(
-      () => mounted && setReady(true),
-      () => mounted && setReady(true),
+      (ok) => {
+        if (!isMountedRef.current) return;
+        if (ok && isFaceAuthReady()) {
+          setReady(true);
+        } else {
+          setReady(false);
+          _setError('Biometric audit log could not be initialized. Please tap Retry to continue.');
+        }
+      },
+      (err) => {
+        if (!isMountedRef.current) return;
+        setReady(false);
+        _setError(err instanceof Error ? err.message : 'Failed to initialize biometric audit log.');
+      },
     );
-    return () => { mounted = false; };
+    if (!cachedModels) {
+      loadSharedFaceModels().then(
+        (loaded) => {
+          if (isMountedRef.current) setModels(loaded);
+        },
+        (err) => {
+          if (isMountedRef.current) {
+            _setError(err instanceof Error ? err.message : 'Failed to load face recognition models.');
+          }
+        },
+      );
+    }
   }, []);
 
-  const models = useMemo<FaceAuthModels | undefined>(() => {
-    if (blaze.state !== 'loaded' || mesh.state !== 'loaded' || embedding.state !== 'loaded' || live27.state !== 'loaded' || live40.state !== 'loaded') return undefined;
-    return {
-      blazeface: blaze.model,
-      faceMesh: mesh.model,
-      embedding: embedding.model,
-      liveness0: live27.model,
-      liveness1: live40.model,
-    } as unknown as FaceAuthModels;
-  }, [blaze, mesh, embedding, live27, live40]);
+  useEffect(() => {
+    const mountedRef = { current: true };
+    initFaceAuthAndModels(mountedRef);
+    return () => {
+      mountedRef.current = false;
+    };
+  }, [initFaceAuthAndModels]);
 
-  const modelError = [blaze, mesh, embedding, live27, live40]
-    .find(model => model.state === 'error');
-
-  const modelErrorMessage = modelError?.state === 'error' ? modelError.error.message : '';
-  const rawMessage = error || modelErrorMessage;
+  const rawMessage = error;
 
   if (rawMessage) {
     const isNativeMissing =
@@ -125,7 +165,15 @@ export const OnDeviceFaceAuthView: React.FC<OnDeviceFaceAuthViewProps> = ({
         <Text style={[styles.message, { color: isNativeMissing ? colors.warning || '#D97706' : colors.danger }]}>
           {displayMessage}
         </Text>
-        {__DEV__ && (
+        {!isNativeMissing && (
+          <TouchableOpacity
+            style={[styles.fallbackBtn, { backgroundColor: colors.primary }]}
+            onPress={() => initFaceAuthAndModels({ current: true })}
+          >
+            <Text style={styles.fallbackBtnText}>Retry Biometric Setup</Text>
+          </TouchableOpacity>
+        )}
+        {__DEV__ && isNativeMissing && (
           <TouchableOpacity
             style={[styles.fallbackBtn, { backgroundColor: colors.primary }]}
             onPress={() => {
