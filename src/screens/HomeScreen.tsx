@@ -41,6 +41,7 @@ import { formatCurrency, formatDate, getTodayDateString } from "../utils/format"
 import { StorageService } from "../services/storageService";
 import { LeadService } from "../services/leadService";
 import { NotificationService } from "../services/notificationService";
+import { getUnreadNotificationCount } from "../utils/notificationUtils";
 import {
   StaffPerformanceService,
   StaffTargetOverview,
@@ -69,6 +70,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ navigation }) => {
   const [, setPendingLeadsCount] = useState(0);
   const [, setConversionRate] = useState(0);
   const [dueFollowUps, setDueFollowUps] = useState<CustomerLead[]>([]);
+  const [unreadNotificationCount, setUnreadNotificationCount] = useState<number>(0);
   const [salesValueLoading, setSalesValueLoading] = useState(true);
   const [salesValueOverview, setSalesValueOverview] = useState<SalesValueOverview | null>(null);
   const [attendanceStatus, setAttendanceStatus] = useState<"Punched In" | "Not Punched">("Not Punched");
@@ -162,14 +164,17 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ navigation }) => {
         LeadService.getDueFollowUps(),
         StorageService.getPurchases(),
         currentUser?.id ? StorageService.getAttendanceRecords(currentUser.id) : Promise.resolve([]),
+        StorageService.getNotifications(),
       ]);
       const timeoutFallback = new Promise<any[]>((resolve) =>
-        setTimeout(() => resolve([[], [], [], [], []]), 5000)
+        setTimeout(() => resolve([[], [], [], [], [], []]), 5000)
       );
-      const [leads, sales, due, purchases, attRecords] = (await Promise.race([
+      const [leads, sales, due, purchases, attRecords, notifications] = (await Promise.race([
         dataPromise,
         timeoutFallback,
-      ])) as [CustomerLead[], any[], CustomerLead[], any[], AttendanceRecord[]];
+      ])) as [CustomerLead[], any[], CustomerLead[], any[], AttendanceRecord[], any[]];
+
+      setUnreadNotificationCount(getUnreadNotificationCount(notifications || [], currentUser?.id, todayStr));
 
       setTotalLeadsCount(leads.length);
       const todayLeads = leads.filter(l => l.createdAt && l.createdAt.startsWith(todayStr));
@@ -303,15 +308,23 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ navigation }) => {
   useEffect(() => {
     NotificationService.requestNotificationPermission().catch(() => {});
     loadDashboardData();
-    const unsubscribe = navigation?.addListener?.('focus', () => {
+    const unsubscribeNotifications = StorageService.subscribeToNotifications(list => {
+      setUnreadNotificationCount(getUnreadNotificationCount(list, currentUser?.id));
+    });
+    const unsubscribeFocus = navigation?.addListener?.('focus', () => {
       if (isFirstLoadRef.current) {
         isFirstLoadRef.current = false;
         return;
       }
       loadDashboardData();
     });
-    return unsubscribe;
-  }, [loadDashboardData, navigation]);
+    return () => {
+      unsubscribeNotifications();
+      if (typeof unsubscribeFocus === 'function') {
+        unsubscribeFocus();
+      }
+    };
+  }, [loadDashboardData, navigation, currentUser?.id]);
 
   const onRefresh = async () => {
     setRefreshing(true);
@@ -353,12 +366,12 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ navigation }) => {
             activeOpacity={0.7}
             hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
             accessibilityRole="button"
-            accessibilityLabel={dueFollowUps.length > 0 ? `Notifications, ${dueFollowUps.length} follow-up calls due` : "Notifications"}
+            accessibilityLabel={unreadNotificationCount > 0 ? `Notifications, ${unreadNotificationCount} unread` : "Notifications"}
             accessibilityHint="Opens notification center"
           >
             <Bell size={17} color={colors.text} />
-            {dueFollowUps.length > 0 && (
-              <View style={[styles.notificationDot, { backgroundColor: colors.danger }]} />
+            {unreadNotificationCount > 0 && (
+              <View testID="home-notification-unread-dot" style={[styles.notificationDot, { backgroundColor: colors.danger }]} />
             )}
           </TouchableOpacity>
         </View>
