@@ -334,11 +334,34 @@ export class DeviceBindingService {
         createdAt: nowIso,
       };
 
-      // 1. Save to Cloud Firestore when initialized (never swallow permission/network errors)
+      // 1. Save to Cloud Firestore when initialized (atomic batch with admin activity notification for staff)
       if (db) {
-        const { doc, setDoc } = require('firebase/firestore');
+        const { doc, setDoc, writeBatch, serverTimestamp } = require('firebase/firestore');
         const docRef = doc(db, 'device_change_requests', requestId);
-        await setDoc(docRef, request);
+        if (user.role !== 'admin') {
+          if (typeof writeBatch !== 'function' || typeof serverTimestamp !== 'function') {
+            throw new Error('Atomic Firestore batch support is unavailable.');
+          }
+          const eventType = requestKind === 'face_recovery' ? 'face_recovery_requested' : 'device_change_requested';
+          const notifInput = {
+            module: 'staff' as const,
+            eventType,
+            actorId: user.id,
+            actorName: user.name,
+            actorRole: user.role,
+            recordId: requestId,
+            title: requestKind === 'face_recovery' ? 'Face Recovery Request' : 'Device Change Request',
+            description: `${user.name} submitted a ${requestKind === 'face_recovery' ? 'face recovery' : 'device binding change'} request.`,
+          };
+          const { buildAdminActivityNotificationPayload } = require('./adminActivityNotificationService');
+          const actPayload = buildAdminActivityNotificationPayload(notifInput, serverTimestamp());
+          const batch = writeBatch(db);
+          batch.set(docRef, request);
+          batch.set(doc(db, 'admin_activity_notifications', actPayload.id), actPayload);
+          await batch.commit();
+        } else {
+          await setDoc(docRef, request);
+        }
       }
 
       // 2. Save locally only after Firestore write succeeds (or in offline unit tests)

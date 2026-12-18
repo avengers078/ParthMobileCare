@@ -3,6 +3,16 @@ import { StorageService } from './storageService';
 import { FirestoreSyncService } from './firestoreSync';
 import { getTodayDateString } from '../utils/format';
 import { calculateNetPayable, resolvePayableIncentive } from '../utils/payrollUtils';
+import {
+  computeMonthlyLeadsPerformance,
+  computeMonthlySalesPerformance,
+  evaluateTargetIncentive,
+  formatMonthLabel,
+  getRecentMonthKeys,
+  type EvaluatedTargetIncentive,
+  type MonthlyLeadsPerformance,
+  type MonthlySalesPerformance,
+} from '../utils/targetPerformance';
 
 export type StaffTargetOverviewStatus =
   | 'assigned'
@@ -22,6 +32,26 @@ export interface SalesValueOverview {
   totalValue: number;
 }
 
+export interface MonthlyPerformanceHistoryItem {
+  monthKey: string;
+  monthLabel: string;
+  target: SalesTarget | null;
+  sales: MonthlySalesPerformance;
+  leads: MonthlyLeadsPerformance;
+  incentive: EvaluatedTargetIncentive;
+}
+
+export interface StaffMonthlyPerformanceReport {
+  status: StaffTargetOverviewStatus;
+  monthKey: string;
+  target: SalesTarget | null;
+  sales: MonthlySalesPerformance;
+  leads: MonthlyLeadsPerformance;
+  incentive: EvaluatedTargetIncentive;
+  history: MonthlyPerformanceHistoryItem[];
+  errorMessage?: string;
+}
+
 const EXCLUDED_SALE_STATUSES = new Set([
   'pending',
   'cancelled',
@@ -35,17 +65,18 @@ const EXCLUDED_SALE_STATUSES = new Set([
 ]);
 
 /**
- * Computes total monetary value of eligible completed second-hand sales.
- * Excludes cancelled, rejected, draft, voided, refunded, reversed, and duplicate records.
+ * Filters second-hand sales to only eligible completed sales, excluding
+ * pending/cancelled/rejected/draft/voided/refunded/reversed and duplicate records.
+ * Single source of truth shared by Home Dashboard Sales Value and Buy & Sell → Sales.
  */
-export function calculateSalesValue(
-  sales: any[],
+export function filterEligibleCompletedSales<T extends Record<string, any>>(
+  sales: T[],
   options?: { staffId?: string; isAdmin?: boolean }
-): number {
-  if (!Array.isArray(sales) || sales.length === 0) return 0;
+): T[] {
+  if (!Array.isArray(sales) || sales.length === 0) return [];
 
   const seenKeys = new Set<string>();
-  let total = 0;
+  const eligible: T[] = [];
 
   for (const sale of sales) {
     if (!sale) continue;
@@ -75,9 +106,22 @@ export function calculateSalesValue(
       continue;
     }
 
-    total += amount;
+    eligible.push(sale);
   }
 
+  return eligible;
+}
+
+/**
+ * Computes total monetary value of eligible completed second-hand sales.
+ * Excludes cancelled, rejected, draft, voided, refunded, reversed, and duplicate records.
+ */
+export function calculateSalesValue(
+  sales: any[],
+  options?: { staffId?: string; isAdmin?: boolean }
+): number {
+  const eligible = filterEligibleCompletedSales(sales, options);
+  const total = eligible.reduce((sum, sale) => sum + Number(sale.sellingAmount || 0), 0);
   return Math.round(total);
 }
 
@@ -210,6 +254,107 @@ export class StaffPerformanceService {
         status: 'network_error',
         target: null,
         monthKey,
+        errorMessage: 'Unable to load monthly target. Pull down to refresh.',
+      };
+    }
+  }
+
+  /**
+   * Owner-scoped monthly Sales Performance (automatically calculated from verified eligible sales),
+   * separate Leads Performance, Incentive evaluation, and previous-month history.
+   */
+  static async getStaffMonthlyPerformance(
+    staffId: string,
+    monthKey: string = getTodayDateString().substring(0, 7),
+    historyCount: number = 6
+  ): Promise<StaffMonthlyPerformanceReport> {
+    const emptySales = computeMonthlySalesPerformance({ sales: [], target: null, staffId, monthKey });
+    const emptyLeads = computeMonthlyLeadsPerformance({ leads: [], staffId, monthKey });
+    const emptyIncentive = evaluateTargetIncentive({ target: null, salesPerformance: emptySales });
+
+    if (!staffId) {
+      return {
+        status: 'unassigned',
+        monthKey,
+        target: null,
+        sales: emptySales,
+        leads: emptyLeads,
+        incentive: emptyIncentive,
+        history: [],
+      };
+    }
+
+    try {
+      const [remoteTargets, remoteSecondHandSales, localLeads] = await Promise.all([
+        FirestoreSyncService.fetchMySalesTargets(staffId, undefined, { throwOnError: true }),
+        FirestoreSyncService.fetchMySecondHandSales(staffId, { throwOnError: false }).catch(() => []),
+        StorageService.getLeads().catch(() => []),
+      ]);
+
+      const cachedTargets = await StorageService.getSalesTargets().catch(() => []);
+      const allTargets: SalesTarget[] =
+        Array.isArray(remoteTargets) && remoteTargets.length > 0
+          ? (remoteTargets as SalesTarget[])
+          : cachedTargets.filter(t => t && t.staffId === staffId);
+
+      const localSales = await StorageService.getSales().catch(() => []);
+      const mergedSecondHandMap = new Map<string, any>();
+      for (const s of [...localSales, ...remoteSecondHandSales]) {
+        if (s && s.id) mergedSecondHandMap.set(s.id, s);
+      }
+      const allSales = Array.from(mergedSecondHandMap.values());
+
+      const monthKeys = getRecentMonthKeys(monthKey, Math.max(1, historyCount));
+      const buildForMonth = (mk: string): MonthlyPerformanceHistoryItem => {
+        const tgt = allTargets.find(t => t && t.staffId === staffId && t.month === mk) || null;
+        const sPerf = computeMonthlySalesPerformance({ sales: allSales, target: tgt, staffId, monthKey: mk });
+        const lPerf = computeMonthlyLeadsPerformance({ leads: localLeads, staffId, monthKey: mk });
+        const inc = evaluateTargetIncentive({ target: tgt, salesPerformance: sPerf });
+        return {
+          monthKey: mk,
+          monthLabel: formatMonthLabel(mk),
+          target: tgt,
+          sales: sPerf,
+          leads: lPerf,
+          incentive: inc,
+        };
+      };
+
+      const current = buildForMonth(monthKey);
+      const history = monthKeys.slice(1).map(buildForMonth);
+
+      return {
+        status: current.sales.hasAssignedTarget ? 'assigned' : 'unassigned',
+        monthKey,
+        target: current.target,
+        sales: current.sales,
+        leads: current.leads,
+        incentive: current.incentive,
+        history,
+      };
+    } catch (err: any) {
+      const code = String(err?.code || '').toLowerCase();
+      const message = String(err?.message || '').toLowerCase();
+      if (code === 'permission-denied' || code.includes('permission-denied') || message.includes('insufficient permissions')) {
+        return {
+          status: 'permission_denied',
+          monthKey,
+          target: null,
+          sales: emptySales,
+          leads: emptyLeads,
+          incentive: emptyIncentive,
+          history: [],
+          errorMessage: 'You do not have permission to view target records.',
+        };
+      }
+      return {
+        status: 'network_error',
+        monthKey,
+        target: null,
+        sales: emptySales,
+        leads: emptyLeads,
+        incentive: emptyIncentive,
+        history: [],
         errorMessage: 'Unable to load monthly target. Pull down to refresh.',
       };
     }

@@ -2,6 +2,17 @@ import { CustomerLead, LeadHistoryItem, LeadStatus, User } from '../types';
 import { StorageService } from './storageService';
 import { getTodayDateString } from '../utils/format';
 
+export function isPendingFollowUpLead(
+  lead: CustomerLead,
+  todayStr: string = getTodayDateString()
+): boolean {
+  return (
+    (lead.status === 'follow_up' || lead.status === 'new' || lead.status === 'interested') &&
+    Boolean(lead.followUpDate) &&
+    String(lead.followUpDate) <= todayStr
+  );
+}
+
 export class LeadService {
   /**
    * Fetch leads scoped by role and user ID: Admin sees all, Staff sees self (created or assigned)
@@ -75,7 +86,18 @@ export class LeadService {
       ],
     };
 
-    const savedLead = await StorageService.saveLead(newLead);
+    const savedLead = await StorageService.saveLead(newLead, {
+      adminActivityNotification: {
+        module: 'leads',
+        eventType: 'lead_created',
+        actorId: currentUser.id,
+        actorName: currentUser.name,
+        actorRole: currentUser.role,
+        recordId: newLead.id,
+        title: 'New Customer Lead',
+        description: `${currentUser.name} added a new lead (${newLead.interestedBrand} ${newLead.interestedModel}).`,
+      },
+    });
 
     // Add In-App Notification (deterministic ID prevents duplicate creation alerts)
     await StorageService.addNotification({
@@ -202,12 +224,7 @@ export class LeadService {
   static async getDueFollowUps(): Promise<CustomerLead[]> {
     const today = getTodayDateString();
     const leads = await StorageService.getLeads();
-    return leads.filter(
-      l =>
-        (l.status === 'follow_up' || l.status === 'new' || l.status === 'interested') &&
-        l.followUpDate &&
-        l.followUpDate <= today
-    );
+    return leads.filter(l => isPendingFollowUpLead(l, today));
   }
 }
 

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Users,
   UserPlus,
@@ -694,11 +694,13 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
   const isFaceRecoveryRequest = (r: DeviceChangeRequest) =>
     r.requestKind ? r.requestKind === 'face_recovery' : (r.reason || '').startsWith('[Face Recovery]');
 
-  const pendingFaceRecoveryRequests = deviceRequests.filter(
-    r => r.status === 'pending' && isFaceRecoveryRequest(r)
+  const pendingFaceRecoveryRequests = useMemo(
+    () => deviceRequests.filter(r => r.status === 'pending' && isFaceRecoveryRequest(r)),
+    [deviceRequests]
   );
-  const pendingDeviceBindingRequests = deviceRequests.filter(
-    r => r.status === 'pending' && !isFaceRecoveryRequest(r)
+  const pendingDeviceBindingRequests = useMemo(
+    () => deviceRequests.filter(r => r.status === 'pending' && !isFaceRecoveryRequest(r)),
+    [deviceRequests]
   );
 
   const isFacePending = (u: User) =>
@@ -708,54 +710,69 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
     u.faceEnrollmentStatus === 'pending_recovery' ||
     (Boolean(u.hasFaceRegistered) && !u.faceApprovedAt && u.faceEnrollmentStatus !== 'approved' && u.faceEnrollmentStatus !== 'rejected');
 
-  const pendingFacesCount = users.filter(isFacePending).length + pendingFaceRecoveryRequests.length;
+  const pendingFacesCount = useMemo(
+    () => users.filter(isFacePending).length + pendingFaceRecoveryRequests.length,
+    [users, pendingFaceRecoveryRequests.length]
+  );
 
-  const filtered = users.filter(u => {
+  const filtered = useMemo(() => {
     const q = search.toLowerCase().trim();
-    const matchSearch =
-      !q ||
-      u.name?.toLowerCase().includes(q) ||
-      u.email?.toLowerCase().includes(q) ||
-      u.phone?.includes(q) ||
-      u.designation?.toLowerCase().includes(q) ||
-      u.id?.toLowerCase().includes(q);
+    return users.filter(u => {
+      const matchSearch =
+        !q ||
+        u.name?.toLowerCase().includes(q) ||
+        u.email?.toLowerCase().includes(q) ||
+        u.phone?.includes(q) ||
+        u.designation?.toLowerCase().includes(q) ||
+        u.id?.toLowerCase().includes(q);
 
-    const matchRole = filterRole === 'all' || u.role === filterRole;
-    const matchStatus =
-      filterStatus === 'all' ||
-      (filterStatus === 'active' && u.isActive !== false) ||
-      (filterStatus === 'inactive' && u.isActive === false);
+      const matchRole = filterRole === 'all' || u.role === filterRole;
+      const matchStatus =
+        filterStatus === 'all' ||
+        (filterStatus === 'active' && u.isActive !== false) ||
+        (filterStatus === 'inactive' && u.isActive === false);
 
-    const matchBranch =
-      filterBranch === 'all' ||
-      (filterBranch === 'unassigned' ? !u.branchId : u.branchId === filterBranch);
+      const matchBranch =
+        filterBranch === 'all' ||
+        (filterBranch === 'unassigned' ? !u.branchId : u.branchId === filterBranch);
 
-    return matchSearch && matchRole && matchStatus && matchBranch;
-  });
+      return matchSearch && matchRole && matchStatus && matchBranch;
+    });
+  }, [users, search, filterRole, filterStatus, filterBranch]);
 
-  const activeStaffList = filtered.filter(u => u.registrationStatus !== 'pending');
+  const activeStaffList = useMemo(
+    () => filtered.filter(u => u.registrationStatus !== 'pending'),
+    [filtered]
+  );
 
   useEffect(() => {
     setCurrentPage(1);
   }, [search, filterRole, filterStatus, filterBranch]);
 
-  const paginatedStaffList = paginateItems(activeStaffList, currentPage, pageSize);
+  const paginatedStaffList = useMemo(
+    () => paginateItems(activeStaffList, currentPage, pageSize),
+    [activeStaffList, currentPage, pageSize]
+  );
 
-  const staffExportData = activeStaffList.map(u => ({
-    Staff_Name: u.name,
-    Email: u.email,
-    Phone: u.phone,
-    Role: u.role,
-    Designation: u.designation || 'Sales Executive',
-    Basic_Salary: u.basicSalary || 20000,
-    Monthly_Target: u.monthlyTarget || 200000,
-    Status: u.isActive !== false ? 'ACTIVE' : 'DEACTIVATED',
-    Device_Model: u.deviceModel || '—',
-    Device_ID: u.deviceId || '—',
-    Device_Binding: u.deviceBindingStatus || '—',
-    Face_Enrollment: u.faceEnrollmentStatus || (u.hasFaceRegistered ? 'approved' : 'unregistered'),
-    Joined_Date: u.joinedDate || '—',
-  }));
+  const staffExportData = useMemo(
+    () =>
+      activeStaffList.map(u => ({
+        Staff_Name: u.name,
+        Email: u.email,
+        Phone: u.phone,
+        Role: u.role,
+        Designation: u.designation || 'Sales Executive',
+        Basic_Salary: u.basicSalary || 20000,
+        Monthly_Target: u.monthlyTarget || 200000,
+        Status: u.isActive !== false ? 'ACTIVE' : 'DEACTIVATED',
+        Device_Model: u.deviceModel || '—',
+        Device_ID: u.deviceId || '—',
+        Device_Binding: u.deviceBindingStatus || '—',
+        Face_Enrollment: u.faceEnrollmentStatus || (u.hasFaceRegistered ? 'approved' : 'unregistered'),
+        Joined_Date: u.joinedDate || '—',
+      })),
+    [activeStaffList]
+  );
 
   return (
     <div className="space-y-6 min-w-0">
@@ -2120,6 +2137,11 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
       {/* Edit Staff Modal */}
       <Modal isOpen={editModalOpen} onClose={() => setEditModalOpen(false)} title="Edit Staff Profile">
         <form onSubmit={handleSaveEdit} className="space-y-4">
+          {errorMsg && (
+            <div className="p-3 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs rounded-xl font-medium">
+              {errorMsg}
+            </div>
+          )}
           <div>
             <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Full Name</label>
             <input

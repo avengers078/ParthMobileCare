@@ -4,6 +4,8 @@ import { StorageService } from './storageService';
 export const FIRESTORE_COLLECTIONS = {
   USERS: 'users',
   ATTENDANCE: 'attendance',
+  LEAVE_REQUESTS: 'leave_requests',
+  ADMIN_ACTIVITY_NOTIFICATIONS: 'admin_activity_notifications',
   LEADS: 'leads',
   MOBILE_PRICES: 'mobile_prices',
   MOBILE_PRICES_PUBLIC: 'mobile_prices_public',
@@ -132,7 +134,7 @@ export class FirestoreSyncService {
 
   /**
    * Extract ONLY the inventory-safe fields from a purchase record for the parent document.
-   * This avoids Firestore rules rejection when `hasOnly(allowed)` is enforced.
+   * Confidential purchaseAmount is isolated into `financial_sensitive/record`.
    */
   static sanitizePurchaseForParent(pur: any): Record<string, any> {
     return {
@@ -143,7 +145,6 @@ export class FirestoreSyncService {
       storage: pur.storage || '',
       imei: pur.imei,
       condition: pur.condition,
-      purchaseAmount: pur.purchaseAmount,
       purchaseDate: pur.purchaseDate,
       purchaseTime: pur.purchaseTime,
       purchasedByStaffId: pur.purchasedByStaffId,
@@ -156,7 +157,23 @@ export class FirestoreSyncService {
   }
 
   /**
+   * Build Admin-only financial subcollection payload for a second-hand purchase.
+   */
+  static buildPurchaseFinancialPayload(pur: any): Record<string, any> {
+    return {
+      id: 'record',
+      purchaseId: pur.id,
+      purchaseAmount: Number(pur.purchaseAmount || 0),
+      recordedByStaffId: pur.purchasedByStaffId,
+      recordedByStaffName: pur.purchasedByStaffName,
+      createdAt: pur.createdAt || new Date().toISOString(),
+      _syncedAt: new Date().toISOString(),
+    };
+  }
+
+  /**
    * Extract ONLY the sale-safe fields from a sale record for the parent document.
+   * Confidential purchaseAmount, profitAmount, and marginPercent are isolated into `financial_sensitive/record`.
    */
   static sanitizeSaleForParent(sale: any): Record<string, any> {
     return {
@@ -171,9 +188,6 @@ export class FirestoreSyncService {
       storage: sale.storage || '',
       imei: sale.imei,
       sellingAmount: sale.sellingAmount,
-      purchaseAmount: sale.purchaseAmount,
-      profitAmount: sale.profitAmount,
-      marginPercent: sale.marginPercent,
       invoiceNumber: sale.invoiceNumber,
       digitalSignatureUri: sale.digitalSignatureUri,
       saleDate: sale.saleDate,
@@ -184,6 +198,23 @@ export class FirestoreSyncService {
       warrantyMonths: sale.warrantyMonths || 0,
       notes: sale.notes || '',
       hasSensitiveKyc: !!(sale.aadhaarNumber || sale.buyerPhotoUri || sale.aadhaarPhotoUri),
+      _syncedAt: new Date().toISOString(),
+    };
+  }
+
+  /**
+   * Build Admin-only financial subcollection payload for a second-hand sale.
+   */
+  static buildSaleFinancialPayload(sale: any): Record<string, any> {
+    return {
+      id: 'record',
+      saleId: sale.id,
+      purchaseAmount: Number(sale.purchaseAmount || 0),
+      profitAmount: Number(sale.profitAmount || 0),
+      marginPercent: Number(sale.marginPercent || 0),
+      recordedByStaffId: sale.soldByStaffId,
+      recordedByStaffName: sale.soldByStaffName,
+      createdAt: sale.createdAt || new Date().toISOString(),
       _syncedAt: new Date().toISOString(),
     };
   }
@@ -206,7 +237,21 @@ export class FirestoreSyncService {
   }
 
   /**
+   * Strip confidential cost/profit fields from second-hand sales for non-admin staff.
+   */
+  static stripConfidentialSaleFieldsForStaff(sale: Record<string, any>): Record<string, any> {
+    if (!sale || typeof sale !== 'object') return sale;
+    const safeSale = { ...sale };
+    delete safeSale.purchaseAmount;
+    delete safeSale.profitAmount;
+    delete safeSale.marginPercent;
+    delete safeSale.rawAadhaarNumber;
+    return safeSale;
+  }
+
+  /**
    * Fetch owner-scoped second-hand sales from Firestore for the authenticated staff member.
+   * Strips confidential purchase cost and profit fields before returning to staff client code.
    */
   static async fetchMySecondHandSales(
     staffId: string,
@@ -221,7 +266,7 @@ export class FirestoreSyncService {
       const snap = await this.withTimeout(fLib.getDocs(q), 'fetchMySecondHandSales');
       const list: any[] = [];
       (snap as any).forEach((docSnap: any) => {
-        list.push({ ...docSnap.data(), id: docSnap.id });
+        list.push(this.stripConfidentialSaleFieldsForStaff({ ...docSnap.data(), id: docSnap.id }));
       });
       return list;
     } catch (e) {
@@ -766,7 +811,7 @@ export class FirestoreSyncService {
         details[FIRESTORE_COLLECTIONS.MOBILE_PRICES] = priceCount;
       }
 
-      // 5. Second Hand Purchases – sync ONLY inventory-safe parent fields
+      // 5. Second Hand Purchases – sync ONLY inventory-safe parent fields + isolated financial_sensitive
       const purchases = await StorageService.getPurchases();
       expectedCount += purchases.length;
       let purCount = 0;
@@ -774,13 +819,20 @@ export class FirestoreSyncService {
         const parentDoc = this.sanitizePurchaseForParent(pur);
         const ok = await this.syncDocument(FIRESTORE_COLLECTIONS.SECOND_HAND_PURCHASES, pur.id, parentDoc);
         if (ok) {
+          if (Number.isFinite(Number(pur.purchaseAmount)) && pur.purchasedByStaffId) {
+            await this.syncDocument(
+              `${FIRESTORE_COLLECTIONS.SECOND_HAND_PURCHASES}/${pur.id}/financial_sensitive`,
+              'record',
+              this.buildPurchaseFinancialPayload(pur)
+            ).catch(() => false);
+          }
           syncedCount++;
           purCount++;
         }
       }
       details[FIRESTORE_COLLECTIONS.SECOND_HAND_PURCHASES] = purCount;
 
-      // 6. Second Hand Sales – sync ONLY sale-safe parent fields
+      // 6. Second Hand Sales – sync ONLY sale-safe parent fields + isolated financial_sensitive
       const sales = await StorageService.getSales();
       expectedCount += sales.length;
       let saleCount = 0;
@@ -788,6 +840,13 @@ export class FirestoreSyncService {
         const parentDoc = this.sanitizeSaleForParent(s);
         const ok = await this.syncDocument(FIRESTORE_COLLECTIONS.SECOND_HAND_SALES, s.id, parentDoc);
         if (ok) {
+          if (s.soldByStaffId) {
+            await this.syncDocument(
+              `${FIRESTORE_COLLECTIONS.SECOND_HAND_SALES}/${s.id}/financial_sensitive`,
+              'record',
+              this.buildSaleFinancialPayload(s)
+            ).catch(() => false);
+          }
           syncedCount++;
           saleCount++;
         }
