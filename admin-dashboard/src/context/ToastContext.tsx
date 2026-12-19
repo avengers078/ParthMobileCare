@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef, useCallback } from 'react';
 import { CheckCircle2, AlertCircle, Info, AlertTriangle, X } from 'lucide-react';
 import { getFriendlyAdminErrorMessage } from '../utils/errorHandler';
 
@@ -156,22 +156,17 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     );
   };
 
-  const value = useMemo(
-    () => ({
-      showSuccess,
-      showError,
-      showInfo,
-      showWarning,
-      showToast,
-      dismissToast,
-      clearAllToasts,
-    }),
-    [showSuccess, showError, showInfo, showWarning, showToast, dismissToast, clearAllToasts]
-  );
-
   return (
     <ToastContext.Provider
-      value={value}
+      value={{
+        showSuccess,
+        showError,
+        showInfo,
+        showWarning,
+        showToast,
+        dismissToast,
+        clearAllToasts,
+      }}
     >
       {children}
 
@@ -242,9 +237,5 @@ export const useToast = () => {
     throw new Error('useToast must be used within ToastProvider');
   }
   return context;
-};
-
-export const useOptionalToast = () => {
-  return useContext(ToastContext);
 };
 

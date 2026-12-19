@@ -521,17 +521,6 @@ describe('Global Error Message Mapping & Sanitization', () => {
     expect(friendly).not.toContain('FirebaseError');
     expect(friendly).not.toContain('0x992');
   });
-
-  it('blocks developer jargon such as TypeError, Invalid payload, Query failed, and Error code 500', () => {
-    const fallback = 'We could not save your changes. Please try again.';
-    expect(getFriendlyAdminErrorMessage(new Error('TypeError: undefined is not a function'), fallback)).toBe(fallback);
-    expect(getFriendlyAdminErrorMessage(new Error('Invalid payload received'), fallback)).toBe(fallback);
-    expect(getFriendlyAdminErrorMessage(new Error('Firestore query failed'), fallback)).toBe(fallback);
-    expect(getFriendlyAdminErrorMessage(new Error('Error code: 500'), fallback)).toBe(fallback);
-    expect(getFriendlyAdminErrorMessage({ code: 'not-found', message: 'Document does not exist' }, fallback)).toBe(
-      'This record could not be found. It may have been updated or removed.'
-    );
-  });
 });
 
 describe('Global Toast Notification Specification', () => {

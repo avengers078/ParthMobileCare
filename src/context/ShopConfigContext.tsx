@@ -50,23 +50,8 @@ export const ShopConfigProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       closingTime: String(raw.closingTime || '21:00'),
     };
 
-    setConfig((prev) => {
-      const unchanged =
-        prev.shopName === validated.shopName &&
-        prev.tagline === validated.tagline &&
-        prev.shopAddress === validated.shopAddress &&
-        prev.phone === validated.phone &&
-        prev.alternatePhone === validated.alternatePhone &&
-        prev.email === validated.email &&
-        prev.gstNumber === validated.gstNumber &&
-        prev.latitude === validated.latitude &&
-        prev.longitude === validated.longitude &&
-        prev.allowedRadiusMeters === validated.allowedRadiusMeters &&
-        prev.openingTime === validated.openingTime &&
-        prev.closingTime === validated.closingTime;
-      return unchanged ? prev : validated;
-    });
-    await StorageService.cacheShopConfigLocally(validated);
+    setConfig(validated);
+    await StorageService.saveShopConfig(validated);
     return validated;
   };
 
@@ -94,7 +79,7 @@ export const ShopConfigProvider: React.FC<{ children: React.ReactNode }> = ({ ch
             await applyValidatedConfig(snapMain.data());
             return;
           }
-        } catch {
+        } catch (fetchErr) {
           // Unauthenticated or offline; retained cached config
         }
       }

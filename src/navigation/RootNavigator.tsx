@@ -1,17 +1,6 @@
-import React, { useEffect, useCallback } from 'react';
-import {
-  View,
-  Text,
-  StyleSheet,
-  Platform,
-  Pressable,
-  Image,
-  ActivityIndicator,
-  TouchableOpacity,
-  NativeModules,
-  NativeEventEmitter,
-} from 'react-native';
-import { NavigationContainer, createNavigationContainerRef } from '@react-navigation/native';
+import React from 'react';
+import { View, Text, StyleSheet, Platform, Pressable, Image, ActivityIndicator, TouchableOpacity } from 'react-native';
+import { NavigationContainer } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { createBottomTabNavigator, BottomTabBarProps } from '@react-navigation/bottom-tabs';
 
@@ -21,11 +10,6 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import { AppIcon, AppIconName } from '../components';
-import { InAppNotificationBanner } from '../components/InAppNotificationBanner';
-import { NotificationService } from '../services/notificationService';
-import { FirestoreSyncService } from '../services/firestoreSync';
-import { StorageService } from '../services/storageService';
-import { AppNotification } from '../types';
 
 // Eager screen imports for instant, reliable mounting without React Suspense / dynamic chunk loading hangs
 import { HomeScreen } from '../screens/HomeScreen';
@@ -40,7 +24,6 @@ import { RegisterScreen } from '../screens/RegisterScreen';
 import { RegistrationStatusScreen } from '../screens/RegistrationStatusScreen';
 
 const RootStack = createNativeStackNavigator();
-const rootNavigationRef = createNavigationContainerRef<any>();
 const Tab = createBottomTabNavigator();
 
 // Core 4 primary modules for staff bottom navigation
@@ -56,7 +39,7 @@ const CustomBottomTabBar: React.FC<BottomTabBarProps> = React.memo(({
   descriptors,
   navigation,
 }) => {
-  const { colors } = useTheme();
+  const { colors, isDark } = useTheme();
   const insets = useSafeAreaInsets();
   // Safe bottom spacing for Android system navigation pill and iOS home indicator
   const bottomInset = Math.max(insets.bottom, Platform.OS === 'ios' ? 20 : 12);
@@ -86,15 +69,8 @@ const CustomBottomTabBar: React.FC<BottomTabBarProps> = React.memo(({
             canPreventDefault: true,
           });
 
-          if (!event.defaultPrevented) {
-            if (route.name === 'LeadsTab') {
-              navigation.navigate('LeadsTab', {
-                initialFilter: 'all',
-                filterRequestId: Date.now(),
-              });
-            } else if (!isFocused) {
-              navigation.navigate(route.name);
-            }
+          if (!isFocused && !event.defaultPrevented) {
+            navigation.navigate(route.name);
           }
         };
 
@@ -212,63 +188,6 @@ export const RootNavigator: React.FC = () => {
       if (t) clearTimeout(t);
     };
   }, [isLoading]);
-
-  const isApprovedSession =
-    Boolean(currentUser) &&
-    authStatus === 'approved_staff' &&
-    Boolean(currentUser?.isActive) &&
-    currentUser?.registrationStatus === 'approved';
-
-  const navigateFromNotification = useCallback((notif: Pick<AppNotification, 'id' | 'type'>) => {
-    if (notif?.id) {
-      StorageService.markNotificationRead(notif.id).catch(() => {});
-    }
-    if (!rootNavigationRef.isReady()) return;
-    const target = NotificationService.resolveNotificationRoute(notif);
-    if (target.screen === 'MainTabs') {
-      rootNavigationRef.navigate('MainTabs', target.params);
-    } else if (target.screen === 'Notifications' && target.params?.notificationId) {
-      rootNavigationRef.navigate('Notifications', target.params);
-    } else {
-      rootNavigationRef.navigate(target.screen);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (!isApprovedSession || !currentUser?.id) return;
-
-    NotificationService.ensureNotificationChannel().catch(() => {});
-
-    const unsubNotifs = FirestoreSyncService.subscribeToNotifications(currentUser);
-    const unsubFcm = NotificationService.initFcmForUser(currentUser.id, navigateFromNotification);
-
-    let sub: { remove: () => void } | null = null;
-    if (Platform.OS === 'android' && NativeModules.NotificationHelper) {
-      const emitter = new NativeEventEmitter(NativeModules.NotificationHelper);
-      sub = emitter.addListener('pmcNotificationOpened', (payload: any) => {
-        if (payload?.id) {
-          navigateFromNotification({ id: payload.id, type: payload.type || 'system' });
-        }
-      });
-
-      NativeModules.NotificationHelper.getInitialNotification?.()
-        .then((initial: any) => {
-          if (initial?.id) {
-            setTimeout(() => {
-              navigateFromNotification({ id: initial.id, type: initial.type || 'system' });
-            }, 300);
-          }
-        })
-        .catch(() => {});
-    }
-
-    return () => {
-      policyPromptCancelled = true;
-      unsubNotifs();
-      unsubFcm();
-      sub?.remove();
-    };
-  }, [isApprovedSession, currentUser?.id, navigateFromNotification]);
 
   if (isLoading) {
     return (
@@ -470,28 +389,25 @@ export const RootNavigator: React.FC = () => {
   }
 
   return (
-    <View style={{ flex: 1 }}>
-      <NavigationContainer ref={rootNavigationRef}>
-        <RootStack.Navigator
-          initialRouteName="MainTabs"
-          screenOptions={{
-            headerShown: false,
-            animation: 'slide_from_right',
-          }}
-        >
-          {/* Core Primary Tabs Container */}
-          <RootStack.Screen name="MainTabs" component={MainTabs} />
+    <NavigationContainer>
+      <RootStack.Navigator
+        initialRouteName="MainTabs"
+        screenOptions={{
+          headerShown: false,
+          animation: 'slide_from_right',
+        }}
+      >
+        {/* Core Primary Tabs Container */}
+        <RootStack.Screen name="MainTabs" component={MainTabs} />
 
-          {/* Secondary Modules (Stack Navigation with Back Stack) */}
-          <RootStack.Screen name="Attendance" component={AttendanceScreen} />
-          <RootStack.Screen name="AttendanceTab" component={AttendanceScreen} />
-          <RootStack.Screen name="BuySell" component={SecondHandScreen} />
-          <RootStack.Screen name="BuySellTab" component={SecondHandScreen} />
-          <RootStack.Screen name="Notifications" component={NotificationsScreen} />
-        </RootStack.Navigator>
-      </NavigationContainer>
-      <InAppNotificationBanner onPressNotification={navigateFromNotification} />
-    </View>
+        {/* Secondary Modules (Stack Navigation with Back Stack) */}
+        <RootStack.Screen name="Attendance" component={AttendanceScreen} />
+        <RootStack.Screen name="AttendanceTab" component={AttendanceScreen} />
+        <RootStack.Screen name="BuySell" component={SecondHandScreen} />
+        <RootStack.Screen name="BuySellTab" component={SecondHandScreen} />
+        <RootStack.Screen name="Notifications" component={NotificationsScreen} />
+      </RootStack.Navigator>
+    </NavigationContainer>
   );
 };
 

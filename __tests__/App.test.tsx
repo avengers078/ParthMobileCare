@@ -33,10 +33,6 @@ describe('App Root Initialization State Separation', () => {
 
     expect(mockInit).toHaveBeenCalled();
     expect(renderer.toJSON()).toBeDefined();
-
-    await ReactTestRenderer.act(async () => {
-      renderer.unmount();
-    });
   });
 
   test('shows error screen and never marks ready when Firebase initialization returns false', async () => {
@@ -95,9 +91,5 @@ describe('App Root Initialization State Separation', () => {
     expect(mockResetInit).toHaveBeenCalled();
     // mockInit is called for: initial App attempt, retry App attempt, and AuthProvider mounting upon success
     expect(mockInit).toHaveBeenCalledTimes(3);
-
-    await ReactTestRenderer.act(async () => {
-      renderer.unmount();
-    });
   });
 });

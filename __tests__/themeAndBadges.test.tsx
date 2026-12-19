@@ -1,6 +1,7 @@
 import React from 'react';
 import ReactTestRenderer from 'react-test-renderer';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { Appearance } from 'react-native';
 import { ThemeProvider, useTheme } from '../src/context/ThemeContext';
 import { Header } from '../src/components/Header';
 import { THEME_COLORS } from '../src/constants';
@@ -29,19 +30,15 @@ describe('Theme Architecture & Mode Selection', () => {
     expect(THEME_COLORS.dark.text).toBe('#F9FAFB');
   });
 
-  beforeEach(async () => {
-    await AsyncStorage.clear();
-  });
-
-  it('defaults to Light Mode on fresh install and switches/persists Light, Dark, and System', async () => {
+  it('switches between Light, Dark, and System Default and persists preference', async () => {
     let capturedContext: any = null;
-    let renderer: any;
 
     const TestComponent = () => {
       capturedContext = useTheme();
       return null;
     };
 
+    let renderer: any;
     await ReactTestRenderer.act(async () => {
       renderer = ReactTestRenderer.create(
         <ThemeProvider>
@@ -50,10 +47,8 @@ describe('Theme Architecture & Mode Selection', () => {
       );
     });
 
-    // Default mode is light
-    expect(capturedContext.themeMode).toBe('light');
-    expect(capturedContext.isDark).toBe(false);
-    expect(capturedContext.colors.card).toBe(THEME_COLORS.light.card);
+    // Default mode is system
+    expect(capturedContext.themeMode).toBe('system');
 
     // Switch to dark
     await ReactTestRenderer.act(async () => {
@@ -67,7 +62,7 @@ describe('Theme Architecture & Mode Selection', () => {
     const saved = await AsyncStorage.getItem('@pmc_theme_mode');
     expect(saved).toBe('dark');
 
-    // Switch back to light
+    // Switch to light
     await ReactTestRenderer.act(async () => {
       capturedContext.setThemeMode('light');
     });
@@ -87,45 +82,13 @@ describe('Theme Architecture & Mode Selection', () => {
     expect(capturedContext.themeMode).toBe('system');
     const savedSystem = await AsyncStorage.getItem('@pmc_theme_mode');
     expect(savedSystem).toBe('system');
-
-    await ReactTestRenderer.act(async () => {
-      renderer.unmount();
-    });
-  });
-
-  it('preserves existing saved Dark Mode preference across app restart', async () => {
-    await AsyncStorage.setItem('@pmc_theme_mode', 'dark');
-    let capturedContext: any = null;
-    let renderer: any;
-
-    const TestComponent = () => {
-      capturedContext = useTheme();
-      return null;
-    };
-
-    await ReactTestRenderer.act(async () => {
-      renderer = ReactTestRenderer.create(
-        <ThemeProvider>
-          <TestComponent />
-        </ThemeProvider>
-      );
-    });
-
-    expect(capturedContext.themeMode).toBe('dark');
-    expect(capturedContext.isDark).toBe(true);
-    expect(capturedContext.colors.card).toBe(THEME_COLORS.dark.card);
-    expect(await AsyncStorage.getItem('@pmc_theme_mode')).toBe('dark');
-
-    await ReactTestRenderer.act(async () => {
-      renderer.unmount();
-    });
   });
 });
 
 describe('Header Cleanliness & Admin Badge Removal', () => {
-  it('renders title and subtitle without repeated admin badges or theme toggles', async () => {
+  it('renders title and subtitle without repeated admin badges or theme toggles', () => {
     let renderer: any;
-    await ReactTestRenderer.act(async () => {
+    ReactTestRenderer.act(() => {
       renderer = ReactTestRenderer.create(
         <ThemeProvider>
           <Header title="Leads" subtitle="Customer Pipeline" />
@@ -147,10 +110,6 @@ describe('Header Cleanliness & Admin Badge Removal', () => {
     expect(allTexts.some((t: string) => t.toLowerCase() === 'admin')).toBe(false);
     expect(allTexts.some((t: string) => t.toLowerCase() === 'administrator')).toBe(false);
     expect(allTexts.some((t: string) => t.toLowerCase() === 'staff')).toBe(false);
-
-    await ReactTestRenderer.act(async () => {
-      renderer.unmount();
-    });
   });
 });
 

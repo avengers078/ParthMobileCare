@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
-import { Appearance } from 'react-native';
+import { Appearance, ColorSchemeName } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { THEME_COLORS } from '../constants';
 
@@ -48,7 +48,7 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [systemScheme, setSystemScheme] = useState<'light' | 'dark' | null | undefined>(
     Appearance.getColorScheme()
   );
-  const [themeMode, setThemeModeState] = useState<ThemeMode>('light');
+  const [themeMode, setThemeModeState] = useState<ThemeMode>('system');
 
   useEffect(() => {
     // Listen to device system appearance changes in real time
@@ -63,7 +63,7 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
       })
       .catch(error => {
-        console.warn('Theme preference unavailable; using light theme.', error);
+        console.warn('Theme preference unavailable; using system theme.', error);
       });
 
     return () => {

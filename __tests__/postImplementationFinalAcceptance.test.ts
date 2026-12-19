@@ -347,6 +347,7 @@ describe('POST-IMPLEMENTATION FINAL ACCEPTANCE VERIFICATION TESTS', () => {
         emailVerified: true,
       };
 
+      const docExists = false; // Firestore document does not exist yet
       const draft = null as StaffRegistrationDraft | null; // Draft was absent or cleared
 
       // Evaluates logic in AuthContext.tsx

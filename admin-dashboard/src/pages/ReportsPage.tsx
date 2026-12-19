@@ -16,29 +16,12 @@ import * as XLSX from 'xlsx';
 import { jsPDF } from 'jspdf';
 import { ApiService } from '../services/api';
 import {
-  calculateSecondHandFinancials,
-  filterEligibleCompletedSales,
-  formatUnverifiedCostNotice,
-} from '../utils/secondHandModule';
-import {
-  DateFilterState,
-  formatDateIST,
-  formatDateTimeIST,
-  getISTDateString,
-  getISTQuickPresetRange,
-  matchesDateFilter,
-  resolveActiveDatePreset,
-} from '../utils/dateUtils';
-import { useToast } from '../context/ToastContext';
-import {
   Card,
   Button,
   Badge,
   StatCard,
   Select,
   ExportDropdown,
-  RefreshButton,
-  DateFilterBar,
 } from '../components/common';
 import {
   SecondHandSale,
@@ -50,51 +33,32 @@ import {
 } from '../types';
 
 export const ReportsPage: React.FC = () => {
-  const { showSuccess, showError } = useToast();
-  const cachedSales = ApiService.getStaleCache<SecondHandSale[]>('sales');
-  const cachedPurchases = ApiService.getStaleCache<SecondHandPurchase[]>('purchases');
-  const cachedLeads = ApiService.getStaleCache<CustomerLead[]>('leads');
-  const cachedAttendance = ApiService.getStaleCache<AttendanceRecord[]>('attendance_300');
-  const cachedUsers = ApiService.getStaleCache<User[]>('users');
-  const cachedTargets = ApiService.getStaleCache<SalesTarget[]>('targets_all');
-  const hasCachedReports = Boolean(
-    cachedSales && cachedPurchases && cachedLeads && cachedAttendance && cachedUsers && cachedTargets
-  );
-
-  const [sales, setSales] = useState<SecondHandSale[]>(() => cachedSales ?? []);
-  const [purchases, setPurchases] = useState<SecondHandPurchase[]>(() => cachedPurchases ?? []);
-  const [leads, setLeads] = useState<CustomerLead[]>(() => cachedLeads ?? []);
-  const [attendance, setAttendance] = useState<AttendanceRecord[]>(() => cachedAttendance ?? []);
-  const [users, setUsers] = useState<User[]>(() =>
-    (cachedUsers ?? []).filter(user => user.isActive !== false && user.role === 'staff')
-  );
-  const [targets, setTargets] = useState<SalesTarget[]>(() => cachedTargets ?? []);
-  const [loading, setLoading] = useState(!hasCachedReports);
-  const [refreshing, setRefreshing] = useState(false);
+  const [sales, setSales] = useState<SecondHandSale[]>([]);
+  const [purchases, setPurchases] = useState<SecondHandPurchase[]>([]);
+  const [leads, setLeads] = useState<CustomerLead[]>([]);
+  const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
+  const [users, setUsers] = useState<User[]>([]);
+  const [targets, setTargets] = useState<SalesTarget[]>([]);
+  const [loading, setLoading] = useState(true);
 
   // Active Report Category Tab
   const [activeTab, setActiveTab] = useState<'sales' | 'leads' | 'attendance' | 'performance'>('sales');
 
-  // Date Scope Filters (IST)
-  const [dateFilter, setDateFilter] = useState<DateFilterState>(() =>
-    getISTQuickPresetRange('month')
-  );
+  // Date Scope Filters
+  const currentMonth = new Date().toISOString().slice(0, 7);
+  const [scope, setScope] = useState<'month' | 'all'>('month');
+  const [selectedMonth, setSelectedMonth] = useState<string>(currentMonth);
 
-  const loadData = async (isManual = false) => {
-    if (isManual && refreshing) return;
-    if (isManual) {
-      setRefreshing(true);
-    } else if (!hasCachedReports) {
-      setLoading(true);
-    }
+  const loadData = async () => {
+    setLoading(true);
     try {
       const [s, p, l, a, u, t] = await Promise.all([
-        ApiService.getSecondHandSales(isManual),
-        ApiService.getSecondHandPurchases(isManual),
-        ApiService.getLeads(isManual),
-        ApiService.getAttendanceRecords(300, isManual),
-        ApiService.getUsers(isManual),
-        ApiService.getSalesTargets(undefined, isManual),
+        ApiService.getSecondHandSales(),
+        ApiService.getSecondHandPurchases(),
+        ApiService.getLeads(),
+        ApiService.getAttendanceRecords(300),
+        ApiService.getUsers(),
+        ApiService.getSalesTargets(),
       ]);
       setSales(s);
       setPurchases(p);
@@ -102,15 +66,10 @@ export const ReportsPage: React.FC = () => {
       setAttendance(a);
       setUsers(u.filter(user => user.isActive !== false && user.role === 'staff'));
       setTargets(t);
-      if (isManual) {
-        showSuccess('Reports and analytics refreshed successfully.');
-      }
     } catch (err) {
       console.warn('Reports load error:', err);
-      showError(err, "We couldn't load the reports. Please try again.");
     } finally {
       setLoading(false);
-      setRefreshing(false);
     }
   };
 
@@ -118,46 +77,30 @@ export const ReportsPage: React.FC = () => {
     loadData();
   }, []);
 
-  const activePreset = resolveActiveDatePreset(dateFilter, ['week', 'month', 'last_month', 'all']);
-
-  const periodLabel = useMemo(() => {
-    if (activePreset === 'all') return 'All Time';
-    if (activePreset === 'week') return 'This Week';
-    if (activePreset === 'month') return 'This Month';
-    if (activePreset === 'last_month') return 'Last Month';
-    return `${dateFilter.startDate || ''} to ${dateFilter.endDate || ''}`;
-  }, [activePreset, dateFilter.startDate, dateFilter.endDate]);
-
-  const periodFileSuffix = useMemo(() => {
-    if (activePreset === 'all') return 'AllTime';
-    if (dateFilter.startDate && dateFilter.endDate) {
-      return `${dateFilter.startDate}_to_${dateFilter.endDate}`;
-    }
-    return activePreset;
-  }, [activePreset, dateFilter.startDate, dateFilter.endDate]);
-
-  // Scoped Data (consistent IST period across Sales, Leads, Attendance, and Performance)
+  // Scoped Data
   const scopedSales = useMemo(() => {
-    return filterEligibleCompletedSales(sales).filter(s => matchesDateFilter(s.saleDate, dateFilter));
-  }, [sales, dateFilter]);
+    return scope === 'month'
+      ? sales.filter(s => (s.saleDate || '').startsWith(selectedMonth))
+      : sales;
+  }, [sales, scope, selectedMonth]);
 
   const scopedLeads = useMemo(() => {
-    return leads.filter(l => matchesDateFilter(l.createdAt, dateFilter));
-  }, [leads, dateFilter]);
+    return scope === 'month'
+      ? leads.filter(l => (l.createdAt || '').startsWith(selectedMonth))
+      : leads;
+  }, [leads, scope, selectedMonth]);
 
   const scopedAttendance = useMemo(() => {
-    return attendance.filter(a => matchesDateFilter(a.date, dateFilter));
-  }, [attendance, dateFilter]);
+    return scope === 'month'
+      ? attendance.filter(a => (a.date || '').startsWith(selectedMonth))
+      : attendance;
+  }, [attendance, scope, selectedMonth]);
 
   // Aggregated Computations
-  const {
-    totalRevenue,
-    totalCost,
-    grossProfit,
-    avgMarginPercent: avgMargin,
-    unverifiedCostCount,
-  } = calculateSecondHandFinancials(scopedSales);
-  const unverifiedCostNotice = formatUnverifiedCostNotice(unverifiedCostCount);
+  const totalRevenue = scopedSales.reduce((acc, s) => acc + (s.sellingAmount || 0), 0);
+  const totalCost = scopedSales.reduce((acc, s) => acc + (s.purchaseAmount || 0), 0);
+  const grossProfit = totalRevenue - totalCost;
+  const avgMargin = totalCost > 0 ? Math.round((grossProfit / totalCost) * 100) : 0;
 
   const totalLeads = scopedLeads.length;
   const convertedLeads = scopedLeads.filter(l => l.status === 'purchased').length;
@@ -181,7 +124,7 @@ export const ReportsPage: React.FC = () => {
         Selling_Price: s.sellingAmount,
         Gross_Profit: s.profitAmount,
         Margin_Percent: `${s.marginPercent}%`,
-        Sale_Date: formatDateIST(s.saleDate),
+        Sale_Date: s.saleDate,
         Sold_By_Staff: s.soldByStaffName || 'Staff',
       }));
     } else if (activeTab === 'leads') {
@@ -191,13 +134,13 @@ export const ReportsPage: React.FC = () => {
         Interested_Model: `${l.interestedBrand} ${l.interestedModel}`,
         Budget: l.budget,
         Status: l.status.toUpperCase(),
-        Follow_Up_Date: formatDateIST(l.followUpDate),
-        Created_At: formatDateTimeIST(l.createdAt),
+        Follow_Up_Date: l.followUpDate || '—',
+        Created_At: l.createdAt,
       }));
     } else if (activeTab === 'attendance') {
       return scopedAttendance.map(a => ({
         Staff_Name: a.userName,
-        Date: formatDateIST(a.date),
+        Date: a.date,
         Punch_In: a.punchInTime || '—',
         Punch_Out: a.punchOutTime || '—',
         Status: a.status.toUpperCase(),
@@ -234,9 +177,9 @@ export const ReportsPage: React.FC = () => {
     doc.setFontSize(18);
     doc.text('PARTH MOBILE CARE', 14, 18);
     doc.setFontSize(10);
-    const scopeLabel = `Period: ${periodLabel}`;
+    const scopeLabel = scope === 'month' ? `Monthly Report: ${selectedMonth}` : 'Cumulative All-Time Report';
     doc.text(`Comprehensive Store Operations & Analytics — ${scopeLabel}`, 14, 26);
-    doc.text(`Generated: ${formatDateIST(getISTDateString())}`, 145, 26);
+    doc.text(`Generated: ${new Date().toLocaleDateString('en-IN')}`, 145, 26);
 
     doc.setTextColor(30, 41, 59);
     doc.setFontSize(12);
@@ -263,13 +206,8 @@ export const ReportsPage: React.FC = () => {
     doc.text(`Late Arrivals: ${latePunches}`, 14, 159);
     doc.text(`Total Working Hours: ${totalHoursWorked} hrs`, 14, 166);
 
-    const fileSuffix = periodFileSuffix;
-    try {
-      doc.save(`ParthMobileCare_StoreReport_${fileSuffix}.pdf`);
-      showSuccess('Report downloaded successfully.');
-    } catch (err) {
-      showError(err, "The report couldn't be downloaded. Please try again.");
-    }
+    const fileSuffix = scope === 'month' ? selectedMonth : 'AllTime';
+    doc.save(`ParthMobileCare_StoreReport_${fileSuffix}.pdf`);
   };
 
   return (
@@ -289,7 +227,7 @@ export const ReportsPage: React.FC = () => {
           <div className="flex flex-wrap items-center gap-2.5">
             <ExportDropdown
               data={exportData}
-              filename={`ParthMobileCare_${activeTab}_Report_${periodFileSuffix}`}
+              filename={`ParthMobileCare_${activeTab}_Report_${scope === 'month' ? selectedMonth : 'AllTime'}`}
               sheetName={activeTab.toUpperCase()}
               disabled={exportData.length === 0}
             />
@@ -303,26 +241,58 @@ export const ReportsPage: React.FC = () => {
               Export PDF
             </Button>
 
-            <RefreshButton
-              refreshing={refreshing}
-              onRefresh={() => loadData(true)}
+            <Button
+              variant="outline"
+              size="sm"
+              icon={RotateCcw}
+              onClick={loadData}
+              loading={loading}
               title="Refresh Analytics"
+              className="h-8 w-8 p-0 flex items-center justify-center shrink-0"
             />
           </div>
         </div>
 
         {/* Scope Selector Row */}
-        <div className="px-5 py-3 bg-slate-50/50 dark:bg-slate-800/40 border-t border-slate-100 dark:border-slate-800">
-          <DateFilterBar
-            label="Reporting Horizon"
-            value={dateFilter}
-            onChange={setDateFilter}
-            presets={['week', 'month', 'last_month', 'all']}
-            allowCustomRange
-            showReset={false}
-            compact
-            allDatesHint="Showing cumulative all-time store analytics"
-          />
+        <div className="px-5 py-2.5 bg-slate-50/50 dark:bg-slate-800/40 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between flex-wrap gap-3 text-xs">
+          <div className="flex items-center space-x-2">
+            <Calendar className="w-4 h-4 text-brand-500 shrink-0" />
+            <span className="font-bold text-slate-700 dark:text-slate-300">Reporting Horizon:</span>
+          </div>
+
+          <div className="flex items-center space-x-2">
+            <div className="flex items-center space-x-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
+              <button
+                onClick={() => setScope('month')}
+                className={`px-3 py-1 rounded-lg font-semibold transition-all ${
+                  scope === 'month'
+                    ? 'bg-white dark:bg-slate-700 text-brand-600 dark:text-blue-400 shadow-sm'
+                    : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                Specific Month
+              </button>
+              <button
+                onClick={() => setScope('all')}
+                className={`px-3 py-1 rounded-lg font-semibold transition-all ${
+                  scope === 'all'
+                    ? 'bg-white dark:bg-slate-700 text-brand-600 dark:text-blue-400 shadow-sm'
+                    : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                All Time
+              </button>
+            </div>
+
+            {scope === 'month' && (
+              <input
+                type="month"
+                value={selectedMonth}
+                onChange={e => setSelectedMonth(e.target.value)}
+                className="px-3 py-1 text-xs bg-white dark:bg-[#0D1729] border border-slate-200 dark:border-[#24344D] rounded-xl font-bold text-slate-800 dark:text-[#E8EEF8]"
+              />
+            )}
+          </div>
         </div>
       </Card>
 
@@ -338,11 +308,7 @@ export const ReportsPage: React.FC = () => {
         <StatCard
           title="Gross Margin"
           value={`₹${grossProfit.toLocaleString('en-IN')}`}
-          subtitle={
-            unverifiedCostNotice
-              ? `${avgMargin}% verified margin • ${unverifiedCostNotice}`
-              : `${avgMargin}% average profit margin`
-          }
+          subtitle={`${avgMargin}% average profit margin`}
           icon={TrendingUp}
           color="green"
         />
@@ -421,22 +387,16 @@ export const ReportsPage: React.FC = () => {
                           {s.brand} {s.model}
                         </td>
                         <td className="py-3 px-3 text-slate-600 dark:text-slate-300">
-                          {typeof s.purchaseAmount === 'number' && Number.isFinite(s.purchaseAmount)
-                            ? `₹${s.purchaseAmount.toLocaleString('en-IN')}`
-                            : '—'}
+                          ₹{s.purchaseAmount.toLocaleString('en-IN')}
                         </td>
                         <td className="py-3 px-3 font-semibold text-slate-900 dark:text-white">
                           ₹{s.sellingAmount.toLocaleString('en-IN')}
                         </td>
                         <td className="py-3 px-3 font-bold text-emerald-600">
-                          {typeof s.profitAmount === 'number' && Number.isFinite(s.profitAmount)
-                            ? `+₹${s.profitAmount.toLocaleString('en-IN')}`
-                            : '—'}
+                          +₹{s.profitAmount.toLocaleString('en-IN')}
                         </td>
                         <td className="py-3 px-3 font-bold text-emerald-700">
-                          {typeof s.marginPercent === 'number' && Number.isFinite(s.marginPercent)
-                            ? `${s.marginPercent}%`
-                            : '—'}
+                          {s.marginPercent}%
                         </td>
                         <td className="py-3 px-3 text-slate-500">
                           {s.soldByStaffName || 'Staff Member'}

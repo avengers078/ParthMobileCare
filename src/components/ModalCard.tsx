@@ -94,7 +94,7 @@ const ModalCardContent: React.FC<ModalCardProps> = ({
             setCardMetrics({ y, height });
           }
         });
-      } catch {}
+      } catch (_) {}
     }
   };
 
@@ -106,7 +106,7 @@ const ModalCardContent: React.FC<ModalCardProps> = ({
       const kh = e.endCoordinates ? e.endCoordinates.height : 0;
       try {
         LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-      } catch {}
+      } catch (_) {}
       keyboardHeightRef.current = kh;
       setKeyboardHeight(kh);
       measureCard();
@@ -115,7 +115,7 @@ const ModalCardContent: React.FC<ModalCardProps> = ({
     const hideSub = Keyboard.addListener(hideEvent, () => {
       try {
         LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-      } catch {}
+      } catch (_) {}
       keyboardHeightRef.current = 0;
       setKeyboardHeight(0);
       measureCard();
@@ -175,9 +175,8 @@ const ModalCardContent: React.FC<ModalCardProps> = ({
           scrollToInput(lastFocusedNodeRef.current);
         }
       }, 120);
-    return () => clearTimeout(timer);
+      return () => clearTimeout(timer);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [keyboardHeight]);
 
   const scrollToInput = (targetNode: any) => {
@@ -190,6 +189,7 @@ const ModalCardContent: React.FC<ModalCardProps> = ({
 
         const currentScrollY = scrollYRef.current || 0;
         const currentKeyboardH = keyboardHeightRef.current || keyboardHeight;
+        const footerH = footer ? (footerLayoutRef.current.height || 72) : 0;
 
         // Try measuring using window coordinates for absolute precision
         if (typeof targetNode.measureInWindow === 'function') {
@@ -266,7 +266,7 @@ const ModalCardContent: React.FC<ModalCardProps> = ({
             );
           }
         }
-      } catch {
+      } catch (e) {
         // Safe fallback
       }
     }, 80);

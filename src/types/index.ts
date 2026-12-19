@@ -193,30 +193,7 @@ export interface StaffInvitation {
   acceptedByUid?: string;
 }
 
-export type AttendanceStatus = 'present' | 'late' | 'half_day' | 'early_exit' | 'absent' | 'leave';
-
-export type LeaveType = 'casual' | 'sick' | 'emergency' | 'other';
-export type LeaveRequestStatus = 'pending' | 'approved' | 'rejected';
-
-export interface LeaveRequest {
-  id: string;
-  staffId: string;
-  staffName: string;
-  branchId?: string;
-  branchName?: string;
-  leaveType: LeaveType;
-  fromDate: string; // YYYY-MM-DD
-  toDate: string; // YYYY-MM-DD
-  reason: string;
-  status: LeaveRequestStatus;
-  createdAt: string;
-  updatedAt?: string;
-  reviewedBy?: string;
-  reviewedByName?: string;
-  reviewedAt?: string;
-  rejectionReason?: string;
-  _syncedAt?: string;
-}
+export type AttendanceStatus = 'present' | 'late' | 'half_day' | 'early_exit' | 'absent';
 
 export interface GeoPoint {
   latitude: number;
@@ -573,7 +550,6 @@ export interface SalesTarget {
   calculatedIncentive: number;
   incentiveStatus?: 'pending' | 'approved' | 'rejected';
   incentiveRuleType?: 'percentage_of_sales' | 'unconfigured';
-  incentiveThresholdPercent?: number;
   approvedBy?: string;
   approvedAt?: string;
   branchId?: string;

@@ -149,26 +149,8 @@ describe('Lead Management, Staff Target & Cloud Sync Tests', () => {
   });
 
   test('salary slip retrieval for recorded months and null for unrecorded months', async () => {
-    await StorageService.saveSalarySlip({
-      id: 'slip_sep_2026_test',
-      staffId: 'user_admin_1',
-      staffName: 'Parth Patel',
-      designation: 'Store Admin',
-      month: 'September 2026',
-      monthKey: '2026-09',
-      basicSalary: 60000,
-      salesIncentive: 10000,
-      attendanceBonus: 2000,
-      deductions: 0,
-      netSalary: 72000,
-      totalWorkingDays: 26,
-      presentDays: 26,
-      lateDays: 0,
-      salesAchieved: 550000,
-      generatedDate: '2026-09-30',
-      isPaid: true,
-    });
-    // 1. September 2026 has a recorded slip for mockAdmin (user_admin_1)
+    await StorageService.seedInitialDataIfNeeded();
+    // 1. September 2026 has a seeded slip for mockAdmin (user_admin_1 / user_admin_test)
     const adminUser: User = {
       ...mockAdmin,
       id: 'user_admin_1',

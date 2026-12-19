@@ -107,24 +107,6 @@ admin-dashboard/Test_Attendance_Export_*.xlsx
 
 # Private Firebase cleanup backup
 scripts/backup_staff_cleanup_20261122.json
-backups/
-*.backup.json
 
 # Generated Android React Native bundle
 android/app/src/main/assets/index.android.bundle
-
-# Firebase local cache
-.firebase/
-
-# Generated Admin Dashboard upload archive
-admin-dashboard/admin-dashboard-upload.zip
-
-# Private credentials and certificates
-serviceAccount*.json
-*firebase-adminsdk*.json
-*.pem
-*.p12
-*.p8
-
-# Local Android debug signing key
-android/app/debug.keystore

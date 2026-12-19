@@ -17,5 +17,4 @@
 -keep class com.mrousavy.camera.** { *; }
 -keep class com.worklets.** { *; }
 -keep class com.parthmobilecare.PdfModule { *; }
--keep class com.parthmobilecare.NotificationHelperModule { *; }
 

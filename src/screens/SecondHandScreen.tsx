@@ -9,6 +9,7 @@ import {
   ScrollView,
   Share,
   Image,
+  ActivityIndicator,
 } from 'react-native';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
@@ -31,48 +32,30 @@ import {
   SectionHeader,
   AppIcon,
 } from '../components';
+import { CheckCircle2, Check, AlertTriangle, ShieldCheck, Plus, Tag, FileText, Share2, Camera, X } from 'lucide-react-native';
 import { SecondHandPurchase, SecondHandSale } from '../types';
 import { StorageService } from '../services/storageService';
 import { SecondHandService } from '../services/secondHandService';
-import { FirestoreSyncService } from '../services/firestoreSync';
-import { filterEligibleCompletedSales } from '../services/staffPerformanceService';
 import { CloudinaryService } from '../services/cloudinaryService';
 import { formatCurrency, formatDate } from '../utils/format';
 import { sendWhatsAppMessage, MESSAGE_TEMPLATES } from '../utils/whatsapp';
 import { BRANDS } from '../constants';
 import { RADIUS, SPACING, TYPOGRAPHY, SHADOWS } from '../theme';
 import {
+  MOBILE_NUMBER_ERROR_MESSAGE,
   getMobileNumberError,
-  normalizeMobileInput,
+  sanitizeMobileNumber,
   validateMobileNumber,
 } from '../utils/validation';
 
-export type SecondHandTab = 'purchases' | 'sales' | 'imei_search';
-
-export function resolveSecondHandInitialTab(initialTab?: unknown): SecondHandTab {
-  if (initialTab === 'sales' || initialTab === 'imei_search' || initialTab === 'purchases') {
-    return initialTab;
-  }
-  return 'purchases';
-}
-
-export const SecondHandScreen: React.FC<{
-  navigation?: any;
-  route?: { params?: { initialTab?: SecondHandTab } };
-}> = ({ navigation, route }) => {
-  const { currentUser, isAdmin } = useAuth();
+export const SecondHandScreen: React.FC<{ navigation?: any }> = ({ navigation }) => {
+  const { currentUser, isAdmin, isManager } = useAuth();
   const { colors, isDark } = useTheme();
   const { config } = useShopConfig();
 
-  const [activeTab, setActiveTab] = useState<SecondHandTab>(() =>
-    resolveSecondHandInitialTab(route?.params?.initialTab)
-  );
+  const [activeTab, setActiveTab] = useState<'purchases' | 'sales' | 'imei_search'>('purchases');
   const [purchases, setPurchases] = useState<SecondHandPurchase[]>([]);
   const [sales, setSales] = useState<SecondHandSale[]>([]);
-
-  useEffect(() => {
-    setActiveTab(resolveSecondHandInitialTab(route?.params?.initialTab));
-  }, [route?.params?.initialTab]);
 
   // Modals
   const [purchaseModalVisible, setPurchaseModalVisible] = useState(false);
@@ -106,8 +89,6 @@ export const SecondHandScreen: React.FC<{
   const [purAmount, setPurAmount] = useState('');
   const [purBillUri, setPurBillUri] = useState('');
   const [deviceInspectionPhotos, setDeviceInspectionPhotos] = useState<string[]>([]);
-  const [inspectionExceptionEnabled, setInspectionExceptionEnabled] = useState(false);
-  const [inspectionExceptionReason, setInspectionExceptionReason] = useState('');
   const [purSignature, setPurSignature] = useState('');
 
   // Sales Form fields
@@ -120,47 +101,21 @@ export const SecondHandScreen: React.FC<{
   const [buyerAddress, setBuyerAddress] = useState('');
   const [buyerAadhaar, setBuyerAadhaar] = useState('');
   const [buyerPhotoUri, setBuyerPhotoUri] = useState('');
-  const [buyerAadhaarFrontUri, setBuyerAadhaarFrontUri] = useState('');
-  const [buyerAadhaarBackUri, setBuyerAadhaarBackUri] = useState('');
+  const [buyerAadhaarPhotoUri, setBuyerAadhaarPhotoUri] = useState('');
   const [saleAmount, setSaleAmount] = useState('');
   const [salePaymentMethod, setSalePaymentMethod] = useState<'UPI' | 'Cash' | 'Card'>('UPI');
   const [saleSignature, setSaleSignature] = useState('');
   const [isSavingPurchase, setIsSavingPurchase] = useState(false);
   const [isSavingSale, setIsSavingSale] = useState(false);
-  const isSavingPurchaseRef = React.useRef(false);
-  const isSavingSaleRef = React.useRef(false);
 
   const loadData = useCallback(async () => {
-    await StorageService.recoverUnsyncedPurchases().catch(() => {});
-    const [pList, localSales] = await Promise.all([
+    const [pList, sList] = await Promise.all([
       StorageService.getPurchases(),
       StorageService.getSales(),
     ]);
     setPurchases(pList);
-    setSales(localSales);
-
-    if (currentUser?.id) {
-      try {
-        const remoteSales = isAdmin
-          ? await FirestoreSyncService.fetchAllSecondHandSalesAdmin()
-          : await FirestoreSyncService.fetchMySecondHandSales(currentUser.id);
-        if (Array.isArray(remoteSales) && remoteSales.length > 0) {
-          setSales(remoteSales);
-        }
-      } catch {
-        // Offline / fallback keeps localSales
-      }
-    }
-  }, [currentUser?.id, isAdmin]);
-
-  const completedSales = useMemo(
-    () =>
-      filterEligibleCompletedSales(sales, {
-        staffId: currentUser?.id,
-        isAdmin,
-      }),
-    [sales, currentUser?.id, isAdmin]
-  );
+    setSales(sList);
+  }, []);
 
   useEffect(() => {
     loadData();
@@ -168,7 +123,6 @@ export const SecondHandScreen: React.FC<{
 
   // --- Purchase Submit ---
   const handleRecordPurchase = async () => {
-    if (isSavingPurchase || isSavingPurchaseRef.current) return;
     let hasValidationError = false;
 
     if (!custName.trim()) {
@@ -231,30 +185,6 @@ export const SecondHandScreen: React.FC<{
       Alert.alert('Validation Error', 'Please enter a valid purchase price.');
       return;
     }
-
-    const validUploadedDevicePhotos = deviceInspectionPhotos.filter(
-      (u) => typeof u === 'string' && /^https?:\/\//i.test(u.trim())
-    );
-    const hasLocalUnuploadedDevicePhoto = deviceInspectionPhotos.some(
-      (u) => typeof u === 'string' && u.trim().length > 0 && !/^https?:\/\//i.test(u.trim())
-    );
-    if (hasLocalUnuploadedDevicePhoto) {
-      Alert.alert(
-        'Upload Incomplete',
-        'One or more device inspection photos did not finish uploading to cloud storage. Please retry or re-capture those slots.'
-      );
-      return;
-    }
-    if (validUploadedDevicePhotos.length < 4) {
-      if (!inspectionExceptionEnabled || inspectionExceptionReason.trim().length < 10) {
-        Alert.alert(
-          'Device Inspection Photos Required',
-          'Please upload all 4 device inspection photos (Front, Back, Screen, Ports & Edges), or mark an exception and enter a clear reason (minimum 10 characters).'
-        );
-        return;
-      }
-    }
-
     if (!purSignature) {
       Alert.alert('Signature Required', 'Customer digital signature is required for legal compliance.');
       return;
@@ -262,62 +192,47 @@ export const SecondHandScreen: React.FC<{
     if (!currentUser) return;
 
     try {
-      isSavingPurchaseRef.current = true;
       setIsSavingPurchase(true);
 
       // 1. Upload Aadhaar Front & Back Photos to Cloudinary KYC storage
       let finalAadhaarFrontUri = aadhaarFrontUri;
       let finalAadhaarBackUri = aadhaarBackUri;
-      let finalAadhaarFrontPublicId: string | undefined;
-      let finalAadhaarBackPublicId: string | undefined;
+      let finalAadhaarFrontPublicId: string | undefined = undefined;
+      let finalAadhaarBackPublicId: string | undefined = undefined;
 
       if (CloudinaryService.isConfigured()) {
         if (aadhaarFrontUri && !CloudinaryService.isCloudinaryUrl(aadhaarFrontUri)) {
-          const frontUpload = await CloudinaryService.uploadKycDocument(aadhaarFrontUri, {
-            folder: 'kyc',
-            tags: ['pmc_kyc', 'aadhaar_front', purBrand],
-          });
-          if (frontUpload.success && frontUpload.secureUrl) {
-            finalAadhaarFrontUri = frontUpload.secureUrl;
-            finalAadhaarFrontPublicId = frontUpload.publicId;
-          } else {
-            throw new Error(frontUpload.error || 'Failed to upload Aadhaar front photo. Please retry.');
+          try {
+            const frontUpload = await CloudinaryService.uploadKycDocument(aadhaarFrontUri, {
+              folder: 'kyc',
+              tags: ['pmc_kyc', 'aadhaar_front', purBrand],
+            });
+            if (frontUpload.success && frontUpload.secureUrl) {
+              finalAadhaarFrontUri = frontUpload.secureUrl;
+              finalAadhaarFrontPublicId = frontUpload.publicId;
+            }
+          } catch (uploadErr) {
+            if (__DEV__) console.warn('[SecondHandScreen] Aadhaar front upload error:', uploadErr);
           }
         }
         if (aadhaarBackUri && !CloudinaryService.isCloudinaryUrl(aadhaarBackUri)) {
-          const backUpload = await CloudinaryService.uploadKycDocument(aadhaarBackUri, {
-            folder: 'kyc',
-            tags: ['pmc_kyc', 'aadhaar_back', purBrand],
-          });
-          if (backUpload.success && backUpload.secureUrl) {
-            finalAadhaarBackUri = backUpload.secureUrl;
-            finalAadhaarBackPublicId = backUpload.publicId;
-          } else {
-            throw new Error(backUpload.error || 'Failed to upload Aadhaar back photo. Please retry.');
+          try {
+            const backUpload = await CloudinaryService.uploadKycDocument(aadhaarBackUri, {
+              folder: 'kyc',
+              tags: ['pmc_kyc', 'aadhaar_back', purBrand],
+            });
+            if (backUpload.success && backUpload.secureUrl) {
+              finalAadhaarBackUri = backUpload.secureUrl;
+              finalAadhaarBackPublicId = backUpload.publicId;
+            }
+          } catch (uploadErr) {
+            if (__DEV__) console.warn('[SecondHandScreen] Aadhaar back upload error:', uploadErr);
           }
         }
       }
 
-      // 2. If Customer Photo was captured, upload to Cloudinary (never persist local file:// URIs)
-      let finalCustPhotoUri: string | undefined;
-      if (custPhotoUri) {
-        if (CloudinaryService.isCloudinaryUrl(custPhotoUri)) {
-          finalCustPhotoUri = custPhotoUri;
-        } else if (CloudinaryService.isConfigured()) {
-          const custUpload = await CloudinaryService.uploadImage(custPhotoUri, {
-            folder: 'general',
-            tags: ['pmc_customer_photo', purBrand],
-          });
-          if (custUpload.success && custUpload.secureUrl) {
-            finalCustPhotoUri = custUpload.secureUrl;
-          } else {
-            throw new Error(custUpload.error || 'Failed to upload customer photo. Please retry.');
-          }
-        }
-      }
-
-      // 3. If bill was uploaded, ensure it is stored on Cloudinary if configured
-      let finalBillUri: string | undefined;
+      // 2. If bill was uploaded, ensure it is stored on Cloudinary if configured
+      let finalBillUri: string | undefined = undefined;
       if (purBillUri) {
         if (CloudinaryService.isCloudinaryUrl(purBillUri)) {
           finalBillUri = purBillUri;
@@ -343,7 +258,7 @@ export const SecondHandScreen: React.FC<{
           alternatePhone: custAltPhone.trim() || undefined,
           address: custAddress.trim() || 'Local Customer',
           aadhaarNumber: custAadhaar.trim() || 'Verified on Shop',
-          customerPhotoUri: finalCustPhotoUri,
+          customerPhotoUri: custPhotoUri || undefined,
           aadhaarFrontUri: finalAadhaarFrontUri,
           aadhaarBackUri: finalAadhaarBackUri,
           aadhaarPhotoFront: finalAadhaarFrontUri,
@@ -356,9 +271,8 @@ export const SecondHandScreen: React.FC<{
           imei: purImei.trim(),
           condition: purCondition.trim(),
           purchaseAmount: parseFloat(purAmount),
-          devicePhotos: validUploadedDevicePhotos,
-          deviceInspectionPhotos: validUploadedDevicePhotos,
-          inspectionExceptionReason: inspectionExceptionEnabled ? inspectionExceptionReason.trim() : undefined,
+          devicePhotos: deviceInspectionPhotos,
+          deviceInspectionPhotos: deviceInspectionPhotos,
           billImageUri: finalBillUri || undefined,
           digitalSignatureUri: purSignature,
         },
@@ -373,14 +287,12 @@ export const SecondHandScreen: React.FC<{
     } catch (e: any) {
       Alert.alert('Error', e.message || 'Failed to record purchase.');
     } finally {
-      isSavingPurchaseRef.current = false;
       setIsSavingPurchase(false);
     }
   };
 
   // --- Sale Submit ---
   const handleRecordSale = async () => {
-    if (isSavingSale || isSavingSaleRef.current) return;
     if (!selectedStockItem) {
       Alert.alert('Selection Error', 'Please select a device from in-stock inventory.');
       return;
@@ -415,59 +327,23 @@ export const SecondHandScreen: React.FC<{
     if (!currentUser) return;
 
     try {
-      isSavingSaleRef.current = true;
       setIsSavingSale(true);
 
-      // Cloudinary upload for Buyer Photo & 2-sided Buyer Aadhaar Photos if captured
-      let finalBuyerPhotoUri = buyerPhotoUri;
-      if (buyerPhotoUri && !CloudinaryService.isCloudinaryUrl(buyerPhotoUri)) {
-        if (!CloudinaryService.isConfigured()) {
-          throw new Error('Cloud image storage is not configured. Buyer photo cannot be uploaded.');
-        }
-        const photoUpload = await CloudinaryService.uploadKycDocument(buyerPhotoUri, {
-          folder: 'kyc',
-          tags: ['pmc_kyc', 'buyer_photo', selectedStockItem.brand],
-        });
-        if (photoUpload.success && photoUpload.secureUrl) {
-          finalBuyerPhotoUri = photoUpload.secureUrl;
-        } else {
-          throw new Error(photoUpload.error || 'Failed to upload Buyer photo. Please retry.');
-        }
-      }
-
-      let finalBuyerAadhaarFrontUri = buyerAadhaarFrontUri;
-      let finalBuyerAadhaarFrontPublicId: string | undefined;
-      if (buyerAadhaarFrontUri && !CloudinaryService.isCloudinaryUrl(buyerAadhaarFrontUri)) {
-        if (!CloudinaryService.isConfigured()) {
-          throw new Error('Cloud image storage is not configured. Buyer Aadhaar Front photo cannot be uploaded.');
-        }
-        const frontUpload = await CloudinaryService.uploadKycDocument(buyerAadhaarFrontUri, {
-          folder: 'kyc',
-          tags: ['pmc_kyc', 'buyer_aadhaar_front', selectedStockItem.brand],
-        });
-        if (frontUpload.success && frontUpload.secureUrl) {
-          finalBuyerAadhaarFrontUri = frontUpload.secureUrl;
-          finalBuyerAadhaarFrontPublicId = frontUpload.publicId;
-        } else {
-          throw new Error(frontUpload.error || 'Failed to upload Buyer Aadhaar Front photo. Please retry.');
-        }
-      }
-
-      let finalBuyerAadhaarBackUri = buyerAadhaarBackUri;
-      let finalBuyerAadhaarBackPublicId: string | undefined;
-      if (buyerAadhaarBackUri && !CloudinaryService.isCloudinaryUrl(buyerAadhaarBackUri)) {
-        if (!CloudinaryService.isConfigured()) {
-          throw new Error('Cloud image storage is not configured. Buyer Aadhaar Back photo cannot be uploaded.');
-        }
-        const backUpload = await CloudinaryService.uploadKycDocument(buyerAadhaarBackUri, {
-          folder: 'kyc',
-          tags: ['pmc_kyc', 'buyer_aadhaar_back', selectedStockItem.brand],
-        });
-        if (backUpload.success && backUpload.secureUrl) {
-          finalBuyerAadhaarBackUri = backUpload.secureUrl;
-          finalBuyerAadhaarBackPublicId = backUpload.publicId;
-        } else {
-          throw new Error(backUpload.error || 'Failed to upload Buyer Aadhaar Back photo. Please retry.');
+      // Cloudinary upload for Buyer Aadhaar Photo if captured
+      let finalBuyerAadhaarPhotoUri = buyerAadhaarPhotoUri;
+      let finalBuyerAadhaarPublicId: string | undefined = undefined;
+      if (buyerAadhaarPhotoUri && CloudinaryService.isConfigured() && !CloudinaryService.isCloudinaryUrl(buyerAadhaarPhotoUri)) {
+        try {
+          const buyerUpload = await CloudinaryService.uploadKycDocument(buyerAadhaarPhotoUri, {
+            folder: 'kyc',
+            tags: ['pmc_kyc', 'buyer_aadhaar', selectedStockItem.brand],
+          });
+          if (buyerUpload.success && buyerUpload.secureUrl) {
+            finalBuyerAadhaarPhotoUri = buyerUpload.secureUrl;
+            finalBuyerAadhaarPublicId = buyerUpload.publicId;
+          }
+        } catch (uploadErr) {
+          if (__DEV__) console.warn('[SecondHandScreen] Buyer Aadhaar photo upload error:', uploadErr);
         }
       }
 
@@ -479,13 +355,9 @@ export const SecondHandScreen: React.FC<{
           alternatePhone: buyerAltPhone.trim() || undefined,
           address: buyerAddress.trim() || 'Local Customer',
           aadhaarNumber: buyerAadhaar.trim() || 'Verified by Store',
-          buyerPhotoUri: finalBuyerPhotoUri || undefined,
-          aadhaarFrontUri: finalBuyerAadhaarFrontUri || undefined,
-          aadhaarBackUri: finalBuyerAadhaarBackUri || undefined,
-          aadhaarFrontPublicId: finalBuyerAadhaarFrontPublicId || undefined,
-          aadhaarBackPublicId: finalBuyerAadhaarBackPublicId || undefined,
-          aadhaarPhotoUri: finalBuyerAadhaarFrontUri || undefined,
-          aadhaarPhotoPublicId: finalBuyerAadhaarFrontPublicId || undefined,
+          buyerPhotoUri: buyerPhotoUri || undefined,
+          aadhaarPhotoUri: finalBuyerAadhaarPhotoUri || undefined,
+          aadhaarPhotoPublicId: finalBuyerAadhaarPublicId || undefined,
           brand: selectedStockItem.brand,
           model: selectedStockItem.model,
           imei: selectedStockItem.imei,
@@ -500,9 +372,7 @@ export const SecondHandScreen: React.FC<{
 
       Alert.alert(
         'Sale Completed!',
-        isAdmin
-          ? `Invoice ${recordedSale.invoiceNumber} generated! Profit: ${formatCurrency(recordedSale.profitAmount)}`
-          : `Invoice ${recordedSale.invoiceNumber} generated for ${formatCurrency(recordedSale.sellingAmount)}!`,
+        `Invoice ${recordedSale.invoiceNumber} generated! Profit: ${formatCurrency(recordedSale.profitAmount)}`,
         [
           {
             text: 'View Invoice',
@@ -521,7 +391,6 @@ export const SecondHandScreen: React.FC<{
     } catch (e: any) {
       Alert.alert('Error', e.message || 'Failed to record sale.');
     } finally {
-      isSavingSaleRef.current = false;
       setIsSavingSale(false);
     }
   };
@@ -566,8 +435,6 @@ export const SecondHandScreen: React.FC<{
     setPurAmount('');
     setPurBillUri('');
     setDeviceInspectionPhotos([]);
-    setInspectionExceptionEnabled(false);
-    setInspectionExceptionReason('');
     setPurSignature('');
   };
 
@@ -581,23 +448,12 @@ export const SecondHandScreen: React.FC<{
     setBuyerAddress('');
     setBuyerAadhaar('');
     setBuyerPhotoUri('');
-    setBuyerAadhaarFrontUri('');
-    setBuyerAadhaarBackUri('');
+    setBuyerAadhaarPhotoUri('');
     setSaleAmount('');
     setSaleSignature('');
   };
 
-  const visiblePurchases = useMemo(
-    () =>
-      isAdmin
-        ? purchases
-        : purchases.filter(
-            p => p.status === 'in_stock' || (currentUser?.id && p.purchasedByStaffId === currentUser.id)
-          ),
-    [purchases, isAdmin, currentUser?.id]
-  );
-
-  const inStockList = visiblePurchases.filter(p => p.status === 'in_stock');
+  const inStockList = purchases.filter(p => p.status === 'in_stock');
 
   return (
     <ScreenContainer edges={['top', 'left', 'right']}>
@@ -635,13 +491,13 @@ export const SecondHandScreen: React.FC<{
       <View style={styles.tabBarSection}>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tabChipsScroll}>
           <FilterChip
-            label={`Purchases (${visiblePurchases.length})`}
+            label={`Purchases (${purchases.length})`}
             icon={<AppIcon name="package" size={16} color={activeTab === 'purchases' ? '#FFFFFF' : colors.warning} />}
             active={activeTab === 'purchases'}
             onPress={() => setActiveTab('purchases')}
           />
           <FilterChip
-            label={`Sales (${completedSales.length})`}
+            label={`Sales (${sales.length})`}
             icon={<AppIcon name="wallet" size={16} color={activeTab === 'sales' ? '#FFFFFF' : colors.success} />}
             active={activeTab === 'sales'}
             onPress={() => setActiveTab('sales')}
@@ -658,7 +514,7 @@ export const SecondHandScreen: React.FC<{
       {/* --- Tab 1: Purchases (Stock) --- */}
       {activeTab === 'purchases' && (
         <FlatList
-          data={visiblePurchases}
+          data={purchases}
           keyExtractor={item => item.id}
           contentContainerStyle={styles.listContent}
           showsVerticalScrollIndicator={false}
@@ -700,17 +556,15 @@ export const SecondHandScreen: React.FC<{
                   },
                 ]}
               >
-                {isAdmin && (
-                  <View>
-                    <Text style={[styles.amountLabel, { color: colors.textSecondary }]}>
-                      Purchase Cost
-                    </Text>
-                    <Text style={[styles.amountValue, { color: colors.text }]}>
-                      {formatCurrency(item.purchaseAmount)}
-                    </Text>
-                  </View>
-                )}
-                <View style={{ alignItems: isAdmin ? 'flex-end' : 'flex-start' }}>
+                <View>
+                  <Text style={[styles.amountLabel, { color: colors.textSecondary }]}>
+                    Purchase Cost
+                  </Text>
+                  <Text style={[styles.amountValue, { color: colors.text }]}>
+                    {formatCurrency(item.purchaseAmount)}
+                  </Text>
+                </View>
+                <View style={{ alignItems: 'flex-end' }}>
                   <Text style={[styles.amountLabel, { color: colors.textSecondary }]}>
                     Purchased On
                   </Text>
@@ -761,17 +615,11 @@ export const SecondHandScreen: React.FC<{
       {/* --- Tab 2: Sales Records --- */}
       {activeTab === 'sales' && (
         <FlatList
-          data={completedSales}
+          data={sales}
           keyExtractor={item => item.id}
           contentContainerStyle={styles.listContent}
           showsVerticalScrollIndicator={false}
-          renderItem={({ item }) => {
-            const purchaseCost = Number(item.purchaseAmount || 0);
-            const sellingPrice = Number(item.sellingAmount || 0);
-            const profit = Number.isFinite(item.profitAmount)
-              ? Number(item.profitAmount)
-              : sellingPrice - purchaseCost;
-            return (
+          renderItem={({ item }) => (
             <AppCard
               style={styles.recordCard}
               onPress={() => {
@@ -795,9 +643,6 @@ export const SecondHandScreen: React.FC<{
                 <Text style={[styles.infoLabel, { color: colors.textSecondary }]}>
                   Buyer: <Text style={{ color: colors.text, fontWeight: '600' }}>{item.buyerName}</Text> ({item.phone})
                 </Text>
-                <Text style={[styles.dateValue, { color: colors.textSecondary }]}>
-                  {formatDate(item.saleDate)}
-                </Text>
               </View>
 
               <View
@@ -814,31 +659,29 @@ export const SecondHandScreen: React.FC<{
                     Selling Price
                   </Text>
                   <Text style={[styles.amountValue, { color: colors.accent }]}>
-                    {formatCurrency(sellingPrice)}
+                    {formatCurrency(item.sellingAmount)}
                   </Text>
                 </View>
 
-                {isAdmin && (
-                  <>
-                    <View style={{ alignItems: 'center' }}>
-                      <Text style={[styles.amountLabel, { color: colors.textSecondary }]}>
-                        Purchase Cost
-                      </Text>
-                      <Text style={[styles.dateValue, { color: colors.text }]}>
-                        {formatCurrency(purchaseCost)}
-                      </Text>
-                    </View>
-
-                    <View style={{ alignItems: 'flex-end' }}>
-                      <Text style={[styles.amountLabel, { color: colors.textSecondary }]}>
-                        Profit
-                      </Text>
-                      <Text style={[styles.amountValue, { color: profit >= 0 ? colors.primary : colors.danger }]}>
-                        {profit >= 0 ? `+${formatCurrency(profit)}` : formatCurrency(profit)}
-                      </Text>
-                    </View>
-                  </>
+                {(isAdmin || isManager) && (
+                  <View style={{ alignItems: 'center' }}>
+                    <Text style={[styles.amountLabel, { color: colors.textSecondary }]}>
+                      Net Profit
+                    </Text>
+                    <Text style={[styles.amountValue, { color: colors.primary }]}>
+                      +{formatCurrency(item.profitAmount)} ({item.marginPercent}%)
+                    </Text>
+                  </View>
                 )}
+
+                <View style={{ alignItems: 'flex-end' }}>
+                  <Text style={[styles.amountLabel, { color: colors.textSecondary }]}>
+                    Payment
+                  </Text>
+                  <Text style={[styles.dateValue, { color: colors.text }]}>
+                    {item.paymentMethod}
+                  </Text>
+                </View>
               </View>
 
               {/* Invoice button */}
@@ -875,13 +718,12 @@ export const SecondHandScreen: React.FC<{
                 </TouchableOpacity>
               </View>
             </AppCard>
-            );
-          }}
+          )}
           ListEmptyComponent={
             <EmptyState
               icon={<AppIcon name="wallet" size={28} color={colors.success} />}
               title="No Sales Recorded"
-              description="No sales recorded yet."
+              description="No second-hand sales recorded yet. Tap '+ Sell' to sell a phone from stock!"
               actionTitle="+ Sell Phone"
               onActionPress={() => setSaleModalVisible(true)}
             />
@@ -961,7 +803,7 @@ export const SecondHandScreen: React.FC<{
                         Bought from {p.customerName} on {formatDate(p.purchaseDate)}
                       </Text>
                       <Text style={{ fontSize: 12, color: colors.textSecondary, marginTop: 2 }}>
-                        Phone: {p.phone} • Aadhaar: {p.aadhaarNumber}{isAdmin ? ` • Cost: ${formatCurrency(p.purchaseAmount)}` : ''}
+                        Phone: {p.phone} • Aadhaar: {p.aadhaarNumber} • Cost: {formatCurrency(p.purchaseAmount)}
                       </Text>
                     </View>
                   ))}
@@ -1008,13 +850,10 @@ export const SecondHandScreen: React.FC<{
           label="Mobile Number *"
           placeholder="Enter 10-digit mobile number"
           keyboardType="phone-pad"
-          maxLength={16}
-          autoComplete="off"
-          importantForAutofill="no"
-          textContentType="none"
+          maxLength={10}
           value={custPhone}
           onChangeText={(val) => {
-            const clean = normalizeMobileInput(val);
+            const clean = sanitizeMobileNumber(val);
             setCustPhone(clean);
             setCustPhoneError(validateMobileNumber(clean, true, true, val));
           }}
@@ -1027,13 +866,10 @@ export const SecondHandScreen: React.FC<{
           label="Alternative Mobile Number"
           placeholder="Enter 10-digit mobile number"
           keyboardType="phone-pad"
-          maxLength={16}
-          autoComplete="off"
-          importantForAutofill="no"
-          textContentType="none"
+          maxLength={10}
           value={custAltPhone}
           onChangeText={(val) => {
-            const clean = normalizeMobileInput(val);
+            const clean = sanitizeMobileNumber(val);
             setCustAltPhone(clean);
             setCustAltPhoneError(validateMobileNumber(clean, false, false, val));
           }}
@@ -1082,15 +918,12 @@ export const SecondHandScreen: React.FC<{
           ))}
         </ScrollView>
 
-        <Input label="Model Details *" placeholder="e.g. iPhone 13 128GB" autoComplete="off" importantForAutofill="no" textContentType="none" value={purModel} onChangeText={setPurModel} />
+        <Input label="Model Details *" placeholder="e.g. iPhone 13 128GB" value={purModel} onChangeText={setPurModel} />
         <Input
           label="Mobile IMEI Number (15 Digits) *"
           placeholder="864920048192039"
           keyboardType="numeric"
           maxLength={15}
-          autoComplete="off"
-          importantForAutofill="no"
-          textContentType="none"
           value={purImei}
           onChangeText={(val) => {
             setPurImei(val);
@@ -1106,8 +939,8 @@ export const SecondHandScreen: React.FC<{
           }}
           error={purImeiError}
         />
-        <Input label="Device Condition" placeholder="e.g. Excellent, Minor scratch on corner" autoComplete="off" importantForAutofill="no" textContentType="none" value={purCondition} onChangeText={setPurCondition} />
-        <Input label="Purchase Amount (₹) *" placeholder="e.g. 20000" keyboardType="numeric" autoComplete="off" importantForAutofill="no" textContentType="none" value={purAmount} onChangeText={setPurAmount} />
+        <Input label="Device Condition" placeholder="e.g. Excellent, Minor scratch on corner" value={purCondition} onChangeText={setPurCondition} />
+        <Input label="Purchase Amount (₹) *" placeholder="e.g. 20000" keyboardType="numeric" value={purAmount} onChangeText={setPurAmount} />
 
         {/* Device Inspection Photos (Front, Back, Screen, Ports) */}
         <MultiDeviceInspectionCapture
@@ -1115,53 +948,7 @@ export const SecondHandScreen: React.FC<{
           onChange={setDeviceInspectionPhotos}
           brand={purBrand}
           maxPhotos={4}
-          title="Device Inspection Photos (Required *)"
-          subtitle="Capture all 4 angles: Front, Back, Screen, Ports & Edges"
         />
-
-        <TouchableOpacity
-          style={{
-            flexDirection: 'row',
-            alignItems: 'center',
-            gap: 8,
-            marginBottom: inspectionExceptionEnabled ? 8 : 12,
-            paddingVertical: 6,
-          }}
-          onPress={() => setInspectionExceptionEnabled((prev) => !prev)}
-          activeOpacity={0.7}
-        >
-          <View
-            style={{
-              width: 18,
-              height: 18,
-              borderRadius: 4,
-              borderWidth: 1.5,
-              borderColor: inspectionExceptionEnabled ? colors.primary : colors.border,
-              backgroundColor: inspectionExceptionEnabled ? colors.primary : 'transparent',
-              alignItems: 'center',
-              justifyContent: 'center',
-            }}
-          >
-            {inspectionExceptionEnabled ? (
-              <Text style={{ color: '#FFFFFF', fontSize: 11, fontWeight: '700' }}>✓</Text>
-            ) : null}
-          </View>
-          <Text style={{ fontSize: 12, color: colors.textSecondary, flex: 1 }}>
-            Unable to capture all 4 angles? Record admin-visible exception reason
-          </Text>
-        </TouchableOpacity>
-
-        {inspectionExceptionEnabled && (
-          <Input
-            label="Inspection Exception Reason *"
-            placeholder="Explain why fewer than 4 photos were captured (min 10 chars)"
-            autoComplete="off"
-            importantForAutofill="no"
-            textContentType="none"
-            value={inspectionExceptionReason}
-            onChangeText={setInspectionExceptionReason}
-          />
-        )}
 
         <DocumentCapture label="Original Bill Upload (Optional)" onCapture={setPurBillUri} currentUri={purBillUri} />
 
@@ -1213,12 +1000,8 @@ export const SecondHandScreen: React.FC<{
                 ]}
                 onPress={() => {
                   setSelectedStockItem(stock);
-                  if (isAdmin && stock.purchaseAmount > 0) {
-                    const suggested = Math.round(stock.purchaseAmount * 1.2 / 500) * 500;
-                    setSaleAmount(suggested.toString());
-                  } else {
-                    setSaleAmount('');
-                  }
+                  const suggested = Math.round(stock.purchaseAmount * 1.2 / 500) * 500;
+                  setSaleAmount(suggested.toString());
                 }}
               >
                 <Text style={{ fontWeight: '700', fontSize: 13, color: colors.text }}>
@@ -1227,11 +1010,9 @@ export const SecondHandScreen: React.FC<{
                 <Text style={{ fontSize: 11, color: colors.primary, marginTop: 2 }}>
                   IMEI: {stock.imei}
                 </Text>
-                {isAdmin && (
-                  <Text style={{ fontSize: 11, color: colors.textSecondary, marginTop: 2 }}>
-                    Cost: {formatCurrency(stock.purchaseAmount)}
-                  </Text>
-                )}
+                <Text style={{ fontSize: 11, color: colors.textSecondary, marginTop: 2 }}>
+                  Cost: {formatCurrency(stock.purchaseAmount)}
+                </Text>
               </TouchableOpacity>
             ))}
           </ScrollView>
@@ -1245,13 +1026,10 @@ export const SecondHandScreen: React.FC<{
           label="Mobile Number *"
           placeholder="Enter 10-digit mobile number"
           keyboardType="phone-pad"
-          maxLength={16}
-          autoComplete="off"
-          importantForAutofill="no"
-          textContentType="none"
+          maxLength={10}
           value={buyerPhone}
           onChangeText={(val) => {
-            const clean = normalizeMobileInput(val);
+            const clean = sanitizeMobileNumber(val);
             setBuyerPhone(clean);
             setBuyerPhoneError(validateMobileNumber(clean, true, true, val));
           }}
@@ -1264,13 +1042,10 @@ export const SecondHandScreen: React.FC<{
           label="Alternative Mobile Number"
           placeholder="Enter 10-digit mobile number"
           keyboardType="phone-pad"
-          maxLength={16}
-          autoComplete="off"
-          importantForAutofill="no"
-          textContentType="none"
+          maxLength={10}
           value={buyerAltPhone}
           onChangeText={(val) => {
-            const clean = normalizeMobileInput(val);
+            const clean = sanitizeMobileNumber(val);
             setBuyerAltPhone(clean);
             setBuyerAltPhoneError(validateMobileNumber(clean, false, false, val));
           }}
@@ -1283,8 +1058,7 @@ export const SecondHandScreen: React.FC<{
         <Input label="Aadhaar Number (12 Digits)" placeholder="Aadhaar number" keyboardType="numeric" maxLength={12} value={buyerAadhaar} onChangeText={setBuyerAadhaar} />
 
         <DocumentCapture label="Buyer Photo (Optional)" onCapture={setBuyerPhotoUri} currentUri={buyerPhotoUri} />
-        <DocumentCapture label="Buyer Aadhaar Card — Front Side (Optional)" onCapture={setBuyerAadhaarFrontUri} currentUri={buyerAadhaarFrontUri} />
-        <DocumentCapture label="Buyer Aadhaar Card — Back Side (Optional)" onCapture={setBuyerAadhaarBackUri} currentUri={buyerAadhaarBackUri} />
+        <DocumentCapture label="Buyer Aadhaar Card Photo (Optional)" onCapture={setBuyerAadhaarPhotoUri} currentUri={buyerAadhaarPhotoUri} />
 
         <Text style={[styles.subSectionTitle, { color: colors.primary, marginTop: SPACING.md }]}>
           3. Financials & Payment
@@ -1297,7 +1071,7 @@ export const SecondHandScreen: React.FC<{
           onChangeText={setSaleAmount}
         />
 
-        {isAdmin && selectedStockItem && saleAmount ? (
+        {selectedStockItem && saleAmount ? (
           <View style={[styles.marginPreviewBox, { backgroundColor: isDark ? 'rgba(34,197,94,0.1)' : '#F0FDF4' }]}>
             <Text style={{ fontSize: 13, fontWeight: '700', color: colors.accent }}>
               Projected Profit: {formatCurrency(parseFloat(saleAmount) - selectedStockItem.purchaseAmount)}

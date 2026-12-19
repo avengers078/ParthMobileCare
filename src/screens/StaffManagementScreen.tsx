@@ -9,10 +9,15 @@ import {
   ScrollView,
 } from 'react-native';
 import {
+  Award,
   DollarSign,
+  Mail,
+  Phone,
   Plus,
   Shield,
   Target,
+  UserCheck,
+  UserX,
   Users,
   Camera,
   CheckSquare,
@@ -35,6 +40,7 @@ import {
   SearchInput,
   FilterChip,
   ModalCard,
+  SectionHeader,
   EmptyState,
   FaceRegistrationModal,
   FaceMonitoringModal,
@@ -43,13 +49,13 @@ import {
 import { User, UserRole, SalesTarget, FaceEnrollmentStatus } from '../types';
 import { StorageService } from '../services/storageService';
 import { StaffPerformanceService } from '../services/staffPerformanceService';
-import { calculateSalesIncentive } from '../utils/payrollUtils';
 import { StaffProvisioningService } from '../services/staffProvisioningService';
 import { AuditService } from '../services/auditService';
 import { formatCurrency, getTodayDateString } from '../utils/format';
 import { RADIUS, SPACING, TYPOGRAPHY, SHADOWS } from '../theme';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { sanitizeMobileNumber, validateMobileNumber, getMobileNumberError } from '../utils/validation';
+import { getFriendlyErrorMessage } from '../utils/errorHandler';
 import { useAlert } from '../context/AlertContext';
 
 interface StaffManagementScreenProps {
@@ -121,8 +127,6 @@ export const StaffManagementScreen: React.FC<StaffManagementScreenProps> = ({ na
     templates.forEach(t => {
       const status: FaceEnrollmentStatus = t.approvalStatus === 'pending'
         ? 'pending_approval'
-        : t.approvalStatus === 'recovery_unsubmitted'
-        ? 'not_enrolled'
         : (t.approvalStatus || (t.status === 'active' ? 'approved' : 'not_enrolled'));
       tmplMap[t.userId] = status;
       if (status === 'pending_approval') pendingCount++;
@@ -258,9 +262,8 @@ export const StaffManagementScreen: React.FC<StaffManagementScreenProps> = ({ na
         achievedAmount: 0,
         targetUnits: 15,
         achievedUnits: 0,
-        incentivePercent: 0,
+        incentivePercent: 2.0,
         calculatedIncentive: 0,
-        incentiveRuleType: 'unconfigured',
       });
 
       setAddModalVisible(false);
@@ -411,11 +414,6 @@ export const StaffManagementScreen: React.FC<StaffManagementScreenProps> = ({ na
     const currentTgt = targetsMap[selectedStaff.id];
     const monthKey = getTodayDateString().substring(0, 7);
 
-    const rawPercent = parseFloat(incentivePercent);
-    const safePercent = Number.isFinite(rawPercent) ? Math.max(0, rawPercent) : 0;
-    const ruleType = safePercent > 0 ? 'percentage_of_sales' : 'unconfigured';
-    const calc = calculateSalesIncentive(currentTgt?.achievedAmount || 0, safePercent, ruleType);
-
     const updatedTgt: SalesTarget = {
       id: currentTgt?.id || `target_${selectedStaff.id}_${monthKey}`,
       staffId: selectedStaff.id,
@@ -425,9 +423,10 @@ export const StaffManagementScreen: React.FC<StaffManagementScreenProps> = ({ na
       achievedAmount: currentTgt?.achievedAmount || 0,
       targetUnits: parseInt(targetUnits, 10) || 15,
       achievedUnits: currentTgt?.achievedUnits || 0,
-      incentivePercent: safePercent,
-      calculatedIncentive: calc.amount,
-      incentiveRuleType: ruleType,
+      incentivePercent: parseFloat(incentivePercent) || 2.0,
+      calculatedIncentive: Math.round(
+        ((currentTgt?.achievedAmount || 0) * (parseFloat(incentivePercent) || 2.0)) / 100
+      ),
     };
 
     await StaffPerformanceService.updateStaffTarget(updatedTgt);
@@ -742,27 +741,19 @@ export const StaffManagementScreen: React.FC<StaffManagementScreenProps> = ({ na
                       <Text style={[styles.staffDesignation, { color: colors.textSecondary }]} numberOfLines={1}>
                         {item.designation} • <Text style={{ textTransform: 'capitalize' }}>{item.role}</Text>
                       </Text>
-                      <StatusBadge
-                        label={
-                          (templatesMap[item.id] || (item.hasFaceRegistered ? 'approved' : 'not_enrolled')) === 'approved'
-                            ? 'FACE APPROVED'
-                            : (templatesMap[item.id] || (item.hasFaceRegistered ? 'approved' : 'not_enrolled')) === 'pending_approval'
-                              ? 'PENDING APPROVAL'
-                              : (templatesMap[item.id] || (item.hasFaceRegistered ? 'approved' : 'not_enrolled')) === 'rejected'
-                                ? 'FACE REJECTED'
-                                : 'NO FACE'
+                      {(() => {
+                        const status = templatesMap[item.id] || (item.hasFaceRegistered ? 'approved' : 'not_enrolled');
+                        if (status === 'approved') {
+                          return <StatusBadge label="FACE APPROVED" variant="success" size="small" />;
                         }
-                        variant={
-                          (templatesMap[item.id] || (item.hasFaceRegistered ? 'approved' : 'not_enrolled')) === 'approved'
-                            ? 'success'
-                            : (templatesMap[item.id] || (item.hasFaceRegistered ? 'approved' : 'not_enrolled')) === 'pending_approval'
-                              ? 'warning'
-                              : (templatesMap[item.id] || (item.hasFaceRegistered ? 'approved' : 'not_enrolled')) === 'rejected'
-                                ? 'danger'
-                                : 'neutral'
+                        if (status === 'pending_approval') {
+                          return <StatusBadge label="PENDING APPROVAL" variant="warning" size="small" />;
                         }
-                        size="small"
-                      />
+                        if (status === 'rejected') {
+                          return <StatusBadge label="FACE REJECTED" variant="danger" size="small" />;
+                        }
+                        return <StatusBadge label="NO FACE" variant="neutral" size="small" />;
+                      })()}
                     </View>
                   </View>
                 </View>

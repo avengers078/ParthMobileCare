@@ -1,4 +1,4 @@
-import { User, DeviceChangeRequest } from '../types';
+import { User, StaffDeviceInfo, DeviceChangeRequest, DeviceBindingStatus } from '../types';
 import { DeviceSecurityService } from './deviceSecurityService';
 import { StorageService } from './storageService';
 import FirebaseService from './firebase';
@@ -50,32 +50,13 @@ export class DeviceBindingService {
           activeUser = { ...user, ...freshData, id: user.id };
           await StorageService.saveUser(activeUser);
         }
-      } catch {
+      } catch (e) {
         // Offline or non-blocking, continue with activeUser
       }
     }
 
     // 1. Explicitly unregistered status
     if (activeUser.deviceBindingStatus === 'unregistered') {
-      const pendingChange = await this.getPendingDeviceChangeRequest(activeUser.id);
-      if (pendingChange && pendingChange.status === 'pending') {
-        return {
-          status: 'PENDING_APPROVAL',
-          canPunch: false,
-          message: 'Your device registration request is waiting for administrator approval.',
-          currentDeviceId: currentId,
-        };
-      }
-      const rejectedReq = await this.getLatestRejectedRequestForDevice(activeUser.id, currentId);
-      if (rejectedReq) {
-        return {
-          status: 'REJECTED',
-          canPunch: false,
-          message: `Device registration was rejected by Administrator: ${rejectedReq.rejectionReason || 'Contact your administrator.'}`,
-          currentDeviceId: currentId,
-          rejectionReason: rejectedReq.rejectionReason,
-        };
-      }
       return {
         status: 'UNREGISTERED',
         canPunch: false,
@@ -121,19 +102,6 @@ export class DeviceBindingService {
             currentDeviceId: currentId,
             registeredDeviceId: activeUser.deviceId,
             registeredModel: activeUser.deviceModel,
-          };
-        }
-
-        const rejectedReq = await this.getLatestRejectedRequestForDevice(activeUser.id, currentId);
-        if (rejectedReq) {
-          return {
-            status: 'REJECTED',
-            canPunch: false,
-            message: `Device request was rejected by Administrator: ${rejectedReq.rejectionReason || 'Contact your administrator.'}`,
-            currentDeviceId: currentId,
-            registeredDeviceId: activeUser.deviceId,
-            registeredModel: activeUser.deviceModel,
-            rejectionReason: rejectedReq.rejectionReason,
           };
         }
 
@@ -196,66 +164,64 @@ export class DeviceBindingService {
       return { success: true, message: 'This device is already approved.' };
     }
 
-    // Approved staff cannot directly mutate deviceBindingStatus/deviceId on users/{uid}
-    // per Firestore security rules; submit an authoritative device_change_requests document instead.
-    const reqResult = await this.submitDeviceChangeRequest(
-      user,
-      '[Initial Device Registration] Staff requested device binding for attendance.'
-    );
-    if (!reqResult.success) {
+    try {
+      const deviceInfo = await DeviceSecurityService.getDeviceInfo(true);
+      const nowIso = new Date().toISOString();
+
+      const updatedUser: User = {
+        ...user,
+        deviceId: deviceInfo.installationId,
+        devicePublicKey: deviceInfo.publicKey,
+        deviceModel: deviceInfo.model,
+        devicePlatform: deviceInfo.platform,
+        deviceBindingStatus: 'pending_approval',
+        deviceRegisteredAt: nowIso,
+        deviceRejectionReason: undefined,
+      };
+
+      // 1. Update Firestore if online
+      const db = FirebaseService.getFirestore();
+      if (db) {
+        try {
+          const { doc, updateDoc } = require('firebase/firestore');
+          const userDocRef = doc(db, 'users', user.id);
+          await updateDoc(userDocRef, {
+            deviceId: deviceInfo.installationId,
+            devicePublicKey: deviceInfo.publicKey,
+            deviceModel: deviceInfo.model,
+            devicePlatform: deviceInfo.platform,
+            deviceBindingStatus: 'pending_approval',
+            deviceRegisteredAt: nowIso,
+          });
+        } catch (dbErr: any) {
+          console.warn('[DeviceBindingService] Firestore update note:', dbErr?.message || dbErr);
+        }
+      }
+
+      // 2. Update local storage
+      await StorageService.saveUser(updatedUser);
+
+      // 3. Log audit event
+      await StorageService.addAttendanceAuditLog({
+        userId: user.id,
+        userName: user.name,
+        action: 'register_device' as any,
+        status: 'pending' as any,
+        notes: `Device registration submitted: ${deviceInfo.model} (${deviceInfo.installationId.substring(0, 16)}...)`,
+      });
+
+      return {
+        success: true,
+        message: 'Device registration submitted! Awaiting Administrator approval.',
+        updatedUser,
+      };
+    } catch (error: any) {
+      console.warn('[DeviceBindingService] Device registration failed:', error);
       return {
         success: false,
-        message: reqResult.message,
+        message: error?.message || 'Device registration failed. Please try again.',
       };
     }
-
-    const deviceInfo = await DeviceSecurityService.getDeviceInfo();
-    const nowIso = new Date().toISOString();
-    const updatedUser: User = {
-      ...user,
-      deviceId: deviceInfo.installationId,
-      devicePublicKey: deviceInfo.publicKey,
-      deviceModel: deviceInfo.model,
-      devicePlatform: deviceInfo.platform,
-      deviceBindingStatus: 'pending_approval',
-      deviceRegisteredAt: nowIso,
-      deviceRejectionReason: undefined,
-    };
-    await StorageService.saveUser(updatedUser);
-    await StorageService.addAttendanceAuditLog({
-      userId: user.id,
-      userName: user.name,
-      action: 'register_device' as any,
-      status: 'pending' as any,
-      notes: `Device registration submitted: ${deviceInfo.model} (${deviceInfo.installationId.substring(0, 16)}...)`,
-    });
-
-    return {
-      success: true,
-      message: 'Device registration request submitted! Awaiting Administrator approval.',
-      updatedUser,
-    };
-  }
-
-  /**
-   * Submits an idempotent Face Recovery approval request into device_change_requests
-   * (isolated from Device Binding requests so a pending Device Binding request never blocks Face Recovery).
-   */
-  static async submitFaceRecoveryRequest(
-    user: User
-  ): Promise<{ success: boolean; message: string; request?: DeviceChangeRequest; errorCode?: string }> {
-    return this.submitDeviceChangeRequest(
-      user,
-      '[Face Recovery] Staff re-enrolled face template after app reinstall or data reset — awaiting Admin verification.',
-      'face_recovery'
-    );
-  }
-
-  private static isFaceRecoveryRequest(req: Pick<DeviceChangeRequest, 'requestKind' | 'reason'>): boolean {
-    if (req.requestKind) {
-      return req.requestKind === 'face_recovery';
-    }
-    return (req.reason || '').startsWith('[Face Recovery]');
   }
 
   /**
@@ -263,9 +229,8 @@ export class DeviceBindingService {
    */
   static async submitDeviceChangeRequest(
     user: User,
-    reason: string,
-    requestKind: 'device' | 'face_recovery' = 'device'
-  ): Promise<{ success: boolean; message: string; request?: DeviceChangeRequest; errorCode?: string }> {
+    reason: string
+  ): Promise<{ success: boolean; message: string; request?: DeviceChangeRequest }> {
     if (!user || !user.id) {
       return { success: false, message: 'Authentication required.' };
     }
@@ -276,24 +241,19 @@ export class DeviceBindingService {
     }
 
     try {
-      const db = FirebaseService.getFirestore();
-      const deviceInfo = await DeviceSecurityService.getDeviceInfo(true);
-
-      const existing = await this.getPendingDeviceChangeRequest(user.id, requestKind);
+      // Check for existing pending request
+      const existing = await this.getPendingDeviceChangeRequest(user.id);
       if (existing) {
         return {
           success: false,
-          message:
-            requestKind === 'face_recovery'
-              ? 'You already have a face recovery request pending Administrator approval.'
-              : 'You already have a device change request pending Administrator approval.',
+          message: 'You already have a device change request pending Administrator approval.',
           request: existing,
         };
       }
 
+      const deviceInfo = await DeviceSecurityService.getDeviceInfo(true);
       const nowIso = new Date().toISOString();
-      const prefix = requestKind === 'face_recovery' ? 'fcr' : 'dcr';
-      const requestId = `${prefix}_${user.id}_${Date.now()}`;
+      const requestId = `dcr_${user.id}_${Date.now()}`;
 
       // Pre-fetch canonical Firestore user doc to ensure strict conformance with firestore.rules
       let canonicalName = user.name;
@@ -301,6 +261,7 @@ export class DeviceBindingService {
       let currentDeviceId = user.deviceId;
       let currentDeviceModel = user.deviceModel;
 
+      const db = FirebaseService.getFirestore();
       if (db) {
         try {
           const { doc, getDoc } = require('firebase/firestore');
@@ -309,8 +270,8 @@ export class DeviceBindingService {
             const data = userDocSnap.data();
             if (data.name) canonicalName = data.name;
             if (data.email) canonicalEmail = data.email;
-            currentDeviceId = data.deviceId || undefined;
-            currentDeviceModel = data.deviceModel || undefined;
+            if (data.deviceId) currentDeviceId = data.deviceId;
+            if (data.deviceModel) currentDeviceModel = data.deviceModel;
           }
         } catch (fetchErr) {
           console.warn('[DeviceBindingService] Pre-fetch canonical user profile error:', fetchErr);
@@ -328,43 +289,19 @@ export class DeviceBindingService {
         newDevicePublicKey: deviceInfo.publicKey,
         newDeviceModel: deviceInfo.model,
         newDevicePlatform: deviceInfo.platform,
-        requestKind,
         reason: cleanReason,
         status: 'pending',
         createdAt: nowIso,
       };
 
-      // 1. Save to Cloud Firestore when initialized (atomic batch with admin activity notification for staff)
+      // 1. Save to Cloud Firestore
       if (db) {
-        const { doc, setDoc, writeBatch, serverTimestamp } = require('firebase/firestore');
+        const { doc, setDoc } = require('firebase/firestore');
         const docRef = doc(db, 'device_change_requests', requestId);
-        if (user.role !== 'admin') {
-          if (typeof writeBatch !== 'function' || typeof serverTimestamp !== 'function') {
-            throw new Error('Atomic Firestore batch support is unavailable.');
-          }
-          const eventType = requestKind === 'face_recovery' ? 'face_recovery_requested' : 'device_change_requested';
-          const notifInput = {
-            module: 'staff' as const,
-            eventType,
-            actorId: user.id,
-            actorName: user.name,
-            actorRole: user.role,
-            recordId: requestId,
-            title: requestKind === 'face_recovery' ? 'Face Recovery Request' : 'Device Change Request',
-            description: `${user.name} submitted a ${requestKind === 'face_recovery' ? 'face recovery' : 'device binding change'} request.`,
-          };
-          const { buildAdminActivityNotificationPayload } = require('./adminActivityNotificationService');
-          const actPayload = buildAdminActivityNotificationPayload(notifInput, serverTimestamp());
-          const batch = writeBatch(db);
-          batch.set(docRef, request);
-          batch.set(doc(db, 'admin_activity_notifications', actPayload.id), actPayload);
-          await batch.commit();
-        } else {
-          await setDoc(docRef, request);
-        }
+        await setDoc(docRef, request);
       }
 
-      // 2. Save locally only after Firestore write succeeds (or in offline unit tests)
+      // 2. Save locally and update in-memory user
       await StorageService.saveDeviceChangeRequest(request);
 
       // 3. Log audit event
@@ -378,138 +315,34 @@ export class DeviceBindingService {
 
       return {
         success: true,
-        message:
-          requestKind === 'face_recovery'
-            ? 'Face recovery request submitted. You will be notified once the Administrator approves it.'
-            : 'Device change request submitted. You will be notified once the Administrator approves it.',
+        message: 'Device change request submitted. You will be notified once the Administrator approves it.',
         request,
       };
     } catch (error: any) {
-      const errorCode = typeof error?.code === 'string' && error.code ? error.code : 'unknown';
-      const rawMessage =
-        typeof error?.message === 'string' && error.message
-          ? error.message
-          : 'Failed to submit device change request.';
-      const userMessage =
-        errorCode !== 'unknown' && !rawMessage.includes(errorCode)
-          ? `${rawMessage} (${errorCode})`
-          : rawMessage;
-
-      console.warn('[DeviceBindingService] Request submission failed:', {
-        code: errorCode,
-        message: rawMessage,
-        collection: 'device_change_requests',
-        requestKind,
-        userId: user.id,
-      });
+      console.warn('[DeviceBindingService] Submit device change request failed:', error);
       return {
         success: false,
-        message: userMessage,
-        errorCode,
+        message: error?.message || 'Failed to submit device change request.',
       };
     }
   }
 
   /**
-   * Queries Cloud Firestore directly for any pending device_change_requests doc for this user
-   * matching the requested kind ('device' or 'face_recovery').
+   * Retrieves any active pending device change request for this user.
    */
-  private static async getFirestorePendingDeviceChangeRequest(
-    userId: string,
-    requestKind: 'device' | 'face_recovery' = 'device'
-  ): Promise<DeviceChangeRequest | null> {
-    const db = FirebaseService.getFirestore();
-    if (!db) return null;
-    try {
-      const { collection, query, where, getDocs } = require('firebase/firestore');
-      const colRef = collection(db, 'device_change_requests');
-      const q = query(colRef, where('userId', '==', userId), where('status', '==', 'pending'));
-      const snapshot = await getDocs(q);
-      if (!snapshot.empty) {
-        const docs = snapshot.docs.map((d: any) => ({ ...d.data(), id: d.id } as DeviceChangeRequest));
-        const match = docs.find((r: DeviceChangeRequest) =>
-          requestKind === 'face_recovery'
-            ? this.isFaceRecoveryRequest(r)
-            : !this.isFaceRecoveryRequest(r)
-        );
-        return match || null;
-      }
-      return null;
-    } catch (dbErr) {
-      console.warn('[DeviceBindingService] Firestore pending request query error:', dbErr);
-      throw dbErr;
-    }
-  }
-
-  /**
-   * Checks whether the current device installation ID has an explicit rejected request in Firestore.
-   */
-  private static async getLatestRejectedRequestForDevice(
-    userId: string,
-    deviceId: string
-  ): Promise<DeviceChangeRequest | null> {
-    const db = FirebaseService.getFirestore();
-    if (!db || !deviceId) return null;
-    try {
-      const { collection, query, where, getDocs } = require('firebase/firestore');
-      const colRef = collection(db, 'device_change_requests');
-      const q = query(
-        colRef,
-        where('userId', '==', userId),
-        where('newDeviceId', '==', deviceId),
-        where('status', '==', 'rejected')
-      );
-      const snapshot = await getDocs(q);
-      if (snapshot.empty) return null;
-      const docs = snapshot.docs
-        .map((d: any) => ({ ...d.data(), id: d.id } as DeviceChangeRequest))
-        .sort((a: DeviceChangeRequest, b: DeviceChangeRequest) =>
-          (b.reviewedAt || b.createdAt || '').localeCompare(a.reviewedAt || a.createdAt || '')
-        );
-      return docs[0] || null;
-    } catch {
-      return null;
-    }
-  }
-
-  /**
-   * Retrieves any active pending device change (or face recovery) request for this user.
-   */
-  static async getPendingDeviceChangeRequest(
-    userId: string,
-    requestKind: 'device' | 'face_recovery' = 'device'
-  ): Promise<DeviceChangeRequest | null> {
-    const matchesKind = (r: DeviceChangeRequest) =>
-      r.userId === userId &&
-      r.status === 'pending' &&
-      (requestKind === 'face_recovery'
-        ? this.isFaceRecoveryRequest(r)
-        : !this.isFaceRecoveryRequest(r));
-
+  static async getPendingDeviceChangeRequest(userId: string): Promise<DeviceChangeRequest | null> {
     try {
       // 1. Try Firestore
       const db = FirebaseService.getFirestore();
       if (db) {
         try {
-          const remotePending = await this.getFirestorePendingDeviceChangeRequest(userId, requestKind);
-          if (remotePending) return remotePending;
-
-          // Reconcile any local 'pending' request against its authoritative Firestore document
-          const localList = await StorageService.getDeviceChangeRequests();
-          const localPending = localList.find(matchesKind);
-          if (localPending) {
-            try {
-              const { doc, getDoc } = require('firebase/firestore');
-              const snap = await getDoc(doc(db, 'device_change_requests', localPending.id));
-              if (snap.exists()) {
-                const remoteData = { ...snap.data(), id: snap.id } as DeviceChangeRequest;
-                await StorageService.saveDeviceChangeRequest(remoteData);
-                if (remoteData.status === 'pending') return remoteData;
-                return null;
-              }
-            } catch {
-              // Fall through to local fallback if getDoc fails
-            }
+          const { collection, query, where, getDocs } = require('firebase/firestore');
+          const colRef = collection(db, 'device_change_requests');
+          const q = query(colRef, where('userId', '==', userId), where('status', '==', 'pending'));
+          const snapshot = await getDocs(q);
+          if (!snapshot.empty) {
+            const docSnap = snapshot.docs[0];
+            return { ...docSnap.data(), id: docSnap.id } as DeviceChangeRequest;
           }
         } catch (dbErr) {
           console.warn('[DeviceBindingService] Firestore query error, falling back to local:', dbErr);
@@ -518,7 +351,7 @@ export class DeviceBindingService {
 
       // 2. Local fallback
       const localList = await StorageService.getDeviceChangeRequests();
-      const found = localList.find(matchesKind);
+      const found = localList.find(r => r.userId === userId && r.status === 'pending');
       return found || null;
     } catch (error) {
       console.warn('[DeviceBindingService] getPendingDeviceChangeRequest error:', error);
@@ -529,7 +362,7 @@ export class DeviceBindingService {
   /**
    * Cancels a pending device change request (staff initiated).
    */
-  static async cancelDeviceChangeRequest(requestId: string, _userId: string): Promise<boolean> {
+  static async cancelDeviceChangeRequest(requestId: string, userId: string): Promise<boolean> {
     try {
       const db = FirebaseService.getFirestore();
       if (db) {

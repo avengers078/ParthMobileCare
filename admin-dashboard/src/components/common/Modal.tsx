@@ -1,30 +1,5 @@
-import React, { useEffect, useId, useRef } from 'react';
+import React, { useEffect } from 'react';
 import { X } from 'lucide-react';
-
-// Ref-counted body scroll lock prevents permanent overflow:hidden when parents
-// re-render with inline onClose callbacks or when multiple modals stack.
-let activeModalLockCount = 0;
-let savedBodyOverflow = '';
-
-function acquireBodyScrollLock() {
-  if (activeModalLockCount === 0) {
-    savedBodyOverflow = document.body.style.overflow;
-    if (savedBodyOverflow === 'hidden') {
-      savedBodyOverflow = '';
-    }
-    document.body.style.overflow = 'hidden';
-  }
-  activeModalLockCount += 1;
-}
-
-function releaseBodyScrollLock() {
-  if (activeModalLockCount > 0) {
-    activeModalLockCount -= 1;
-  }
-  if (activeModalLockCount === 0) {
-    document.body.style.overflow = savedBodyOverflow;
-  }
-}
 
 export interface ModalProps {
   isOpen: boolean;
@@ -46,22 +21,20 @@ export const Modal: React.FC<ModalProps> = ({
   size = 'lg',
 }) => {
   const chosenSize = maxWidth || size;
-  const titleId = useId();
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
 
   useEffect(() => {
-    if (!isOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onCloseRef.current();
+      if (e.key === 'Escape' && isOpen) onClose();
     };
-    acquireBodyScrollLock();
-    window.addEventListener('keydown', handleKeyDown);
+    if (isOpen) {
+      document.body.style.overflow = 'hidden';
+      window.addEventListener('keydown', handleKeyDown);
+    }
     return () => {
-      releaseBodyScrollLock();
+      document.body.style.overflow = 'unset';
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [isOpen]);
+  }, [isOpen, onClose]);
 
   if (!isOpen) return null;
 
@@ -76,23 +49,20 @@ export const Modal: React.FC<ModalProps> = ({
   }[chosenSize];
 
   return (
-    <div className="fixed inset-0 z-50 overflow-hidden overscroll-contain">
-      <div className="flex h-full items-center justify-center p-3 sm:p-4 md:p-6 text-center">
+    <div className="fixed inset-0 z-50 overflow-y-auto">
+      <div className="flex min-h-screen items-center justify-center p-3 sm:p-4 md:p-6 text-center">
         <div
-          className="fixed inset-0 bg-slate-900/60 transition-opacity animate-in fade-in duration-150"
+          className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm transition-opacity animate-in fade-in duration-200"
           onClick={onClose}
         />
 
         <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby={titleId}
-          className={`relative transform overflow-hidden rounded-2xl bg-white dark:bg-[#0F192C] text-left shadow-2xl transition-all w-full ${maxWidthClass} border border-slate-200/80 dark:border-[#24344D] animate-in zoom-in-95 duration-150`}
+          className={`relative transform overflow-hidden rounded-2xl bg-white dark:bg-[#0F192C] text-left shadow-2xl transition-all my-auto sm:my-8 w-full ${maxWidthClass} border border-slate-200/80 dark:border-[#24344D] animate-in zoom-in-95 duration-200`}
         >
           {/* Header */}
           <div className="flex items-start justify-between p-4 sm:p-6 border-b border-slate-100 dark:border-[#24344D] gap-3">
             <div className="min-w-0 flex-1">
-              <h3 id={titleId} className="text-sm sm:text-base font-bold text-slate-900 dark:text-[#E8EEF8] leading-snug break-words">
+              <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-[#E8EEF8] leading-snug break-words">
                 {title}
               </h3>
               {subtitle && (

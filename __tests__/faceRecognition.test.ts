@@ -28,7 +28,6 @@ describe('Biometric Face Recognition Attendance System', () => {
     role: 'staff',
     designation: 'Sales Specialist',
     joinedDate: '2026-01-01',
-    branchId: 'branch_1',
     basicSalary: 25000,
     monthlyTarget: 250000,
     isActive: true,
@@ -42,21 +41,6 @@ describe('Biometric Face Recognition Attendance System', () => {
   beforeEach(async () => {
     // Clear storage keys between tests
     await StorageService.deleteFaceTemplate(testUser.id, 'TEST');
-    const { FirestoreSyncService } = require('../src/services/firestoreSync');
-    jest.spyOn(FirestoreSyncService, 'fetchBranches').mockResolvedValue([
-      {
-        id: 'branch_1',
-        branchName: 'Main Branch',
-        completeAddress: 'Shop 1',
-        city: 'Surat',
-        state: 'Gujarat',
-        pinCode: '395001',
-        latitude: DEFAULT_SHOP_CONFIG.latitude,
-        longitude: DEFAULT_SHOP_CONFIG.longitude,
-        allowedRadiusMeters: DEFAULT_SHOP_CONFIG.allowedRadiusMeters,
-        isActive: true,
-      },
-    ]);
   });
 
   describe('1. 128-Dimensional Biometric Embedding & Mathematical Matching', () => {
@@ -324,16 +308,13 @@ describe('Biometric Face Recognition Attendance System', () => {
     });
 
     it('should record Punch In when valid cryptographic face token is presented', async () => {
-      const token = {
-        ...FaceRecognitionService.generateVerificationToken(
-          testUser.id,
-          'punch_in',
-          0.97,
-          0.95,
-          ['CENTER_FACE', 'BLINK_TWICE']
-        ),
-        facePhotoStoragePath: `attendance_face_photos/${testUser.id}/punch_in_test.jpg`,
-      };
+      const token = FaceRecognitionService.generateVerificationToken(
+        testUser.id,
+        'punch_in',
+        0.97,
+        0.95,
+        ['CENTER_FACE', 'BLINK_TWICE']
+      );
 
       const res = await AttendanceService.punchIn(
         testUser,
@@ -349,16 +330,13 @@ describe('Biometric Face Recognition Attendance System', () => {
     });
 
     it('should record Punch Out with face verification and calculate hours', async () => {
-      const punchOutToken = {
-        ...FaceRecognitionService.generateVerificationToken(
-          testUser.id,
-          'punch_out',
-          0.96,
-          0.94,
-          ['CENTER_FACE', 'SMILE_NATURAL']
-        ),
-        facePhotoStoragePath: `attendance_face_photos/${testUser.id}/punch_out_test.jpg`,
-      };
+      const punchOutToken = FaceRecognitionService.generateVerificationToken(
+        testUser.id,
+        'punch_out',
+        0.96,
+        0.94,
+        ['CENTER_FACE', 'SMILE_NATURAL']
+      );
 
       const res = await AttendanceService.punchOut(
         testUser,

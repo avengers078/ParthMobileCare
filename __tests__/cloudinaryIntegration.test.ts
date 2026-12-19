@@ -8,11 +8,11 @@ jest.mock('../src/services/firebase', () => ({
   },
 }));
 
-import { CloudinaryService } from '../src/services/cloudinaryService';
+import { CloudinaryService, MAX_IMAGE_SIZE_BYTES, ALLOWED_IMAGE_MIME_TYPES } from '../src/services/cloudinaryService';
 import { StorageService } from '../src/services/storageService';
 import { SecondHandService } from '../src/services/secondHandService';
 import { LeadService } from '../src/services/leadService';
-import { User } from '../src/types';
+import { SecondHandPurchase, CustomerLead, User } from '../src/types';
 
 describe('Cloudinary Media Integration & Security Test Suite', () => {
   const originalFetch = global.fetch;

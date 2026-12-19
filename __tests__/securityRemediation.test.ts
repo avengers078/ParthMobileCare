@@ -1,4 +1,4 @@
-import { User, StaffInvitation, SalarySlip } from '../src/types';
+import { User, StaffInvitation, SalarySlip, SecondHandPurchase } from '../src/types';
 
 const firebaseMock = require('../jest.firebaseMock');
 
@@ -18,6 +18,7 @@ jest.mock('../src/services/firebase', () => ({
 
 import { StaffProvisioningService } from '../src/services/staffProvisioningService';
 import { StorageService } from '../src/services/storageService';
+import FirebaseService from '../src/services/firebase';
 
 function seedDoc(col: string, id: string, data: any) {
   if (!mockDatabase[col]) mockDatabase[col] = {};

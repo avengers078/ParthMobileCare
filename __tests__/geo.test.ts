@@ -166,7 +166,6 @@ describe('Attendance Service Workflow & Sequence Integrity', () => {
     role: 'staff',
     designation: 'Technician',
     joinedDate: '2024-01-01',
-    branchId: 'branch_1',
     basicSalary: 25000,
     monthlyTarget: 200000,
     isActive: true,
@@ -176,21 +175,6 @@ describe('Attendance Service Workflow & Sequence Integrity', () => {
   beforeEach(async () => {
     jest.clearAllMocks();
     StorageService.clearMemoryCache();
-    const { FirestoreSyncService } = require('../src/services/firestoreSync');
-    jest.spyOn(FirestoreSyncService, 'fetchBranches').mockResolvedValue([
-      {
-        id: 'branch_1',
-        branchName: 'Main Branch',
-        completeAddress: 'Shop 1',
-        city: 'Surat',
-        state: 'Gujarat',
-        pinCode: '395001',
-        latitude: mockShopConfig.latitude,
-        longitude: mockShopConfig.longitude,
-        allowedRadiusMeters: mockShopConfig.allowedRadiusMeters,
-        isActive: true,
-      },
-    ]);
     // Set up face template so biometric enrollment check passes
     await StorageService.saveFaceTemplate({
       id: 'tmpl_test_emp_001',
@@ -211,16 +195,13 @@ describe('Attendance Service Workflow & Sequence Integrity', () => {
 
   test('blocks Punch In when outside the 30m allowed radius', async () => {
     const farAwayCoords = { latitude: 21.1800, longitude: 72.8400 }; // ~1.4 km away
-    const token = {
-      ...FaceRecognitionService.generateVerificationToken(
-        mockUser.id,
-        'punch_in',
-        0.95,
-        0.98,
-        ['blink', 'smile']
-      ),
-      facePhotoStoragePath: `attendance_face_photos/${mockUser.id}/punch_in_test.jpg`,
-    };
+    const token = FaceRecognitionService.generateVerificationToken(
+      mockUser.id,
+      'punch_in',
+      0.95,
+      0.98,
+      ['blink', 'smile']
+    );
 
     const result = await AttendanceService.punchIn(
       mockUser,
@@ -230,7 +211,7 @@ describe('Attendance Service Workflow & Sequence Integrity', () => {
     );
 
     expect(result.success).toBe(false);
-    expect(result.message).toContain('outside your assigned branch');
+    expect(result.message).toContain('You are too far from the shop. Please reach the shop location and refresh GPS.');
   });
 
   test('blocks Punch Out when outside the permitted radius', async () => {
@@ -267,23 +248,20 @@ describe('Attendance Service Workflow & Sequence Integrity', () => {
     );
 
     expect(result.success).toBe(false);
-    expect(result.message).toContain('outside your assigned branch');
+    expect(result.message).toContain('You are too far from the shop. Please reach the shop location and refresh GPS.');
   });
 
   test('blocks Punch Out without a prior Punch In', async () => {
     jest.spyOn(StorageService, 'getAttendanceRecords').mockResolvedValueOnce([]);
 
     const shopCoords = { latitude: 21.1702, longitude: 72.8311 };
-    const token = {
-      ...FaceRecognitionService.generateVerificationToken(
-        mockUser.id,
-        'punch_out',
-        0.95,
-        0.98,
-        ['blink', 'smile']
-      ),
-      facePhotoStoragePath: `attendance_face_photos/${mockUser.id}/punch_out_test.jpg`,
-    };
+    const token = FaceRecognitionService.generateVerificationToken(
+      mockUser.id,
+      'punch_out',
+      0.95,
+      0.98,
+      ['blink', 'smile']
+    );
 
     const result = await AttendanceService.punchOut(
       mockUser,
@@ -314,16 +292,13 @@ describe('Attendance Service Workflow & Sequence Integrity', () => {
     ]);
 
     const shopCoords = { latitude: 21.1702, longitude: 72.8311 };
-    const token = {
-      ...FaceRecognitionService.generateVerificationToken(
-        mockUser.id,
-        'punch_in',
-        0.95,
-        0.98,
-        ['blink', 'smile']
-      ),
-      facePhotoStoragePath: `attendance_face_photos/${mockUser.id}/punch_in_test.jpg`,
-    };
+    const token = FaceRecognitionService.generateVerificationToken(
+      mockUser.id,
+      'punch_in',
+      0.95,
+      0.98,
+      ['blink', 'smile']
+    );
 
     const result = await AttendanceService.punchIn(
       mockUser,

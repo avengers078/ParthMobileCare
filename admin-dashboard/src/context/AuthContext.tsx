@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useContext, useEffect, useState } from 'react';
 import {
   signInWithEmailAndPassword,
   signOut,
@@ -9,7 +9,6 @@ import {
 import { doc, getDoc } from 'firebase/firestore';
 import { auth, db } from '../services/firebase';
 import { User } from '../types';
-import { getFriendlyAdminErrorMessage } from '../utils/errorHandler';
 
 interface AuthContextType {
   currentUser: User | null;
@@ -33,18 +32,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     if (!snap.exists()) {
       throw new Error(
-        'Your administrator profile could not be found. Please contact support.'
+        'Your account signed in to Firebase Auth, but its staff profile was not found in database records. Administrator profile required.'
       );
     }
 
     const data = snap.data() as User;
-    if (data.isActive !== true) {
-      throw new Error('Your account is currently inactive. Please contact the store owner.');
+    if (data.isActive === false) {
+      throw new Error('This account is inactive. Contact the store owner.');
     }
 
     if (data.role !== 'admin') {
       throw new Error(
-        'This portal is only for store administrators. Staff accounts cannot sign in here.'
+        'Access Denied: The Admin Dashboard is strictly restricted to store administrators. Staff accounts cannot access this portal.'
       );
     }
 
@@ -52,10 +51,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       const token = await fUser.getIdTokenResult();
       if (token.claims.role && token.claims.role !== 'admin') {
-        throw new Error('You do not have administrator access to this portal.');
+        throw new Error('Cryptographic token claims mismatch: Non-admin role assigned.');
       }
     } catch (err: any) {
-      if (err.message?.includes('administrators') || err.message?.includes('administrator access')) {
+      if (err.message?.includes('Access Denied') || err.message?.includes('mismatch')) {
         throw err;
       }
     }
@@ -139,17 +138,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setCurrentUser(null);
 
       const code = error?.code || '';
-      let message = getFriendlyAdminErrorMessage(error, 'Unable to sign in. Please try again.', {
-        module: 'Auth',
-        action: 'login',
-      });
+      let message = error?.message || 'Login failed.';
 
       if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') {
-        message = 'Invalid email or password. Please check your details and try again.';
+        message = 'Invalid email or password.';
       } else if (code === 'auth/too-many-requests') {
         message = 'Too many failed login attempts. Please try again later or reset your password.';
       } else if (code === 'auth/network-request-failed') {
-        message = 'Your internet connection appears to be unavailable. Please check your connection and try again.';
+        message = 'Network connection failed. Please check your internet connectivity and try again.';
       }
 
       return { success: false, message };
@@ -182,21 +178,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const value = useMemo(
-    () => ({
-      currentUser,
-      firebaseUser,
-      isLoading,
-      login,
-      logout,
-      sendPasswordReset,
-    }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [currentUser, firebaseUser, isLoading]
-  );
-
   return (
-    <AuthContext.Provider value={value}>
+    <AuthContext.Provider
+      value={{
+        currentUser,
+        firebaseUser,
+        isLoading,
+        login,
+        logout,
+        sendPasswordReset,
+      }}
+    >
       {children}
     </AuthContext.Provider>
   );

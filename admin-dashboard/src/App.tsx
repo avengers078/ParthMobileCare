@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useState } from 'react';
+import React, { useState } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ThemeProvider } from './context/ThemeContext';
 import { ToastProvider, useToast } from './context/ToastContext';
@@ -6,19 +6,18 @@ import { ExitConfirmationProvider, useExitConfirmation } from './context/ExitCon
 import { DashboardLayout, NavTab } from './layouts/DashboardLayout';
 import { NavigationParams } from './utils/notificationRouter';
 import { LoginPage } from './pages/LoginPage';
-
-const OverviewPage = lazy(() => import('./pages/OverviewPage').then(m => ({ default: m.OverviewPage })));
-const StaffPage = lazy(() => import('./pages/StaffPage').then(m => ({ default: m.StaffPage })));
-const AttendancePage = lazy(() => import('./pages/AttendancePage').then(m => ({ default: m.AttendancePage })));
-const LeadsPage = lazy(() => import('./pages/LeadsPage').then(m => ({ default: m.LeadsPage })));
-const PriceListPage = lazy(() => import('./pages/PriceListPage').then(m => ({ default: m.PriceListPage })));
-const SecondHandPage = lazy(() => import('./pages/SecondHandPage').then(m => ({ default: m.SecondHandPage })));
-const PayrollPage = lazy(() => import('./pages/PayrollPage').then(m => ({ default: m.PayrollPage })));
-const ReportsPage = lazy(() => import('./pages/ReportsPage').then(m => ({ default: m.ReportsPage })));
-const NotificationsPage = lazy(() => import('./pages/NotificationsPage').then(m => ({ default: m.NotificationsPage })));
-const AuditLogsPage = lazy(() => import('./pages/AuditLogsPage').then(m => ({ default: m.AuditLogsPage })));
-const SettingsPage = lazy(() => import('./pages/SettingsPage').then(m => ({ default: m.SettingsPage })));
-const ProfilePage = lazy(() => import('./pages/ProfilePage').then(m => ({ default: m.ProfilePage })));
+import { OverviewPage } from './pages/OverviewPage';
+import { StaffPage } from './pages/StaffPage';
+import { AttendancePage } from './pages/AttendancePage';
+import { LeadsPage } from './pages/LeadsPage';
+import { PriceListPage } from './pages/PriceListPage';
+import { SecondHandPage } from './pages/SecondHandPage';
+import { PayrollPage } from './pages/PayrollPage';
+import { ReportsPage } from './pages/ReportsPage';
+import { NotificationsPage } from './pages/NotificationsPage';
+import { AuditLogsPage } from './pages/AuditLogsPage';
+import { SettingsPage } from './pages/SettingsPage';
+import { ProfilePage } from './pages/ProfilePage';
 
 const DashboardContent: React.FC = () => {
   const { currentUser, isLoading } = useAuth();
@@ -32,7 +31,6 @@ const DashboardContent: React.FC = () => {
       clearAllToasts();
       setNavigationParams(null);
       setCurrentTab(tab);
-      window.scrollTo({ top: 0, behavior: 'auto' });
     });
   };
 
@@ -41,7 +39,6 @@ const DashboardContent: React.FC = () => {
       clearAllToasts();
       setNavigationParams(params || null);
       setCurrentTab(tab);
-      window.scrollTo({ top: 0, behavior: 'auto' });
     });
   };
 
@@ -82,53 +79,45 @@ const DashboardContent: React.FC = () => {
 
   return (
     <DashboardLayout currentTab={currentTab} onTabChange={handleTabChange}>
-      <Suspense
-        fallback={
-          <div className="flex items-center justify-center py-24">
-            <div className="w-8 h-8 border-2 border-primary border-t-transparent rounded-full animate-spin" />
-          </div>
-        }
-      >
-        {currentTab === 'overview' && <OverviewPage onNavigate={handleTabChange} />}
-        {currentTab === 'staff' && (
-          <StaffPage
-            initialParams={navigationParams}
-            onClearParams={() => setNavigationParams(null)}
-          />
-        )}
-        {currentTab === 'attendance' && (
-          <AttendancePage
-            initialParams={navigationParams}
-            onClearParams={() => setNavigationParams(null)}
-          />
-        )}
-        {currentTab === 'leads' && (
-          <LeadsPage
-            initialParams={navigationParams}
-            onClearParams={() => setNavigationParams(null)}
-          />
-        )}
-        {currentTab === 'prices' && <PriceListPage />}
-        {currentTab === 'secondhand' && (
-          <SecondHandPage
-            initialParams={navigationParams}
-            onClearParams={() => setNavigationParams(null)}
-          />
-        )}
-        {currentTab === 'payroll' && (
-          <PayrollPage
-            initialParams={navigationParams}
-            onClearParams={() => setNavigationParams(null)}
-          />
-        )}
-        {currentTab === 'reports' && <ReportsPage />}
-        {currentTab === 'notifications' && (
-          <NotificationsPage onNavigate={handleNavigateWithParams} />
-        )}
-        {currentTab === 'audit' && <AuditLogsPage />}
-        {currentTab === 'settings' && <SettingsPage />}
-        {currentTab === 'profile' && <ProfilePage />}
-      </Suspense>
+      {currentTab === 'overview' && <OverviewPage onNavigate={handleTabChange} />}
+      {currentTab === 'staff' && (
+        <StaffPage
+          initialParams={navigationParams}
+          onClearParams={() => setNavigationParams(null)}
+        />
+      )}
+      {currentTab === 'attendance' && (
+        <AttendancePage
+          initialParams={navigationParams}
+          onClearParams={() => setNavigationParams(null)}
+        />
+      )}
+      {currentTab === 'leads' && (
+        <LeadsPage
+          initialParams={navigationParams}
+          onClearParams={() => setNavigationParams(null)}
+        />
+      )}
+      {currentTab === 'prices' && <PriceListPage />}
+      {currentTab === 'secondhand' && (
+        <SecondHandPage
+          initialParams={navigationParams}
+          onClearParams={() => setNavigationParams(null)}
+        />
+      )}
+      {currentTab === 'payroll' && (
+        <PayrollPage
+          initialParams={navigationParams}
+          onClearParams={() => setNavigationParams(null)}
+        />
+      )}
+      {currentTab === 'reports' && <ReportsPage />}
+      {currentTab === 'notifications' && (
+        <NotificationsPage onNavigate={handleNavigateWithParams} />
+      )}
+      {currentTab === 'audit' && <AuditLogsPage />}
+      {currentTab === 'settings' && <SettingsPage />}
+      {currentTab === 'profile' && <ProfilePage />}
     </DashboardLayout>
   );
 };

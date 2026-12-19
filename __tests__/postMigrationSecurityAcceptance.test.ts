@@ -18,6 +18,10 @@ jest.mock('../src/services/firebase', () => ({
 
 import { StaffProvisioningService } from '../src/services/staffProvisioningService';
 import { StorageService } from '../src/services/storageService';
+import { FirestoreSyncService, FIRESTORE_COLLECTIONS } from '../src/services/firestoreSync';
+import { SecondHandService } from '../src/services/secondHandService';
+import { LeadService } from '../src/services/leadService';
+import FirebaseService from '../src/services/firebase';
 
 function seedDoc(col: string, id: string, data: any) {
   if (!mockDatabase[col]) mockDatabase[col] = {};
@@ -79,7 +83,7 @@ describe('POST-MIGRATION SECURITY & FUNCTIONAL ACCEPTANCE AUDIT', () => {
         docs,
       };
     });
-    firebaseMock.createUserWithEmailAndPassword.mockImplementation(async (_auth: any, email: string, _password: string) => {
+    firebaseMock.createUserWithEmailAndPassword.mockImplementation(async (_auth: any, email: string, password: string) => {
       if (mockUsersAuth.has(email)) {
         const err: any = new Error('The email address is already in use by another account.');
         err.code = 'auth/email-already-in-use';

@@ -23,110 +23,42 @@ import { Select } from '../components/common/Select';
 import { EmptyState } from '../components/common/EmptyState';
 import { ExportDropdown } from '../components/common/ExportDropdown';
 import { TablePagination } from '../components/common/TablePagination';
-import { DateFilterBar } from '../components/common/DateFilterBar';
-import { DEFAULT_PAGE_SIZE, paginateItems } from '../utils/pagination';
-import {
-  DateFilterState,
-  DEFAULT_DATE_FILTER_STATE,
-  formatDateTimeIST,
-  getISTTimestampRangeBounds,
-  matchesDateFilter,
-} from '../utils/dateUtils';
-import { useToast } from '../context/ToastContext';
 import { AdminAuditEntry } from '../types';
-import type { QueryDocumentSnapshot } from 'firebase/firestore';
 
 export const AuditLogsPage: React.FC = () => {
-  const { showError } = useToast();
-  const cachedLogs = ApiService.getStaleCache<AdminAuditEntry[]>('audit_logs_300');
-  const hasCachedLogs = Boolean(cachedLogs);
-
-  const [logs, setLogs] = useState<AdminAuditEntry[]>(() => cachedLogs ?? []);
-  const [loading, setLoading] = useState(!hasCachedLogs);
+  const [logs, setLogs] = useState<AdminAuditEntry[]>([]);
+  const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [selectedAction, setSelectedAction] = useState('all');
-  const [dateFilter, setDateFilter] = useState<DateFilterState>(DEFAULT_DATE_FILTER_STATE);
+  const [dateFilter, setDateFilter] = useState<'all' | 'today' | '7days' | '30days'>('all');
   const [selectedLog, setSelectedLog] = useState<AdminAuditEntry | null>(null);
-  const [lastDoc, setLastDoc] = useState<QueryDocumentSnapshot | null>(null);
-  const [hasMore, setHasMore] = useState(false);
-  const [loadingMore, setLoadingMore] = useState(false);
 
   // Pagination
   const [currentPage, setCurrentPage] = useState(1);
-  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
+  const [pageSize, setPageSize] = useState(15);
 
-  const loadLogs = async (activeFilter: DateFilterState = dateFilter) => {
-    if (activeFilter.mode === 'all' && !hasCachedLogs) setLoading(true);
-    if (activeFilter.mode !== 'all') setLoading(true);
+  const loadLogs = async () => {
+    setLoading(true);
     try {
-      if (activeFilter.mode !== 'all') {
-        const bounds = getISTTimestampRangeBounds(activeFilter);
-        if (!bounds.valid) {
-          setLogs([]);
-          setLastDoc(null);
-          setHasMore(false);
-          return;
-        }
-        const res = await ApiService.getAdminAuditLogsByRange({
-          startIso: bounds.startIso,
-          endIsoExclusive: bounds.endIsoExclusive,
-          pageSize: 200,
-        });
-        setLogs(res.logs);
-        setLastDoc(res.lastDoc);
-        setHasMore(res.hasMore);
-      } else {
-        const res = await ApiService.getAdminAuditLogsByRange({ pageSize: 200 });
-        setLogs(res.logs);
-        setLastDoc(res.lastDoc);
-        setHasMore(res.hasMore);
-      }
+      const data = await ApiService.getAdminAuditLogs(300);
+      setLogs(data);
     } catch (err) {
       console.warn('Audit logs load error:', err);
-      // Fallback to standard cached fetch if range query fails
-      try {
-        const data = await ApiService.getAdminAuditLogs(300);
-        setLogs(data);
-        setHasMore(false);
-      } catch (fallbackErr) {
-        showError(fallbackErr, 'Unable to load security audit logs. Please try again.');
-      }
     } finally {
       setLoading(false);
     }
   };
 
-  const handleLoadMore = async () => {
-    if (!hasMore || !lastDoc || loadingMore) return;
-    setLoadingMore(true);
-    try {
-      const bounds = getISTTimestampRangeBounds(dateFilter);
-      const res = await ApiService.getAdminAuditLogsByRange({
-        startIso: bounds.startIso,
-        endIsoExclusive: bounds.endIsoExclusive,
-        pageSize: 200,
-        cursor: lastDoc,
-      });
-      setLogs(prev => {
-        const seen = new Set(prev.map(item => item.id));
-        const next = res.logs.filter(item => !seen.has(item.id));
-        return [...prev, ...next];
-      });
-      setLastDoc(res.lastDoc);
-      setHasMore(res.hasMore);
-    } catch (err) {
-      showError(err, 'Unable to load older audit logs.');
-    } finally {
-      setLoadingMore(false);
-    }
-  };
-
   useEffect(() => {
-    loadLogs(dateFilter);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dateFilter]);
+    loadLogs();
+  }, []);
 
   const filtered = useMemo(() => {
+    const now = new Date();
+    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const sevenDaysAgo = now.getTime() - 7 * 24 * 60 * 60 * 1000;
+    const thirtyDaysAgo = now.getTime() - 30 * 24 * 60 * 60 * 1000;
+
     return logs.filter(item => {
       const q = search.toLowerCase().trim();
       const matchSearch =
@@ -138,7 +70,16 @@ export const AuditLogsPage: React.FC = () => {
         item.details?.toLowerCase().includes(q);
 
       const matchAction = selectedAction === 'all' || item.actionType === selectedAction;
-      const matchDate = matchesDateFilter(item.timestamp, dateFilter);
+
+      let matchDate = true;
+      const itemTime = new Date(item.timestamp).getTime();
+      if (dateFilter === 'today') {
+        matchDate = itemTime >= todayStart;
+      } else if (dateFilter === '7days') {
+        matchDate = itemTime >= sevenDaysAgo;
+      } else if (dateFilter === '30days') {
+        matchDate = itemTime >= thirtyDaysAgo;
+      }
 
       return matchSearch && matchAction && matchDate;
     });
@@ -149,14 +90,15 @@ export const AuditLogsPage: React.FC = () => {
     setCurrentPage(1);
   }, [search, selectedAction, dateFilter, pageSize]);
 
-  const paginatedLogs = useMemo(
-    () => paginateItems(filtered, currentPage, pageSize),
-    [filtered, currentPage, pageSize]
-  );
+  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const paginatedLogs = useMemo(() => {
+    const start = (currentPage - 1) * pageSize;
+    return filtered.slice(start, start + pageSize);
+  }, [filtered, currentPage, pageSize]);
 
   const exportData = useMemo(() => {
     return filtered.map(l => ({
-      Timestamp: formatDateTimeIST(l.timestamp),
+      Timestamp: new Date(l.timestamp).toLocaleString('en-IN'),
       Admin_Actor: l.adminName,
       Admin_ID: l.adminId,
       Action_Type: l.actionType,
@@ -203,9 +145,9 @@ export const AuditLogsPage: React.FC = () => {
           />
         }
       >
-        <div className="space-y-3 pt-2">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pt-2">
           {/* Search & Action Filter */}
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 flex-1">
             <div className="w-full sm:w-72">
               <Input
                 placeholder="Search actor, action, target..."
@@ -236,18 +178,26 @@ export const AuditLogsPage: React.FC = () => {
             </div>
           </div>
 
-          {/* IST Date Filters */}
-          <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
-            <DateFilterBar
-              label="Audit Period"
-              value={dateFilter}
-              onChange={setDateFilter}
-              presets={['all', 'today', 'yesterday', 'week', 'month', 'last_7_days', 'last_30_days']}
-              allowCustomRange
-              showReset
-              compact
-              allDatesHint="Showing audit logs across all dates (IST)"
-            />
+          {/* Quick Date Filters */}
+          <div className="inline-flex rounded-xl p-1 bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700/60 self-start sm:self-auto shrink-0">
+            {[
+              { id: 'all' as const, label: 'All' },
+              { id: 'today' as const, label: 'Today' },
+              { id: '7days' as const, label: 'Last 7 Days' },
+              { id: '30days' as const, label: 'Last 30 Days' },
+            ].map(tab => (
+              <button
+                key={tab.id}
+                onClick={() => setDateFilter(tab.id)}
+                className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-all ${
+                  dateFilter === tab.id
+                    ? 'bg-white dark:bg-[#194D9C] text-slate-900 dark:text-white shadow-sm'
+                    : 'text-slate-600 dark:text-[#94A3B8] hover:text-slate-900 dark:hover:text-[#E8EEF8]'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
           </div>
         </div>
       </Card>
@@ -263,20 +213,20 @@ export const AuditLogsPage: React.FC = () => {
           <EmptyState
             title="No Audit Logs Found"
             description={
-              search || selectedAction !== 'all' || dateFilter.mode !== 'all'
+              search || selectedAction !== 'all' || dateFilter !== 'all'
                 ? 'No administrative logs match your current filter criteria.'
                 : 'All administrative actions across staff, leads, payroll, and price catalog are recorded here automatically.'
             }
             icon={ShieldAlert}
             action={
-              (search || selectedAction !== 'all' || dateFilter.mode !== 'all') ? (
+              (search || selectedAction !== 'all' || dateFilter !== 'all') ? (
                 <Button
                   variant="outline"
                   size="sm"
                   onClick={() => {
                     setSearch('');
                     setSelectedAction('all');
-                    setDateFilter(DEFAULT_DATE_FILTER_STATE);
+                    setDateFilter('all');
                   }}
                 >
                   Clear Filters
@@ -305,7 +255,13 @@ export const AuditLogsPage: React.FC = () => {
                       className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors"
                     >
                       <td className="py-3.5 px-4 text-slate-600 dark:text-slate-300 font-mono text-[11px] whitespace-nowrap">
-                        {formatDateTimeIST(l.timestamp)}
+                        {new Date(l.timestamp).toLocaleString('en-IN', {
+                          day: '2-digit',
+                          month: 'short',
+                          year: 'numeric',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}
                       </td>
                       <td className="py-3.5 px-4">
                         <span className="font-bold text-slate-900 dark:text-white block">
@@ -352,23 +308,8 @@ export const AuditLogsPage: React.FC = () => {
                 pageSize={pageSize}
                 totalItems={filtered.length}
                 onPageChange={setCurrentPage}
-                onPageSizeChange={size => {
-                  setPageSize(size);
-                  setCurrentPage(1);
-                }}
+                onPageSizeChange={setPageSize}
               />
-              {hasMore && (
-                <div className="px-4 pb-3 flex justify-center">
-                  <Button
-                    variant="outline"
-                    size="xs"
-                    loading={loadingMore}
-                    onClick={handleLoadMore}
-                  >
-                    Load Older Audit Logs
-                  </Button>
-                </div>
-              )}
             </div>
           </div>
         )}
@@ -389,7 +330,10 @@ export const AuditLogsPage: React.FC = () => {
                   Timestamp
                 </span>
                 <p className="font-mono font-bold text-slate-900 dark:text-white mt-1">
-                  {formatDateTimeIST(selectedLog.timestamp)}
+                  {new Date(selectedLog.timestamp).toLocaleString('en-IN', {
+                    dateStyle: 'full',
+                    timeStyle: 'medium',
+                  })}
                 </p>
               </div>
               <div className="p-3.5 bg-slate-50 dark:bg-slate-800/60 rounded-xl border border-slate-100 dark:border-slate-800">

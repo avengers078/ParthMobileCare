@@ -48,8 +48,9 @@ describe('AuthContext & RootNavigator Auth State Hardening', () => {
       return null;
     };
 
+    let renderer: any;
     await ReactTestRenderer.act(async () => {
-      ReactTestRenderer.create(
+      renderer = ReactTestRenderer.create(
         <AuthProvider>
           <TestConsumer />
         </AuthProvider>
@@ -108,10 +109,6 @@ describe('AuthContext & RootNavigator Auth State Hardening', () => {
     expect(tree).not.toContain('HomeTab');
     expect(tree).not.toContain('LeadsTab');
 
-    await ReactTestRenderer.act(async () => {
-      renderer.unmount();
-    });
-
     jest.useRealTimers();
   });
 
@@ -145,10 +142,6 @@ describe('AuthContext & RootNavigator Auth State Hardening', () => {
     const tree = JSON.stringify(renderer.toJSON());
     expect(tree).toContain('Sign In to Account');
     expect(tree).toContain('staff@parthmobile.com');
-
-    await ReactTestRenderer.act(async () => {
-      renderer.unmount();
-    });
   });
 });
 

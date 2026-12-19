@@ -1,4 +1,5 @@
 import { StaffProvisioningService } from '../src/services/staffProvisioningService';
+import FirebaseService from '../src/services/firebase';
 
 const mockCallable = jest.fn();
 

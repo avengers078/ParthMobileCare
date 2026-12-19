@@ -52,7 +52,7 @@ import { DeviceSecurityService } from '../src/services/deviceSecurityService';
 import { DeviceBindingService } from '../src/services/deviceBindingService';
 import { AttendanceService } from '../src/services/attendanceService';
 import { StorageService } from '../src/services/storageService';
-import { User, ShopConfig, FaceVerificationToken } from '../src/types';
+import { User, ShopConfig, DeviceChangeRequest, FaceVerificationToken } from '../src/types';
 
 describe('Phase 1: Secure Device Registration & Binding', () => {
   const mockShopConfig: ShopConfig = {
@@ -80,7 +80,6 @@ describe('Phase 1: Secure Device Registration & Binding', () => {
     similarityScore: 0.95,
     livenessScore: 0.98,
     challengesCompleted: ['CENTER_FACE'],
-    facePhotoStoragePath: 'attendance_face_photos/staff_test_101/punch_in_test.jpg',
     signature: 'mock_face_token_signature',
   };
 
@@ -92,7 +91,6 @@ describe('Phase 1: Secure Device Registration & Binding', () => {
     role: 'staff',
     designation: 'Sales Executive',
     joinedDate: '2026-01-01',
-    branchId: 'branch_1',
     basicSalary: 22000,
     monthlyTarget: 250000,
     isActive: true,
@@ -104,21 +102,6 @@ describe('Phase 1: Secure Device Registration & Binding', () => {
     mockKeychainStore.clear();
     StorageService.clearMemoryCache();
     await AsyncStorage.clear();
-    const { FirestoreSyncService } = require('../src/services/firestoreSync');
-    jest.spyOn(FirestoreSyncService, 'fetchBranches').mockResolvedValue([
-      {
-        id: 'branch_1',
-        branchName: 'Main Branch',
-        completeAddress: 'Shop 4',
-        city: 'Surat',
-        state: 'Gujarat',
-        pinCode: '395001',
-        latitude: mockShopConfig.latitude,
-        longitude: mockShopConfig.longitude,
-        allowedRadiusMeters: mockShopConfig.allowedRadiusMeters,
-        isActive: true,
-      },
-    ]);
     await DeviceSecurityService.resetLocalDeviceCredentials();
     await StorageService.saveFaceTemplate({
       id: 'tmpl_staff_test_101',
@@ -262,6 +245,7 @@ describe('Phase 1: Secure Device Registration & Binding', () => {
       });
 
       // Provide shop coordinates within 10m
+      const validCoords = { latitude: 21.1702, longitude: 72.8311, accuracy: 5 };
       const status = await DeviceBindingService.checkDeviceStatus(staff);
       expect(status.canPunch).toBe(true);
       expect(status.status).toBe('APPROVED');

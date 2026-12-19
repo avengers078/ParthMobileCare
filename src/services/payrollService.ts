@@ -1,7 +1,8 @@
 import { StorageService } from './storageService';
 import { StaffPerformanceService } from './staffPerformanceService';
 import { AuditService } from './auditService';
-import { SalarySlip, User } from '../types';
+import { SalarySlip, User, ShopConfig } from '../types';
+import { DEFAULT_SHOP_CONFIG } from '../constants';
 import { getTodayDateString } from '../utils/format';
 import * as XLSX from 'xlsx';
 import { NativeModules, Platform, Share } from 'react-native';
@@ -131,10 +132,11 @@ export class PayrollService {
    */
   static async exportPayrollToExcel(
     monthKey: string,
-    _adminUser: User
+    adminUser: User
   ): Promise<{ success: boolean; filePath?: string; error?: string }> {
     try {
       const summary = await this.getMonthlyPayroll(monthKey);
+      const shopConfig = (await StorageService.getShopConfig()) || DEFAULT_SHOP_CONFIG;
 
       const wb = XLSX.utils.book_new();
 
@@ -205,7 +207,7 @@ export class PayrollService {
    */
   static async exportPayrollToCsv(
     monthKey: string,
-    _adminUser: User
+    adminUser: User
   ): Promise<{ success: boolean; filePath?: string; error?: string }> {
     try {
       const summary = await this.getMonthlyPayroll(monthKey);

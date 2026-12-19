@@ -2,7 +2,6 @@ import * as XLSX from 'xlsx';
 import Papa from 'papaparse';
 import { MobilePriceItem, PriceHistoryItem } from '../types';
 import { StorageService } from './storageService';
-import { getTodayDateString } from '../utils/format';
 
 export interface ImportValidationResult {
   validItems: MobilePriceItem[];
@@ -389,7 +388,7 @@ export class ExcelService {
       // Check ramStorage combined column (e.g. "8GB / 128GB" or "8/128")
       if (normalized.ramStorage) {
         const rawRS = String(normalized.ramStorage).trim();
-        const parts = rawRS.split(/[/+\s,]+/);
+        const parts = rawRS.split(/[\/+\s,]+/);
         if (parts.length >= 2) {
           if (!ram) ram = this.normalizeVariant(parts[0]);
           if (!storage) storage = this.normalizeVariant(parts[1]);
@@ -398,11 +397,11 @@ export class ExcelService {
 
       // Auto-extract RAM/Storage from model name (e.g. "8/128" or "8+128") if missing
       if (!ram || !storage) {
-        const variantMatch = model.match(/\b(\d+)\s*(?:gb)?\s*[/+\s]\s*(\d+)\s*(?:gb)?\b/i);
+        const variantMatch = model.match(/\b(\d+)\s*(?:gb)?\s*[\/+\s]\s*(\d+)\s*(?:gb)?\b/i);
         if (variantMatch) {
           if (!ram) ram = `${variantMatch[1]}GB`;
           if (!storage) storage = `${variantMatch[2]}GB`;
-          model = model.replace(/\s*\(\s*\d+\s*(?:gb)?\s*[/+\s]\s*\d+\s*(?:gb)?\s*\)/i, '').trim();
+          model = model.replace(/\s*\(\s*\d+\s*(?:gb)?\s*[\/+\s]\s*\d+\s*(?:gb)?\s*\)/i, '').trim();
         }
       }
 
@@ -434,7 +433,7 @@ export class ExcelService {
         const history: PriceHistoryItem[] = [...(existing.priceHistory || [])];
         if (existing.purchasePrice !== purchasePrice || existing.sellingPrice !== sellingPrice) {
           history.unshift({
-            date: getTodayDateString(),
+            date: new Date().toISOString().split('T')[0],
             purchasePrice: existing.purchasePrice,
             sellingPrice: existing.sellingPrice,
             updatedBy: 'Bulk Excel Import',

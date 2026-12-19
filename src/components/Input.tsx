@@ -67,9 +67,6 @@ const InputComponent = React.forwardRef<any, InputProps>(({
           ref={ref}
           placeholderTextColor={colors.textMuted}
           style={[styles.input, { color: colors.text }, style]}
-          autoComplete="off"
-          importantForAutofill="no"
-          textContentType="none"
           accessibilityLabel={props.accessibilityLabel || label || props.placeholder}
           accessibilityState={{ disabled: props.editable === false }}
           accessibilityHint={error ? `Error: ${error}` : props.accessibilityHint}

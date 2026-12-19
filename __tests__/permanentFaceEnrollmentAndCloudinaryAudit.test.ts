@@ -12,6 +12,7 @@ import { FaceRecognitionService } from '../src/services/faceRecognitionService';
 import { StorageService } from '../src/services/storageService';
 import { CloudinaryService } from '../src/services/cloudinaryService';
 import { AttendanceService } from '../src/services/attendanceService';
+import { DeviceBindingService } from '../src/services/deviceBindingService';
 import { User, ShopConfig, AttendanceRecord } from '../src/types';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
@@ -52,7 +53,6 @@ describe('PARTH MOBILE CARE — PERMANENT FACE ENROLLMENT & CLOUDINARY STORAGE A
     role: 'staff',
     designation: 'Senior Technician',
     joinedDate: '2026-10-15',
-    branchId: 'branch_1',
     basicSalary: 25000,
     monthlyTarget: 300000,
     isActive: true,
@@ -70,21 +70,6 @@ describe('PARTH MOBILE CARE — PERMANENT FACE ENROLLMENT & CLOUDINARY STORAGE A
     jest.clearAllMocks();
     StorageService.clearMemoryCache();
     await AsyncStorage.clear();
-    const { FirestoreSyncService } = require('../src/services/firestoreSync');
-    jest.spyOn(FirestoreSyncService, 'fetchBranches').mockResolvedValue([
-      {
-        id: 'branch_1',
-        branchName: 'Main Branch',
-        completeAddress: 'Shop 4',
-        city: 'Surat',
-        state: 'Gujarat',
-        pinCode: '395001',
-        latitude: mockShopConfig.latitude,
-        longitude: mockShopConfig.longitude,
-        allowedRadiusMeters: mockShopConfig.allowedRadiusMeters,
-        isActive: true,
-      },
-    ]);
   });
 
   describe('1. Five Canonical Biometric Enrollment Lifecycle States', () => {
@@ -291,16 +276,13 @@ describe('PARTH MOBILE CARE — PERMANENT FACE ENROLLMENT & CLOUDINARY STORAGE A
       const matchScore = 0.94;
       const livenessScore = 0.91;
 
-      const token = {
-        ...FaceRecognitionService.generateVerificationToken(
-          CHETAN_UID,
-          'punch_in',
-          matchScore,
-          livenessScore,
-          ['ON_DEVICE_FACE_MATCH', 'ACTIVE_LIVENESS_CHALLENGE']
-        ),
-        facePhotoStoragePath: `attendance_face_photos/${CHETAN_UID}/punch_in_test.jpg`,
-      };
+      const token = FaceRecognitionService.generateVerificationToken(
+        CHETAN_UID,
+        'punch_in',
+        matchScore,
+        livenessScore,
+        ['ON_DEVICE_FACE_MATCH', 'ACTIVE_LIVENESS_CHALLENGE']
+      );
 
       expect(token.userId).toBe(CHETAN_UID);
       expect(token.action).toBe('punch_in');
@@ -344,16 +326,13 @@ describe('PARTH MOBILE CARE — PERMANENT FACE ENROLLMENT & CLOUDINARY STORAGE A
       await StorageService.saveAttendanceRecord(existingRecord);
 
       // Token for Punch Out
-      const token = {
-        ...FaceRecognitionService.generateVerificationToken(
-          CHETAN_UID,
-          'punch_out',
-          0.92,
-          0.88,
-          ['ON_DEVICE_FACE_MATCH', 'ACTIVE_LIVENESS_CHALLENGE']
-        ),
-        facePhotoStoragePath: `attendance_face_photos/${CHETAN_UID}/punch_out_test.jpg`,
-      };
+      const token = FaceRecognitionService.generateVerificationToken(
+        CHETAN_UID,
+        'punch_out',
+        0.92,
+        0.88,
+        ['ON_DEVICE_FACE_MATCH', 'ACTIVE_LIVENESS_CHALLENGE']
+      );
 
       const punchOutResult = await AttendanceService.punchOut(
         approvedChetanUser,

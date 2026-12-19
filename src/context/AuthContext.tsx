@@ -1,5 +1,4 @@
 import React, { createContext, useContext, useEffect, useRef, useState, useCallback, useMemo } from 'react';
-import { AppState } from 'react-native';
 import {
   EmailAuthProvider,
   onAuthStateChanged,
@@ -13,10 +12,8 @@ import {
 import { doc, getDoc, onSnapshot } from 'firebase/firestore';
 import { User, UserRole, AuthStatus, StaffRegistrationDraft } from '../types';
 import FirebaseService from '../services/firebase';
-import { FirestoreSyncService } from '../services/firestoreSync';
+import { FirestoreSyncService, FIRESTORE_COLLECTIONS } from '../services/firestoreSync';
 import { StorageService } from '../services/storageService';
-import { NotificationService } from '../services/notificationService';
-import { getTodayDateString } from '../utils/format';
 
 interface AuthContextType {
   currentUser: User | null;
@@ -78,9 +75,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const refreshUsers = useCallback(async () => {
+  const refreshUsers = async () => {
     if (currentUser) setAllUsers([currentUser]);
-  }, [currentUser]);
+  };
 
   const acceptAuthUser = async (authUser: FirebaseUser | null) => {
     cleanupProfileListener();
@@ -228,11 +225,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     // Reload fresh Firebase Auth user status to get latest emailVerified state
     try {
       await authUser.reload();
-    } catch (reloadErr: any) {
-      if (__DEV__) {
-        console.warn('[AuthContext] Auth user reload failed (using cached state):', reloadErr?.code || reloadErr?.message);
-      }
-    }
+    } catch (_) {}
 
     const authInstanceUser = FirebaseService.getAuth().currentUser;
     const freshAuthUser = (authInstanceUser?.uid === authUser.uid ? authInstanceUser : authUser) || authUser;
@@ -275,7 +268,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         phone: draft?.phone || '',
         role: 'staff',
         designation: draft?.designation || 'Staff',
-        joinedDate: getTodayDateString(),
+        joinedDate: new Date().toISOString().split('T')[0],
         basicSalary: 0,
         monthlyTarget: 0,
         isActive: false,
@@ -298,7 +291,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       phone: draft?.phone || '',
       role: 'staff',
       designation: draft?.designation || 'Staff',
-      joinedDate: getTodayDateString(),
+      joinedDate: new Date().toISOString().split('T')[0],
       basicSalary: 0,
       monthlyTarget: 0,
       isActive: false,
@@ -314,7 +307,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const attachProfileListener = (uid: string) => {
     try {
-      cleanupProfileListener();
       const userDocRef = doc(FirebaseService.getFirestore(), 'users', uid);
       profileUnsubscribeRef.current = onSnapshot(
         userDocRef,
@@ -460,7 +452,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return () => {
       clearTimeout(timeoutId);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
@@ -472,34 +463,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, [setupAuthSubscription]);
 
-  const currentUserRef = useRef<User | null>(currentUser);
-  currentUserRef.current = currentUser;
-
-  // Refresh auth token and sync cloud data when app returns from background
-  useEffect(() => {
-    if (!currentUser?.id || authStatus !== 'approved_staff') return;
-    if (!AppState || typeof AppState.addEventListener !== 'function') return;
-    const subscription = AppState.addEventListener('change', (nextState) => {
-      if (nextState === 'active') {
-        const authUser = FirebaseService.getAuth()?.currentUser;
-        if (authUser) {
-          authUser.getIdToken(false).catch(() => {});
-        }
-        if (currentUserRef.current) {
-          FirestoreSyncService.pullAllCloudToLocal(currentUserRef.current).catch((e) =>
-            console.warn('[AuthContext] Resume sync warning:', e)
-          );
-        }
-      }
-    });
-    return () => subscription?.remove?.();
-  }, [currentUser?.id, authStatus]);
-
   const retryAuth = useCallback(() => {
     setupAuthSubscription();
   }, [setupAuthSubscription]);
 
-  const login = useCallback(async (email: string, pass: string): Promise<{ success: boolean; message: string }> => {
+  const login = async (email: string, pass: string): Promise<{ success: boolean; message: string }> => {
     const cleanEmail = email.trim().toLowerCase();
     if (!cleanEmail || !pass) return { success: false, message: 'Enter your Firebase account email and password.' };
 
@@ -518,39 +486,27 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           : error?.message || 'Firebase sign in failed.';
       return { success: false, message };
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  };
 
-  const logout = useCallback(async () => {
+  const logout = async () => {
     cleanupProfileListener();
-    await NotificationService.unregisterDeviceToken(currentUserRef.current?.id).catch(() => {});
     await signOut(FirebaseService.getAuth()).catch(() => {});
     await StorageService.clearSensitiveUserData();
     setCurrentUser(null);
     setAllUsers([]);
     setAuthStatus('unauthenticated');
     setAuthError(null);
-  }, []);
+  };
 
-  const updateUserProfile = useCallback(async (updated: Partial<User>) => {
+  const updateUserProfile = async (updated: Partial<User>) => {
     if (!currentUser) return;
-    const nowIso = new Date().toISOString();
-    const allowedSelfKeys: Array<keyof User> = ['name', 'phone', 'avatarUrl', 'currentAddress'];
-    const remotePatch: Record<string, any> = { updatedAt: nowIso };
-    for (const key of allowedSelfKeys) {
-      if (updated[key] !== undefined && updated[key] !== null) {
-        remotePatch[key] = updated[key];
-      }
-    }
-
-    const modified: User = { ...currentUser, ...updated, updatedAt: nowIso, id: currentUser.id };
-    await StorageService.saveUser(modified, false);
-    await FirestoreSyncService.syncDocument('users', currentUser.id, remotePatch);
+    const modified: User = { ...currentUser, ...updated, id: currentUser.id };
+    await StorageService.saveUser(modified);
     setCurrentUser(modified);
     await refreshUsers();
-  }, [currentUser, refreshUsers]);
+  };
 
-  const changePassword = useCallback(async (oldPass: string, newPass: string): Promise<{ success: boolean; message: string }> => {
+  const changePassword = async (oldPass: string, newPass: string): Promise<{ success: boolean; message: string }> => {
     const auth = FirebaseService.getAuth();
     const user = auth.currentUser;
     if (!user || !user.email) return { success: false, message: 'No active session.' };
@@ -562,15 +518,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } catch (error: any) {
       return { success: false, message: error?.message || 'Failed to update password.' };
     }
-  }, []);
+  };
 
-  const sendPasswordReset = useCallback(async (email: string): Promise<void> => {
+  const sendPasswordReset = async (email: string): Promise<void> => {
     const cleanEmail = email.trim().toLowerCase();
     if (!cleanEmail) throw new Error('Please enter a valid email address.');
     await sendPasswordResetEmail(FirebaseService.getAuth(), cleanEmail);
-  }, []);
+  };
 
-  const saveRegistrationProgress = useCallback(async (draft: Partial<StaffRegistrationDraft>): Promise<void> => {
+  const saveRegistrationProgress = async (draft: Partial<StaffRegistrationDraft>): Promise<void> => {
     const auth = FirebaseService.getAuth();
     const current = (await StorageService.getStaffRegistrationDraft()) || {
       uid: auth.currentUser?.uid || '',
@@ -585,14 +541,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const updated: StaffRegistrationDraft = { ...current, ...draft };
     await StorageService.saveStaffRegistrationDraft(updated);
     setRegistrationDraft(updated);
-  }, []);
+  };
 
-  const clearRegistrationProgress = useCallback(async (): Promise<void> => {
+  const clearRegistrationProgress = async (): Promise<void> => {
     await StorageService.clearStaffRegistrationDraft();
     setRegistrationDraft(null);
-  }, []);
+  };
 
-  const checkEmailVerification = useCallback(async (): Promise<{ verified: boolean; user?: FirebaseUser }> => {
+  const checkEmailVerification = async (): Promise<{ verified: boolean; user?: FirebaseUser }> => {
     const auth = FirebaseService.getAuth();
     if (!auth.currentUser) return { verified: false };
     await auth.currentUser.reload();
@@ -603,10 +559,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return { verified: true, user: freshUser };
     }
     return { verified: false, user: freshUser };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  };
 
-  const restartRegistration = useCallback(async (): Promise<void> => {
+  const restartRegistration = async (): Promise<void> => {
     cleanupProfileListener();
     await signOut(FirebaseService.getAuth()).catch(() => {});
     await StorageService.clearStaffRegistrationDraft();
@@ -615,9 +570,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setAllUsers([]);
     setAuthStatus('unauthenticated');
     setAuthError(null);
-  }, []);
+  };
 
-  const onRegistrationSubmitted = useCallback(async (staffProfile: User): Promise<void> => {
+  const onRegistrationSubmitted = async (staffProfile: User): Promise<void> => {
     cleanupProfileListener();
     setCurrentUser(staffProfile);
     setAllUsers([staffProfile]);
@@ -628,8 +583,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setAuthError(null);
     setIsLoading(false);
     attachProfileListener(staffProfile.id);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  };
 
   const value: AuthContextType = useMemo(
     () => ({

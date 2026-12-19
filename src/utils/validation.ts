@@ -14,21 +14,6 @@ export function sanitizeMobileNumber(value: string): string {
 }
 
 /**
- * Normalizes typed or pasted Indian mobile numbers (including +91 / 91 / leading 0)
- * into at most 10 numeric digits without corrupting pasted numbers.
- */
-export function normalizeMobileInput(value: string): string {
-  const digits = value.replace(/[^0-9]/g, '');
-  if (digits.length === 12 && digits.startsWith('91')) {
-    return digits.slice(2);
-  }
-  if (digits.length === 11 && digits.startsWith('0')) {
-    return digits.slice(1);
-  }
-  return digits.slice(0, 10);
-}
-
-/**
  * Real-time mobile number validation while typing (onChangeText) or blur.
  * - If clean length is exactly 10 digits: valid (returns '')
  * - If clean length is > 0 and < 10 digits: invalid (returns 'Enter a valid 10-digit mobile number.')

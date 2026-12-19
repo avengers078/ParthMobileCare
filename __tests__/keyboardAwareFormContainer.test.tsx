@@ -182,6 +182,10 @@ describe('KeyboardAwareFormContainer Unit Tests', () => {
 
   it('renders centered registration stepper with equal circle dimensions and equal lines', () => {
     const isStep1Active = true;
+    const isLine1Active = false;
+    const isStep2Active = false;
+    const isLine2Active = false;
+    const isStep3Active = false;
 
     let renderer: any;
     act(() => {

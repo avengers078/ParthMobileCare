@@ -17,11 +17,11 @@ import {
   StatusBadge,
   Input,
   PrimaryButton,
+  Button,
   ModalCard,
   SectionHeader,
   EmptyState,
   AppIcon,
-  CalendarDatePickerField,
 } from '../components';
 import { CheckCircle2, Check } from 'lucide-react-native';
 import { SalarySlip } from '../types';
@@ -30,7 +30,7 @@ import { StorageService } from '../services/storageService';
 import { PdfService } from '../services/pdfService';
 import { DEFAULT_SHOP_CONFIG } from '../constants';
 import { formatCurrency, getTodayDateString } from '../utils/format';
-import { RADIUS, SPACING } from '../theme';
+import { RADIUS, SPACING, TYPOGRAPHY } from '../theme';
 
 interface PayrollScreenProps {
   navigation: any;
@@ -93,13 +93,12 @@ export const PayrollScreen: React.FC<PayrollScreenProps> = ({ navigation }) => {
 
   useEffect(() => {
     loadPayroll();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedMonthKey]);
 
   const handlePrevMonth = () => {
     const [year, month] = selectedMonthKey.split('-').map(Number);
     const date = new Date(year, month - 2, 1);
-    const newKey = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+    const newKey = date.toISOString().substring(0, 7);
     setSelectedMonthKey(newKey);
   };
 
@@ -424,11 +423,10 @@ export const PayrollScreen: React.FC<PayrollScreenProps> = ({ navigation }) => {
             </Text>
           </View>
 
-          <CalendarDatePickerField
-            label="Payment Date *"
+          <Input
+            label="Payment Date (YYYY-MM-DD) *"
             value={paymentDate}
-            onChange={(iso) => setPaymentDate(iso)}
-            testID="payroll-payment-date-picker"
+            onChangeText={setPaymentDate}
           />
 
           <Text style={[styles.formLabel, { color: colors.textSecondary }]}>Payment Method *</Text>

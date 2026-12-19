@@ -13,6 +13,7 @@ import { useAuth } from '../context/AuthContext';
 import {
   ModalCard,
   StatusBadge,
+  AppIcon,
   FilterChip,
   EmptyState,
 } from '../components';
@@ -28,7 +29,7 @@ import { StorageService } from '../services/storageService';
 import { StaffPerformanceService } from '../services/staffPerformanceService';
 import { AuditService } from '../services/auditService';
 import { formatCurrency, getTodayDateString } from '../utils/format';
-import { RADIUS, SPACING } from '../theme';
+import { RADIUS, SPACING, TYPOGRAPHY } from '../theme';
 
 interface StaffDetailModalProps {
   visible: boolean;
@@ -51,9 +52,10 @@ export const StaffDetailModal: React.FC<StaffDetailModalProps> = ({
   onSetTarget,
   onFaceRegister,
   onResendInvite,
+  onToggleStatus,
 }) => {
   const { colors, isDark } = useTheme();
-  useAuth();
+  const { currentUser, isAdmin } = useAuth();
 
   const [activeTab, setActiveTab] = useState<DetailTab>('overview');
   const [isLoading, setIsLoading] = useState(false);
@@ -69,7 +71,6 @@ export const StaffDetailModal: React.FC<StaffDetailModalProps> = ({
     if (visible && staff) {
       loadStaffSubData();
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible, staff]);
 
   const loadStaffSubData = async () => {

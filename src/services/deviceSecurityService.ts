@@ -70,7 +70,7 @@ export class DeviceSecurityService {
           accessible: Keychain.ACCESSIBLE.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
           securityLevel: Keychain.SECURITY_LEVEL.SECURE_HARDWARE,
         });
-      } catch {
+      } catch (hardwareErr) {
         // Graceful fallback for devices or emulators without hardware TEE for generic passwords
         try {
           await Keychain.setGenericPassword('installation_id', newId, {

@@ -106,10 +106,9 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({ vi
       await safeEnrollLocal(staff.id, samples.current);
       const isEnrolledByAdmin = currentUserId !== staff.id;
       const isAlreadyApproved = staff.faceEnrollmentStatus === 'approved' || staff.hasFaceRegistered === true;
-      const isSelfRecovery = !isEnrolledByAdmin && isAlreadyApproved;
       const initialApproval: FaceApprovalStatus = isEnrolledByAdmin
         ? 'approved'
-        : (isSelfRecovery ? 'recovery_unsubmitted' : 'pending');
+        : (isAlreadyApproved ? 'pending_recovery' : 'pending');
 
       const saved = await FaceRecognitionService.registerOnDeviceFaceTemplate({
         userId: staff.id,
@@ -128,27 +127,7 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({ vi
         throw new Error('Immediate read-back validation failed. Biometric face template was not persisted.');
       }
 
-      if (isSelfRecovery) {
-        const { DeviceBindingService } = require('../services/deviceBindingService');
-        const reqRes = await DeviceBindingService.submitFaceRecoveryRequest(staff);
-        if (!reqRes.success) {
-          setExistingTemplate(verifiedTemplate);
-          setError(reqRes.message || 'Could not submit Face Recovery request to Administrator. Please retry.');
-          setStep('completed');
-          isCapturingRef.current = false;
-          setBusy(false);
-          return;
-        }
-        const pendingTemplate: FaceTemplate = {
-          ...verifiedTemplate,
-          approvalStatus: 'pending_recovery',
-        };
-        await StorageService.saveFaceTemplate(pendingTemplate);
-        setExistingTemplate(pendingTemplate);
-      } else {
-        setExistingTemplate(verifiedTemplate);
-      }
-
+      setExistingTemplate(verifiedTemplate);
       setStep('completed');
       onSuccess();
     } catch (reason) {
@@ -222,50 +201,10 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({ vi
             </View>
           ) : step === 'completed' && existingTemplate ? (
             <View style={styles.content}>
-              {existingTemplate.approvalStatus === 'recovery_unsubmitted' ? (
-                <>
-                  <ShieldAlert size={42} color={colors.danger} />
-                  <Text style={[styles.heading, { color: colors.danger }]}>Face Recovery Not Submitted</Text>
-                  <Text style={[styles.hint, { color: colors.textSecondary }]}>
-                    Your face sample is saved safely on this phone, but sending the request to Administrator failed:
-                  </Text>
-                  {error ? <Text style={[styles.error, { color: colors.danger }]}>{error}</Text> : null}
-                  <TouchableOpacity
-                    style={[styles.primaryButton, { backgroundColor: colors.primary }]}
-                    disabled={busy}
-                    onPress={async () => {
-                      setBusy(true);
-                      setError('');
-                      try {
-                        const { DeviceBindingService } = require('../services/deviceBindingService');
-                        const reqRes = await DeviceBindingService.submitFaceRecoveryRequest(staff);
-                        if (!reqRes.success) {
-                          setError(reqRes.message || 'Could not submit Face Recovery request.');
-                          return;
-                        }
-                        const pendingTemplate: FaceTemplate = {
-                          ...existingTemplate,
-                          approvalStatus: 'pending_recovery',
-                        };
-                        await StorageService.saveFaceTemplate(pendingTemplate);
-                        setExistingTemplate(pendingTemplate);
-                        onSuccess();
-                      } finally {
-                        setBusy(false);
-                      }
-                    }}
-                  >
-                    <Text style={styles.primaryText}>{busy ? 'Submitting...' : 'Retry Submitting Request'}</Text>
-                  </TouchableOpacity>
-                </>
-              ) : existingTemplate.approvalStatus === 'pending' || existingTemplate.approvalStatus === 'pending_recovery' ? (
+              {existingTemplate.approvalStatus === 'pending' ? (
                 <>
                   <Clock size={42} color={colors.warning} />
-                  <Text style={[styles.heading, { color: colors.text }]}>
-                    {existingTemplate.approvalStatus === 'pending_recovery'
-                      ? 'Face Recovery Pending Approval'
-                      : 'Enrollment Pending Approval'}
-                  </Text>
+                  <Text style={[styles.heading, { color: colors.text }]}>Enrollment Pending Approval</Text>
                   <Text style={[styles.hint, { color: colors.textSecondary }]}>{staff.name}'s biometric face enrollment has been captured from {existingTemplate.sampleCount || 3} live samples.</Text>
                   <Text style={[styles.hint, { color: colors.textSecondary }]}>An administrator must approve this enrollment before face-based punch in/out is enabled.</Text>
                 </>

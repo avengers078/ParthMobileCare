@@ -16,7 +16,7 @@ import {
   CameraOptions,
   ImageLibraryOptions,
 } from 'react-native-image-picker';
-import { Camera, Image as ImageIcon, X, RefreshCw, Plus } from 'lucide-react-native';
+import { Camera, Image as ImageIcon, X, RefreshCw, Plus, CheckCircle2 } from 'lucide-react-native';
 import { useTheme } from '../context/ThemeContext';
 import { CloudinaryService } from '../services/cloudinaryService';
 import { RADIUS, SPACING } from '../theme';
@@ -26,15 +26,9 @@ interface MultiDeviceInspectionCaptureProps {
   onChange: (photos: string[]) => void;
   brand?: string;
   maxPhotos?: number;
-  title?: string;
-  subtitle?: string;
-  slotLabels?: string[];
-  folder?: 'leads' | 'devices' | 'avatars' | 'general' | 'kyc';
-  tags?: string[];
-  independentSlots?: boolean;
 }
 
-const DEFAULT_SLOT_LABELS = ['Front View', 'Back Panel', 'Display / Screen', 'Ports & Edges'];
+const SLOT_LABELS = ['Front View', 'Back Panel', 'Display / Screen', 'Ports & Edges'];
 const MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024; // 10MB
 
 export const MultiDeviceInspectionCapture: React.FC<MultiDeviceInspectionCaptureProps> = ({
@@ -42,16 +36,10 @@ export const MultiDeviceInspectionCapture: React.FC<MultiDeviceInspectionCapture
   onChange,
   brand = 'Device',
   maxPhotos = 4,
-  title = 'Device Inspection Photos',
-  subtitle = 'Capture all 4 angles: Front, Back, Screen, Ports & Edges',
-  slotLabels = DEFAULT_SLOT_LABELS,
-  folder = 'devices',
-  tags,
-  independentSlots = false,
 }) => {
   const { colors, isDark } = useTheme();
   const [uploadingIndex, setUploadingIndex] = useState<number | null>(null);
-  const [, setReplacingIndex] = useState<number | null>(null);
+  const [replacingIndex, setReplacingIndex] = useState<number | null>(null);
 
   const requestCameraPermission = async (): Promise<boolean> => {
     if (Platform.OS !== 'android') return true;
@@ -149,26 +137,19 @@ export const MultiDeviceInspectionCapture: React.FC<MultiDeviceInspectionCapture
     setUploadingIndex(slotIdx);
 
     try {
-      const uploadTags = tags && tags.length > 0
-        ? [...tags, `slot_${slotIdx + 1}`]
-        : ['device_inspection', brand, `slot_${slotIdx + 1}`];
-
       const uploadRes = await CloudinaryService.uploadImage(uri, {
-        folder,
-        tags: uploadTags,
+        folder: 'devices',
+        tags: ['device_inspection', brand, `slot_${slotIdx + 1}`],
       });
 
       if (uploadRes.success && uploadRes.secureUrl) {
         if (targetIndex === undefined && photos.includes(uploadRes.secureUrl)) {
-          Alert.alert('Duplicate Photo', 'This photo has already been uploaded.');
+          Alert.alert('Duplicate Photo', 'This inspection photo has already been uploaded for another angle.');
           return;
         }
         if (targetIndex !== undefined) {
-          // Set or replace photo at specific slot index
+          // Replace existing photo at index
           const next = [...photos];
-          while (next.length <= targetIndex) {
-            next.push('');
-          }
           next[targetIndex] = uploadRes.secureUrl;
           onChange(next);
         } else {
@@ -176,7 +157,7 @@ export const MultiDeviceInspectionCapture: React.FC<MultiDeviceInspectionCapture
           onChange([...photos, uploadRes.secureUrl]);
         }
       } else {
-        Alert.alert('Upload Failed', uploadRes.error || 'Could not upload photo.');
+        Alert.alert('Upload Failed', uploadRes.error || 'Could not upload inspection photo.');
       }
     } catch (err: any) {
       Alert.alert('Upload Error', err?.message || 'Network error while uploading photo.');
@@ -187,7 +168,6 @@ export const MultiDeviceInspectionCapture: React.FC<MultiDeviceInspectionCapture
   };
 
   const handleLaunchCamera = async (targetIndex?: number) => {
-    if (uploadingIndex !== null) return;
     const hasPermission = await requestCameraPermission();
     if (!hasPermission) return;
 
@@ -226,7 +206,6 @@ export const MultiDeviceInspectionCapture: React.FC<MultiDeviceInspectionCapture
   };
 
   const handleLaunchGallery = async (targetIndex?: number) => {
-    if (uploadingIndex !== null) return;
     const hasPermission = await requestGalleryPermission();
     if (!hasPermission) return;
 
@@ -264,23 +243,16 @@ export const MultiDeviceInspectionCapture: React.FC<MultiDeviceInspectionCapture
   };
 
   const handleRemovePhoto = (index: number) => {
-    const label = slotLabels[index] || `Photo ${index + 1}`;
     Alert.alert(
       'Remove Photo',
-      `Are you sure you want to remove ${label}?`,
+      `Are you sure you want to remove ${SLOT_LABELS[index] || `Photo ${index + 1}`}?`,
       [
         { text: 'Cancel', style: 'cancel' },
         {
           text: 'Remove',
           style: 'destructive',
           onPress: () => {
-            if (independentSlots) {
-              const next = [...photos];
-              next[index] = '';
-              onChange(next);
-            } else {
-              onChange(photos.filter((_, i) => i !== index));
-            }
+            onChange(photos.filter((_, i) => i !== index));
           },
         },
       ]
@@ -288,7 +260,6 @@ export const MultiDeviceInspectionCapture: React.FC<MultiDeviceInspectionCapture
   };
 
   const isUploading = uploadingIndex !== null;
-  const filledCount = photos.filter(Boolean).length;
 
   return (
     <View style={styles.container}>
@@ -296,10 +267,10 @@ export const MultiDeviceInspectionCapture: React.FC<MultiDeviceInspectionCapture
       <View style={styles.headerRow}>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
           <Text style={[styles.title, { color: colors.text }]}>
-            {title}
+            Device Inspection Photos
           </Text>
-          <View style={[styles.counterBadge, { backgroundColor: filledCount === maxPhotos ? '#10B981' : colors.primary }]}>
-            <Text style={styles.counterText}>{filledCount}/{maxPhotos}</Text>
+          <View style={[styles.counterBadge, { backgroundColor: photos.length === maxPhotos ? '#10B981' : colors.primary }]}>
+            <Text style={styles.counterText}>{photos.length}/{maxPhotos}</Text>
           </View>
         </View>
 
@@ -313,20 +284,18 @@ export const MultiDeviceInspectionCapture: React.FC<MultiDeviceInspectionCapture
         )}
       </View>
 
-      {subtitle ? (
-        <Text style={[styles.subHint, { color: colors.textSecondary }]}>
-          {subtitle}
-        </Text>
-      ) : null}
+      <Text style={[styles.subHint, { color: colors.textSecondary }]}>
+        Capture all 4 angles: Front, Back, Screen, Ports & Edges
+      </Text>
 
-      {/* Grid of Photo Slots */}
+      {/* Grid of 4 Photo Slots */}
       <View style={styles.grid}>
         {Array.from({ length: maxPhotos }).map((_, idx) => {
           const photoUrl = photos[idx];
           const isCurrentUploading = uploadingIndex === idx;
-          const slotLabel = slotLabels[idx] || `Photo ${idx + 1}`;
+          const slotLabel = SLOT_LABELS[idx] || `Photo ${idx + 1}`;
           const isSlotActive = Boolean(photoUrl);
-          const isNextSlot = independentSlots ? !photoUrl : (!photoUrl && idx === photos.length);
+          const isNextSlot = !photoUrl && idx === photos.length;
 
           if (isCurrentUploading) {
             return (
@@ -415,7 +384,7 @@ export const MultiDeviceInspectionCapture: React.FC<MultiDeviceInspectionCapture
 
                 <View style={styles.addButtonsRow}>
                   <TouchableOpacity
-                    onPress={() => handleLaunchCamera(independentSlots ? idx : undefined)}
+                    onPress={() => handleLaunchCamera(undefined)}
                     disabled={isUploading}
                     style={[styles.addChoiceBtn, { backgroundColor: colors.primary }]}
                   >
@@ -424,7 +393,7 @@ export const MultiDeviceInspectionCapture: React.FC<MultiDeviceInspectionCapture
                   </TouchableOpacity>
 
                   <TouchableOpacity
-                    onPress={() => handleLaunchGallery(independentSlots ? idx : undefined)}
+                    onPress={() => handleLaunchGallery(undefined)}
                     disabled={isUploading}
                     style={[styles.addChoiceBtn, { backgroundColor: isDark ? '#334155' : '#E2E8F0' }]}
                   >

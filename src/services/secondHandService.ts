@@ -46,7 +46,7 @@ export class SecondHandService {
     await StorageService.addNotification({
       userId: currentUser.id,
       title: 'Second-Hand Mobile Purchased',
-      body: `${newPurchase.brand} ${newPurchase.model} (IMEI: ${newPurchase.imei}) added to store stock`,
+      body: `${newPurchase.brand} ${newPurchase.model} (IMEI: ${newPurchase.imei}) bought for ₹${newPurchase.purchaseAmount}`,
       type: 'purchase',
       relatedId: newPurchase.id,
     });
@@ -100,7 +100,7 @@ export class SecondHandService {
     await StorageService.addNotification({
       userId: currentUser.id,
       title: 'Second-Hand Mobile Sold',
-      body: `${newSale.brand} ${newSale.model} sold for ₹${newSale.sellingAmount}`,
+      body: `${newSale.brand} ${newSale.model} sold for ₹${newSale.sellingAmount} (Profit: ₹${profitAmount})`,
       type: 'sale',
       relatedId: newSale.id,
     });
@@ -147,31 +147,17 @@ export class SecondHandService {
   }
 
   /**
-   * Get overall Buy & Sell report statistics (Admin-only financial totals).
-   * Authorization is derived from the authenticated user record rather than caller parameters.
+   * Get overall Buy & Sell report statistics
    */
   static async getBuySellStats() {
-    const currentUser = await StorageService.getCurrentUser().catch(() => null);
-    const isTrustedAdmin = currentUser?.role === 'admin' && currentUser?.isActive !== false;
     const purchases = await StorageService.getPurchases();
     const sales = await StorageService.getSales();
 
+    const totalPurchasedAmount = purchases.reduce((sum, p) => sum + (p.purchaseAmount || 0), 0);
     const totalSalesAmount = sales.reduce((sum, s) => sum + (s.sellingAmount || 0), 0);
+    const totalProfit = sales.reduce((sum, s) => sum + (s.profitAmount || 0), 0);
     const inStockCount = purchases.filter(p => p.status === 'in_stock').length;
     const soldCount = sales.length;
-
-    if (!isTrustedAdmin) {
-      return {
-        totalPurchasedAmount: null,
-        totalSalesAmount,
-        totalProfit: null,
-        inStockCount,
-        soldCount,
-      };
-    }
-
-    const totalPurchasedAmount = purchases.reduce((sum, p) => sum + (p.purchaseAmount || 0), 0);
-    const totalProfit = sales.reduce((sum, s) => sum + (s.profitAmount || 0), 0);
 
     return {
       totalPurchasedUnits: purchases.length,

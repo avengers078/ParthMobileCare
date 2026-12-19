@@ -32,10 +32,8 @@ import {
 } from '../components';
 import { DeviceBindingModal } from '../components/DeviceBindingModal';
 import { StaffPerformanceService } from '../services/staffPerformanceService';
-import { FirestoreSyncService } from '../services/firestoreSync';
 import { PdfService } from '../services/pdfService';
-import { SalarySlip, SalesTarget, Branch } from '../types';
-import { resolveBranchDetails, formatDobDisplay } from '../utils/staffValidation';
+import { SalarySlip, SalesTarget } from '../types';
 import { RADIUS, SPACING, TYPOGRAPHY, SHADOWS } from '../theme';
 import { formatCurrency, getTodayDateString } from '../utils/format';
 
@@ -142,7 +140,7 @@ const ActionRow: React.FC<ActionRowProps> = ({
 };
 
 export const ProfileScreen: React.FC<{ navigation?: any }> = () => {
-  const { currentUser, logout, sendPasswordReset, updateUserProfile } = useAuth();
+  const { currentUser, role, logout, sendPasswordReset, updateUserProfile } = useAuth();
   const { colors, isDark, toggleTheme } = useTheme();
   const { showSuccess, showError, showConfirm } = useAlert();
   const { config } = useShopConfig();
@@ -199,47 +197,6 @@ export const ProfileScreen: React.FC<{ navigation?: any }> = () => {
   // Active section tab: 'account' | 'performance' (Staff-only app)
   const [activeSection, setActiveSection] = useState<'account' | 'performance'>('account');
   const [keyboardHeight, setKeyboardHeight] = useState(0);
-  const [branches, setBranches] = useState<Branch[]>([]);
-  const [branchesLoading, setBranchesLoading] = useState(true);
-  const [branchesError, setBranchesError] = useState(false);
-
-  useEffect(() => {
-    let active = true;
-    const isAdmin = currentUser?.role === 'admin';
-    const assignedBranchId = currentUser?.branchId;
-    if (!isAdmin && !assignedBranchId) {
-      setBranches([]);
-      setBranchesLoading(false);
-      setBranchesError(false);
-      return () => {
-        active = false;
-      };
-    }
-
-    setBranchesLoading(true);
-    setBranchesError(false);
-    const fetchPromise = isAdmin
-      ? FirestoreSyncService.fetchBranches()
-      : FirestoreSyncService.fetchBranches({ branchId: assignedBranchId });
-    fetchPromise
-      .then(list => {
-        if (active) setBranches(list as Branch[]);
-      })
-      .catch(() => {
-        if (active) setBranchesError(true);
-      })
-      .finally(() => {
-        if (active) setBranchesLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [currentUser?.branchId, currentUser?.role]);
-
-  const branchInfo = useMemo(
-    () => resolveBranchDetails(currentUser?.branchId, branches),
-    [currentUser?.branchId, branches]
-  );
 
   useEffect(() => {
     const showSub = Keyboard.addListener(
@@ -520,20 +477,6 @@ export const ProfileScreen: React.FC<{ navigation?: any }> = () => {
                     isDark={isDark}
                   />
                 ) : null}
-                <InfoRow
-                  icon="calendar"
-                  label="Date of Birth"
-                  value={currentUser?.dateOfBirth ? formatDobDisplay(currentUser.dateOfBirth) : 'Not Provided'}
-                  colors={colors}
-                  isDark={isDark}
-                />
-                <InfoRow
-                  icon="location"
-                  label="Current Residential Address"
-                  value={currentUser?.currentAddress || 'Not Provided'}
-                  colors={colors}
-                  isDark={isDark}
-                />
                 {currentUser?.hasFaceRegistered !== undefined ? (
                   <InfoRow
                     icon="check"
@@ -579,24 +522,9 @@ export const ProfileScreen: React.FC<{ navigation?: any }> = () => {
                   isDark={isDark}
                 />
                 <InfoRow
-                  icon="home"
-                  label="Assigned Branch"
-                  value={
-                    branchesLoading
-                      ? 'Loading branch...'
-                      : branchesError
-                      ? 'Unable to load branch details'
-                      : branchInfo.status === 'inactive'
-                      ? `${branchInfo.branchName} (Inactive)`
-                      : branchInfo.branchName
-                  }
-                  colors={colors}
-                  isDark={isDark}
-                />
-                <InfoRow
                   icon="location"
-                  label="Official Branch Address"
-                  value={branchInfo.formattedAddress || config.shopAddress}
+                  label="Address"
+                  value={config.shopAddress}
                   colors={colors}
                   isDark={isDark}
                 />
@@ -871,25 +799,12 @@ export const ProfileScreen: React.FC<{ navigation?: any }> = () => {
                         +{formatCurrency(salarySlip.salesIncentive)}
                       </Text>
                     </View>
-                    {salarySlip.incentiveBreakdown ? (
-                      <Text style={{ fontSize: 11, color: colors.textMuted, marginTop: -4, marginBottom: 4 }}>
-                        {salarySlip.incentiveBreakdown}
-                      </Text>
-                    ) : null}
                     <View style={styles.salaryItemRow}>
                       <Text style={{ color: colors.textSecondary }}>Attendance Bonus:</Text>
                       <Text style={{ fontWeight: '700', color: colors.accent }}>
                         +{formatCurrency(salarySlip.attendanceBonus)}
                       </Text>
                     </View>
-                    {(salarySlip.additions ?? 0) > 0 ? (
-                      <View style={styles.salaryItemRow}>
-                        <Text style={{ color: colors.textSecondary }}>Additions:</Text>
-                        <Text style={{ fontWeight: '700', color: colors.accent }}>
-                          +{formatCurrency(salarySlip.additions || 0)}
-                        </Text>
-                      </View>
-                    ) : null}
                     <View style={styles.salaryItemRow}>
                       <Text style={{ color: colors.textSecondary }}>Deductions:</Text>
                       <Text style={{ fontWeight: '700', color: colors.danger }}>
@@ -905,16 +820,6 @@ export const ProfileScreen: React.FC<{ navigation?: any }> = () => {
                       </Text>
                       <Text style={{ fontSize: 20, fontWeight: '800', color: colors.primary }}>
                         {formatCurrency(salarySlip.netSalary)}
-                      </Text>
-                    </View>
-                    <View style={[styles.salaryItemRow, { marginTop: 6 }]}>
-                      <Text style={{ fontSize: 12, color: colors.textSecondary }}>Payment Status:</Text>
-                      <Text style={{ fontSize: 12, fontWeight: '700', color: salarySlip.isPaid ? colors.success : colors.warning }}>
-                        {salarySlip.isPaid
-                          ? `PAID${salarySlip.paidDate || salarySlip.paymentDate ? ` (${salarySlip.paidDate || salarySlip.paymentDate})` : ''}`
-                          : salarySlip.status === 'approved'
-                          ? 'APPROVED (PENDING PAYOUT)'
-                          : 'DRAFT / PENDING'}
                       </Text>
                     </View>
                   </View>

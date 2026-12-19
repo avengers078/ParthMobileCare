@@ -17,7 +17,6 @@ import { Modal } from '../components/common/Modal';
 import { Button } from '../components/common/Button';
 import { Input } from '../components/common/Input';
 import { AUTHORIZED_ADMIN_EMAILS } from '../services/firebase';
-import { getFriendlyAdminErrorMessage } from '../utils/errorHandler';
 
 interface LoginAlert {
   id: string;
@@ -88,10 +87,7 @@ export const LoginPage: React.FC = () => {
       setAlert({
         id: `alert-${Date.now()}`,
         type: 'error',
-        message: getFriendlyAdminErrorMessage(err, 'Unable to sign in. Please check your email and password.', {
-          module: 'LoginPage',
-          action: 'signIn',
-        }),
+        message: err?.message || 'Login failed. Please check credentials.',
       });
     } finally {
       setLoading(false);
@@ -133,12 +129,7 @@ export const LoginPage: React.FC = () => {
       });
       setForgotModalOpen(false);
     } catch (err: any) {
-      setResetError(
-        getFriendlyAdminErrorMessage(err, 'We could not send the password reset email. Please try again.', {
-          module: 'LoginPage',
-          action: 'passwordReset',
-        })
-      );
+      setResetError(err?.message || 'Could not send password reset email. Please try again.');
     } finally {
       setResetLoading(false);
     }
@@ -301,7 +292,7 @@ export const LoginPage: React.FC = () => {
       >
         <form onSubmit={handleForgotPassword} className="space-y-4 text-xs">
           <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
-            Enter your registered administrator email address. We will send a secure password reset link to your email.
+            Enter your registered administrator email address. We will dispatch a secure password reset link via Firebase Authentication.
           </p>
 
           {resetError && (

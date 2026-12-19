@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useContext } from 'react';
+import React, { useState, useEffect, useRef, createContext, useContext } from 'react';
 import {
   View,
   Text,
@@ -9,7 +9,9 @@ import {
   StyleProp,
   Keyboard,
   useWindowDimensions,
+  LayoutAnimation,
   BackHandler,
+  TouchableOpacity,
 } from 'react-native';
 import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
 import { useTheme } from '../context/ThemeContext';
@@ -62,14 +64,12 @@ export const KeyboardAwareFormContainer: React.FC<KeyboardAwareFormContainerProp
   autoScrollOnFocus = false,
   onKeyboardChange,
 }) => {
-  const { colors } = useTheme();
+  const { colors, isDark } = useTheme();
   const insets = useContext(SafeAreaInsetsContext) ?? { top: 0, bottom: 0, left: 0, right: 0 };
   const { height: windowHeight } = useWindowDimensions();
 
   const [keyboardHeight, setKeyboardHeight] = useState(0);
   const keyboardHeightRef = useRef<number>(0);
-  const onKeyboardChangeRef = useRef(onKeyboardChange);
-  onKeyboardChangeRef.current = onKeyboardChange;
 
   const cardRef = useRef<any>(null);
   const scrollViewRef = useRef<any>(null);
@@ -79,7 +79,7 @@ export const KeyboardAwareFormContainer: React.FC<KeyboardAwareFormContainerProp
   const scrollViewLayoutRef = useRef<{ height: number }>({ height: 0 });
   const lastFocusedNodeRef = useRef<any>(null);
 
-  const [, setCardMetrics] = useState<{ y: number; height: number }>({ y: 0, height: 0 });
+  const [cardMetrics, setCardMetrics] = useState<{ y: number; height: number }>({ y: 0, height: 0 });
   const cardMetricsRef = useRef<{ y: number; height: number }>({ y: 0, height: 0 });
   const [headerHeight, setHeaderHeight] = useState(0);
 
@@ -92,7 +92,7 @@ export const KeyboardAwareFormContainer: React.FC<KeyboardAwareFormContainerProp
             setCardMetrics({ y, height });
           }
         });
-      } catch {}
+      } catch (_) {}
     }
   };
 
@@ -104,14 +104,14 @@ export const KeyboardAwareFormContainer: React.FC<KeyboardAwareFormContainerProp
       const kh = e.endCoordinates ? e.endCoordinates.height : 260;
       keyboardHeightRef.current = kh;
       setKeyboardHeight(kh);
-      onKeyboardChangeRef.current?.(true, kh);
+      onKeyboardChange?.(true, kh);
       measureCard();
     });
 
     const hideSub = Keyboard.addListener(hideEvent, () => {
       keyboardHeightRef.current = 0;
       setKeyboardHeight(0);
-      onKeyboardChangeRef.current?.(false, 0);
+      onKeyboardChange?.(false, 0);
       measureCard();
     });
 
@@ -228,7 +228,7 @@ export const KeyboardAwareFormContainer: React.FC<KeyboardAwareFormContainerProp
             );
           }
         }
-      } catch {}
+      } catch (_) {}
     }, Platform.OS === 'android' ? 100 : 50);
   };
 

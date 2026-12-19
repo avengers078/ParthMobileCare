@@ -1,3 +1,4 @@
+import * as XLSX from 'xlsx';
 
 jest.mock('../src/services/firebase', () => ({
   __esModule: true,
@@ -19,7 +20,7 @@ import { ReportExportService } from '../src/services/reportExportService';
 import { PayrollService } from '../src/services/payrollService';
 import { AuditService } from '../src/services/auditService';
 import { StorageService } from '../src/services/storageService';
-import { User } from '../src/types';
+import { User, SalarySlip } from '../src/types';
 import { getTodayDateString } from '../src/utils/format';
 import { Share } from 'react-native';
 

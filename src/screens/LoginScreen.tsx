@@ -5,6 +5,7 @@ import {
   StyleSheet,
   TouchableOpacity,
   Dimensions,
+  Platform,
   Image,
 } from 'react-native';
 import { Eye, EyeOff, UserPlus } from 'lucide-react-native';

@@ -3,6 +3,7 @@ import {
   View,
   Text,
   StyleSheet,
+  TouchableOpacity,
   ViewStyle,
   StyleProp,
 } from 'react-native';

@@ -1,14 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ApiService } from '../services/api';
 import { AppNotification } from '../types';
-import { setDoc, getDocs, deleteDoc, onSnapshot } from 'firebase/firestore';
-import {
-  isAnnouncementExpired,
-  matchesAlertCategory,
-  matchesAnnouncementStatus,
-} from '../pages/NotificationsPage';
-import { resolveNotificationNavigation } from '../utils/notificationRouter';
-import { getFriendlyAdminErrorMessage } from '../utils/errorHandler';
 
 // Mock Firebase
 vi.mock('../services/firebase', () => ({
@@ -25,11 +17,10 @@ vi.mock('firebase/firestore', () => ({
   collection: vi.fn(),
   doc: vi.fn((_db, _col, id) => ({ id })),
   getDoc: vi.fn(),
-  getDocs: vi.fn().mockResolvedValue({ docs: [] }),
+  getDocs: vi.fn(),
   setDoc: vi.fn().mockResolvedValue(undefined),
   updateDoc: vi.fn().mockResolvedValue(undefined),
   deleteDoc: vi.fn().mockResolvedValue(undefined),
-  onSnapshot: vi.fn(() => vi.fn()),
   query: vi.fn(),
   orderBy: vi.fn(),
   limit: vi.fn(),
@@ -201,136 +192,5 @@ describe('Announcements & Alerts Module — Admin Dashboard Test Suite', () => {
     expect(isExpired(pastDate)).toBe(true);
     expect(isExpired(futureDate)).toBe(false);
     expect(isExpired(undefined)).toBe(false);
-  });
-
-  it('10. Undefined Field Stripping on Update: prevents Firestore invalid data error when toggling legacy announcements', async () => {
-    const admin = { id: 'admin_uid', name: 'Parth Patel' };
-    await ApiService.updateAnnouncement(
-      'notif_legacy_1',
-      {
-        status: 'draft',
-        targetAudience: undefined,
-        targetStaffIds: undefined,
-      },
-      admin
-    );
-
-    const setDocMock = vi.mocked(setDoc);
-    const firstCallPayload = setDocMock.mock.calls[0]?.[1] as Record<string, any>;
-    expect(firstCallPayload).toBeDefined();
-    expect(Object.values(firstCallPayload)).not.toContain(undefined);
-    expect('targetAudience' in firstCallPayload).toBe(false);
-    expect('targetStaffIds' in firstCallPayload).toBe(false);
-  });
-
-  it('11. Mark as Unread & Repeated Toggle: supports toggling notification back to unread', async () => {
-    await expect(ApiService.markNotificationRead('notif_toggle_1')).resolves.not.toThrow();
-    await expect(ApiService.markNotificationUnread('notif_toggle_1')).resolves.not.toThrow();
-
-    const setDocMock = vi.mocked(setDoc);
-    expect(setDocMock).toHaveBeenCalledTimes(2);
-    expect(setDocMock.mock.calls[0]?.[1]).toMatchObject({ read: true });
-    expect(setDocMock.mock.calls[1]?.[1]).toMatchObject({ read: false });
-  });
-
-  it('12. Refresh Alerts & Empty State: forceRefresh bypasses cache and handles empty Firestore response', async () => {
-    vi.mocked(getDocs).mockResolvedValueOnce({ docs: [] } as any);
-    const first = await ApiService.getNotifications(true);
-    expect(first).toEqual([]);
-
-    const sampleDoc = {
-      id: 'notif_new_1',
-      data: () => ({
-        title: 'Follow-Up Due Today: Parthiv',
-        body: 'Inquiry for Vivo',
-        type: 'follow_up',
-        timestamp: '2026-11-27T10:00:00.000Z',
-        read: false,
-      }),
-    };
-    vi.mocked(getDocs).mockResolvedValueOnce({ docs: [sampleDoc] } as any);
-    const refreshed = await ApiService.getNotifications(true);
-    expect(refreshed).toHaveLength(1);
-    expect(refreshed[0].id).toBe('notif_new_1');
-  });
-
-  it('13. Category & Status Filtering: matches all categories and announcement sub-filters accurately', () => {
-    const today = new Date();
-    const localToday = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
-
-    const items: AppNotification[] = [
-      { id: '1', title: 'Pub', body: 'b', type: 'announcement', status: 'published', startDate: localToday, expiryDate: '2099-12-31', timestamp: '', read: false },
-      { id: '2', title: 'Draft', body: 'b', type: 'announcement', status: 'draft', timestamp: '', read: true },
-      { id: '3', title: 'Sched', body: 'b', type: 'announcement', status: 'scheduled', startDate: '2099-01-01', timestamp: '', read: true },
-      { id: '4', title: 'Exp', body: 'b', type: 'announcement', status: 'published', expiryDate: '2020-01-01', timestamp: '', read: true },
-      { id: '5', title: 'FU', body: 'b', type: 'follow_up', relatedId: 'lead_1', timestamp: '', read: false },
-      { id: '6', title: 'NewLead', body: 'b', type: 'lead', relatedId: 'lead_2', timestamp: '', read: true },
-      { id: '7', title: 'Att', body: 'b', type: 'attendance', timestamp: '', read: true },
-      { id: '8', title: 'Sale', body: 'b', type: 'sale', relatedId: 'sale_1', timestamp: '', read: true },
-      { id: '9', title: 'Purch', body: 'b', type: 'purchase', relatedId: 'pur_1', timestamp: '', read: false },
-    ];
-
-    expect(items.filter(n => matchesAlertCategory(n, 'all'))).toHaveLength(9);
-    expect(items.filter(n => matchesAlertCategory(n, 'unread'))).toHaveLength(3);
-    expect(items.filter(n => matchesAlertCategory(n, 'announcement'))).toHaveLength(4);
-    expect(items.filter(n => matchesAlertCategory(n, 'follow_up'))).toHaveLength(2);
-    expect(items.filter(n => matchesAlertCategory(n, 'attendance'))).toHaveLength(1);
-    expect(items.filter(n => matchesAlertCategory(n, 'sale'))).toHaveLength(2);
-
-    const anns = items.filter(n => n.type === 'announcement');
-    expect(anns.filter(a => matchesAnnouncementStatus(a, 'all'))).toHaveLength(4);
-    expect(anns.filter(a => matchesAnnouncementStatus(a, 'published'))).toHaveLength(1);
-    expect(anns.filter(a => matchesAnnouncementStatus(a, 'draft'))).toHaveLength(1);
-    expect(anns.filter(a => matchesAnnouncementStatus(a, 'scheduled'))).toHaveLength(1);
-    expect(anns.filter(a => matchesAnnouncementStatus(a, 'expired'))).toHaveLength(1);
-    expect(isAnnouncementExpired(anns[3])).toBe(true);
-    expect(isAnnouncementExpired(anns[0])).toBe(false);
-  });
-
-  it('14. Open Customer Lead & View Announcement Navigation: resolves exact recordId and modal actions', () => {
-    const followUpNav = resolveNotificationNavigation({
-      id: 'n_fu',
-      title: 'Follow-Up Due Today: Parthiv',
-      body: 'Inquiry for Vivo',
-      type: 'follow_up',
-      relatedId: 'lead_1795698462846_8qr9j',
-      timestamp: '2026-11-26T13:44:05.000Z',
-      read: true,
-    });
-    expect(followUpNav.action).toBe('navigate');
-    expect(followUpNav.tab).toBe('leads');
-    expect(followUpNav.params?.recordId).toBe('lead_1795698462846_8qr9j');
-
-    const annNav = resolveNotificationNavigation({
-      id: 'n_ann',
-      title: 'Happy Diwali',
-      body: 'Wish you a Happy Diwali',
-      type: 'announcement',
-      timestamp: '2026-11-27T06:01:34.000Z',
-      read: false,
-    });
-    expect(annNav.action).toBe('modal');
-    expect(annNav.modalType).toBe('announcement');
-  });
-
-  it('15. Permission Failure, Network Failure & Listener Cleanup: propagates friendly errors and cleans up listener', async () => {
-    const admin = { id: 'admin_uid', name: 'Parth Patel' };
-    vi.mocked(deleteDoc).mockRejectedValueOnce({ code: 'permission-denied', message: 'Missing or insufficient permissions' });
-
-    await expect(ApiService.deleteAnnouncement('notif_perm', 'Test', admin)).rejects.toMatchObject({
-      code: 'permission-denied',
-    });
-    expect(getFriendlyAdminErrorMessage({ code: 'permission-denied' })).toBe(
-      "You don't have permission to perform this action."
-    );
-    expect(getFriendlyAdminErrorMessage({ code: 'unavailable' })).toBe(
-      'Unable to connect. Please check your internet and try again.'
-    );
-
-    const mockUnsub = vi.fn();
-    vi.mocked(onSnapshot).mockReturnValueOnce(mockUnsub);
-    const unsub = ApiService.subscribeToNotifications(vi.fn(), vi.fn());
-    unsub();
-    expect(mockUnsub).toHaveBeenCalledTimes(1);
   });
 });

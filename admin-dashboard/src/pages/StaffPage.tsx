@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Users,
   UserPlus,
@@ -23,7 +23,6 @@ import {
   Check,
   X,
   ScanFace,
-  ChevronDown,
 } from 'lucide-react';
 import { ApiService } from '../services/api';
 import { CloudinaryService } from '../services/cloudinaryService';
@@ -41,23 +40,9 @@ import {
   Card,
   ExportDropdown,
   TablePagination,
-  RefreshButton,
-  ISTDateInput,
 } from '../components/common';
-import { User, Branch, UserRole, StaffInvitation, DeviceChangeRequest, AttendanceRecord, CustomerLead, SalarySlip } from '../types';
+import { User, UserRole, StaffInvitation, DeviceChangeRequest, AttendanceRecord, CustomerLead, SalarySlip } from '../types';
 import { NavigationParams } from '../utils/notificationRouter';
-import { getFriendlyAdminErrorMessage } from '../utils/errorHandler';
-import { DEFAULT_PAGE_SIZE, paginateItems } from '../utils/pagination';
-import { formatDateIST, formatDateTimeIST, getISTDateString } from '../utils/dateUtils';
-import {
-  validateFullName,
-  normalizeIndianMobile,
-  isDuplicateStaffMobile,
-  validateCurrentAddress,
-  validateDateOfBirth,
-  validateBranchAssignment,
-  resolveBranchDetails,
-} from '../utils/staffValidation';
 
 interface StaffPageProps {
   initialParams?: NavigationParams | null;
@@ -67,25 +52,16 @@ interface StaffPageProps {
 export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearParams }) => {
   const { currentUser, sendPasswordReset } = useAuth();
   const { showSuccess, showError } = useToast();
-  const cachedUsers = ApiService.getStaleCache<User[]>('users');
-  const cachedInvitations = ApiService.getStaleCache<StaffInvitation[]>('invitations');
-  const cachedDeviceRequests = ApiService.getStaleCache<DeviceChangeRequest[]>('device_requests');
-  const hasCachedStaff = Boolean(cachedUsers && cachedInvitations && cachedDeviceRequests);
-
-  const [users, setUsers] = useState<User[]>(() => cachedUsers ?? []);
-  const [branches, setBranches] = useState<Branch[]>(() => ApiService.getStaleCache<Branch[]>('branches') ?? []);
-  const [invitations, setInvitations] = useState<StaffInvitation[]>(() => cachedInvitations ?? []);
-  const [deviceRequests, setDeviceRequests] = useState<DeviceChangeRequest[]>(() => cachedDeviceRequests ?? []);
+  const [users, setUsers] = useState<User[]>([]);
+  const [invitations, setInvitations] = useState<StaffInvitation[]>([]);
+  const [deviceRequests, setDeviceRequests] = useState<DeviceChangeRequest[]>([]);
   const [activeViewTab, setActiveViewTab] = useState<'directory' | 'registrations' | 'faces' | 'invitations' | 'devices'>('directory');
-  const [loading, setLoading] = useState(!hasCachedStaff);
-  const [refreshing, setRefreshing] = useState(false);
-  const [copiedTokenId, setCopiedTokenId] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [filterRole, setFilterRole] = useState<'all' | 'admin' | 'staff'>('all');
   const [filterStatus, setFilterStatus] = useState<'all' | 'active' | 'inactive'>('all');
-  const [filterBranch, setFilterBranch] = useState<string>('all');
   const [currentPage, setCurrentPage] = useState(1);
-  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
+  const [pageSize, setPageSize] = useState(15);
 
   // Modals
   const [addModalOpen, setAddModalOpen] = useState(false);
@@ -105,7 +81,6 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
   const [viewingPhotoStaff, setViewingPhotoStaff] = useState<User | null>(null);
   const [regSalary, setRegSalary] = useState(20000);
   const [regTarget, setRegTarget] = useState(200000);
-  const [regBranchId, setRegBranchId] = useState('');
   const [rejectTarget, setRejectTarget] = useState<{
     type: 'registration' | 'change' | 'face' | 'staff_registration';
     staffId: string;
@@ -123,39 +98,28 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
     designation: '',
     basicSalary: 20000,
     monthlyTarget: 200000,
-    currentAddress: '',
-    dateOfBirth: '',
-    branchId: '',
   });
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
 
   const loadStaff = async (forceRefresh = false) => {
-    if (forceRefresh && refreshing) return;
-    if (forceRefresh) {
-      setRefreshing(true);
-    } else if (users.length === 0) {
+    if (users.length === 0) {
       setLoading(true);
     }
     try {
       const [u, inv, dcr] = await Promise.all([
-        ApiService.getUsers(forceRefresh),
-        ApiService.getStaffInvitations(forceRefresh),
-        ApiService.getDeviceChangeRequests(forceRefresh),
+        ApiService.getUsers(forceRefresh).catch(() => []),
+        ApiService.getStaffInvitations(forceRefresh).catch(() => []),
+        ApiService.getDeviceChangeRequests(forceRefresh).catch(() => []),
       ]);
       setUsers(u);
       setInvitations(inv);
       setDeviceRequests(dcr);
-      if (forceRefresh) {
-        showSuccess('Staff directory and requests refreshed successfully.');
-      }
     } catch (err) {
       console.warn('Error loading staff & invitations:', err);
-      showError(err, "We couldn't refresh the staff directory. Please try again.");
     } finally {
       setLoading(false);
-      setRefreshing(false);
     }
   };
 
@@ -196,18 +160,10 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
     setApproveRegStaff(staff);
     setRegSalary(staff.basicSalary || 20000);
     setRegTarget(staff.monthlyTarget || 200000);
-    setRegBranchId(staff.branchId || '');
   };
 
   const handleConfirmApproveRegistration = async () => {
     if (!currentUser || !approveRegStaff) return;
-    if (branches.length > 0) {
-      const branchCheck = validateBranchAssignment(regBranchId, branches);
-      if (!branchCheck.valid) {
-        showError(new Error(branchCheck.error), branchCheck.error || 'Please assign an active branch.');
-        return;
-      }
-    }
     try {
       setSubmitting(true);
       await ApiService.approveStaffRegistration(
@@ -215,7 +171,6 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
         {
           basicSalary: Number(regSalary),
           monthlyTarget: Number(regTarget),
-          branchId: regBranchId || undefined,
         },
         {
           id: currentUser.id,
@@ -392,18 +347,10 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
       (err) => console.warn('[StaffPage] Device requests listener fallback:', err)
     );
 
-    // Subscribe to centralized store branches
-    const unsubBranches = ApiService.subscribeToBranches(
-      (liveBranches) => setBranches(liveBranches),
-      (err) => console.warn('[StaffPage] Branches listener fallback:', err)
-    );
-    ApiService.getBranches().then(b => setBranches(b)).catch(() => {});
-
     return () => {
       unsubUsers();
       unsubInvitations();
       unsubRequests();
-      unsubBranches();
     };
   }, []);
 
@@ -464,9 +411,6 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
       designation: 'Sales Executive',
       basicSalary: 20000,
       monthlyTarget: 200000,
-      currentAddress: '',
-      dateOfBirth: '',
-      branchId: '',
     });
     setErrorMsg('');
     setSuccessMsg('');
@@ -478,37 +422,8 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
     setErrorMsg('');
     setSuccessMsg('');
 
-    const nameRes = validateFullName(formData.name);
-    if (!nameRes.valid) {
-      setErrorMsg(nameRes.error || 'Full name is required.');
-      return;
-    }
-    if (!formData.email.trim()) {
-      setErrorMsg('Email address is required.');
-      return;
-    }
-    const phoneRes = normalizeIndianMobile(formData.phone);
-    if (!phoneRes.valid) {
-      setErrorMsg(phoneRes.error || 'Enter a valid 10-digit Indian mobile number.');
-      return;
-    }
-    if (isDuplicateStaffMobile(phoneRes.value, users)) {
-      setErrorMsg('A staff member with this mobile number already exists.');
-      return;
-    }
-    const addrRes = validateCurrentAddress(formData.currentAddress);
-    if (!addrRes.valid) {
-      setErrorMsg(addrRes.error || 'Current residential address is required.');
-      return;
-    }
-    const dobRes = validateDateOfBirth(formData.dateOfBirth);
-    if (!dobRes.valid) {
-      setErrorMsg(dobRes.error || 'Valid Date of Birth is required.');
-      return;
-    }
-    const branchRes = validateBranchAssignment(formData.branchId, branches);
-    if (!branchRes.valid) {
-      setErrorMsg(branchRes.error || 'Please select an active Assigned Branch.');
+    if (!formData.name.trim() || !formData.email.trim() || !formData.phone.trim()) {
+      setErrorMsg('Full name, email, and 10-digit mobile number are required.');
       return;
     }
 
@@ -516,16 +431,13 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
     try {
       const inv = await ApiService.createStaffInvitation(
         {
-          name: nameRes.value,
+          name: formData.name.trim(),
           email: formData.email.trim(),
-          phone: phoneRes.value,
+          phone: formData.phone.trim(),
           role: 'staff',
           designation: formData.designation.trim(),
           basicSalary: Number(formData.basicSalary),
           monthlyTarget: Number(formData.monthlyTarget),
-          currentAddress: addrRes.value,
-          dateOfBirth: dobRes.value,
-          branchId: branchRes.value,
         },
         {
           id: currentUser?.id || 'admin',
@@ -537,13 +449,8 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
       setAddModalOpen(false);
       await loadStaff();
     } catch (err: any) {
-      const friendly = getFriendlyAdminErrorMessage(
-        err,
-        'We could not create the staff invitation. Please try again.',
-        { module: 'StaffPage', action: 'createInvitation' }
-      );
-      setErrorMsg(friendly);
-      showError(err, friendly);
+      setErrorMsg(err?.message || 'Failed to create staff invitation.');
+      showError(err, 'Failed to create staff invitation.');
     } finally {
       setSubmitting(false);
     }
@@ -559,9 +466,6 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
       designation: staff.designation,
       basicSalary: staff.basicSalary || 20000,
       monthlyTarget: staff.monthlyTarget || 200000,
-      currentAddress: staff.currentAddress || '',
-      dateOfBirth: staff.dateOfBirth || '',
-      branchId: staff.branchId || '',
     });
     setErrorMsg('');
     setEditModalOpen(true);
@@ -572,59 +476,17 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
     if (!selectedStaff) return;
     setErrorMsg('');
 
-    const nameRes = validateFullName(formData.name);
-    if (!nameRes.valid) {
-      setErrorMsg(nameRes.error || 'Full name is required.');
-      return;
-    }
-    const phoneRes = normalizeIndianMobile(formData.phone);
-    if (!phoneRes.valid) {
-      setErrorMsg(phoneRes.error || 'Enter a valid 10-digit Indian mobile number.');
-      return;
-    }
-    if (isDuplicateStaffMobile(phoneRes.value, users, selectedStaff.id)) {
-      setErrorMsg('Another staff member already uses this mobile number.');
-      return;
-    }
-    if (formData.currentAddress.trim()) {
-      const addrRes = validateCurrentAddress(formData.currentAddress);
-      if (!addrRes.valid) {
-        setErrorMsg(addrRes.error || 'Invalid current address.');
-        return;
-      }
-    }
-    if (formData.dateOfBirth.trim()) {
-      const dobRes = validateDateOfBirth(formData.dateOfBirth);
-      if (!dobRes.valid) {
-        setErrorMsg(dobRes.error || 'Invalid Date of Birth.');
-        return;
-      }
-    }
-    if (formData.branchId) {
-      const branchRes = validateBranchAssignment(formData.branchId, branches, {
-        allowExistingInactiveId: selectedStaff.branchId,
-      });
-      if (!branchRes.valid) {
-        setErrorMsg(branchRes.error || 'Invalid branch selection.');
-        return;
-      }
-    }
-
     setSubmitting(true);
     try {
       await ApiService.saveUser(
         {
           ...selectedStaff,
-          name: nameRes.value,
-          phone: phoneRes.value,
+          name: formData.name.trim(),
+          phone: formData.phone.trim(),
           role: formData.role,
           designation: formData.designation.trim(),
           basicSalary: Number(formData.basicSalary),
           monthlyTarget: Number(formData.monthlyTarget),
-          currentAddress: formData.currentAddress.trim() || undefined,
-          dateOfBirth: formData.dateOfBirth.trim() || undefined,
-          branchId: formData.branchId || undefined,
-          updatedAt: new Date().toISOString(),
         },
         {
           id: currentUser?.id || 'admin',
@@ -635,13 +497,8 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
       setEditModalOpen(false);
       await loadStaff();
     } catch (err: any) {
-      const friendly = getFriendlyAdminErrorMessage(
-        err,
-        'We could not update the staff profile. Please try again.',
-        { module: 'StaffPage', action: 'updateStaffProfile' }
-      );
-      setErrorMsg(friendly);
-      showError(err, friendly);
+      setErrorMsg(err?.message || 'Failed to update profile.');
+      showError(err, 'Failed to update profile.');
     } finally {
       setSubmitting(false);
     }
@@ -691,18 +548,6 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
     }
   };
 
-  const isFaceRecoveryRequest = (r: DeviceChangeRequest) =>
-    r.requestKind ? r.requestKind === 'face_recovery' : (r.reason || '').startsWith('[Face Recovery]');
-
-  const pendingFaceRecoveryRequests = useMemo(
-    () => deviceRequests.filter(r => r.status === 'pending' && isFaceRecoveryRequest(r)),
-    [deviceRequests]
-  );
-  const pendingDeviceBindingRequests = useMemo(
-    () => deviceRequests.filter(r => r.status === 'pending' && !isFaceRecoveryRequest(r)),
-    [deviceRequests]
-  );
-
   const isFacePending = (u: User) =>
     u.faceEnrollmentStatus === 'pending_approval' ||
     u.faceEnrollmentStatus === 'pending_review' ||
@@ -710,96 +555,72 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
     u.faceEnrollmentStatus === 'pending_recovery' ||
     (Boolean(u.hasFaceRegistered) && !u.faceApprovedAt && u.faceEnrollmentStatus !== 'approved' && u.faceEnrollmentStatus !== 'rejected');
 
-  const pendingFacesCount = useMemo(
-    () => users.filter(isFacePending).length + pendingFaceRecoveryRequests.length,
-    [users, pendingFaceRecoveryRequests.length]
-  );
+  const pendingFacesCount = users.filter(isFacePending).length;
 
-  const filtered = useMemo(() => {
+  const filtered = users.filter(u => {
     const q = search.toLowerCase().trim();
-    return users.filter(u => {
-      const matchSearch =
-        !q ||
-        u.name?.toLowerCase().includes(q) ||
-        u.email?.toLowerCase().includes(q) ||
-        u.phone?.includes(q) ||
-        u.designation?.toLowerCase().includes(q) ||
-        u.id?.toLowerCase().includes(q);
+    const matchSearch =
+      !q ||
+      u.name?.toLowerCase().includes(q) ||
+      u.email?.toLowerCase().includes(q) ||
+      u.phone?.includes(q) ||
+      u.designation?.toLowerCase().includes(q) ||
+      u.id?.toLowerCase().includes(q);
 
-      const matchRole = filterRole === 'all' || u.role === filterRole;
-      const matchStatus =
-        filterStatus === 'all' ||
-        (filterStatus === 'active' && u.isActive !== false) ||
-        (filterStatus === 'inactive' && u.isActive === false);
+    const matchRole = filterRole === 'all' || u.role === filterRole;
+    const matchStatus =
+      filterStatus === 'all' ||
+      (filterStatus === 'active' && u.isActive !== false) ||
+      (filterStatus === 'inactive' && u.isActive === false);
 
-      const matchBranch =
-        filterBranch === 'all' ||
-        (filterBranch === 'unassigned' ? !u.branchId : u.branchId === filterBranch);
+    return matchSearch && matchRole && matchStatus;
+  });
 
-      return matchSearch && matchRole && matchStatus && matchBranch;
-    });
-  }, [users, search, filterRole, filterStatus, filterBranch]);
+  const activeStaffList = filtered.filter(u => u.registrationStatus !== 'pending');
 
-  const activeStaffList = useMemo(
-    () => filtered.filter(u => u.registrationStatus !== 'pending'),
-    [filtered]
+  const paginatedStaffList = activeStaffList.slice(
+    (currentPage - 1) * pageSize,
+    currentPage * pageSize
   );
 
-  useEffect(() => {
-    setCurrentPage(1);
-  }, [search, filterRole, filterStatus, filterBranch]);
-
-  const paginatedStaffList = useMemo(
-    () => paginateItems(activeStaffList, currentPage, pageSize),
-    [activeStaffList, currentPage, pageSize]
-  );
-
-  const staffExportData = useMemo(
-    () =>
-      activeStaffList.map(u => ({
-        Staff_Name: u.name,
-        Email: u.email,
-        Phone: u.phone,
-        Role: u.role,
-        Designation: u.designation || 'Sales Executive',
-        Basic_Salary: u.basicSalary || 20000,
-        Monthly_Target: u.monthlyTarget || 200000,
-        Status: u.isActive !== false ? 'ACTIVE' : 'DEACTIVATED',
-        Device_Model: u.deviceModel || '—',
-        Device_ID: u.deviceId || '—',
-        Device_Binding: u.deviceBindingStatus || '—',
-        Face_Enrollment: u.faceEnrollmentStatus || (u.hasFaceRegistered ? 'approved' : 'unregistered'),
-        Joined_Date: u.joinedDate || '—',
-      })),
-    [activeStaffList]
-  );
+  const staffExportData = activeStaffList.map(u => ({
+    Staff_Name: u.name,
+    Email: u.email,
+    Phone: u.phone,
+    Role: u.role,
+    Designation: u.designation || 'Sales Executive',
+    Basic_Salary: u.basicSalary || 20000,
+    Monthly_Target: u.monthlyTarget || 200000,
+    Status: u.isActive !== false ? 'ACTIVE' : 'DEACTIVATED',
+    Device_Model: u.deviceModel || '—',
+    Device_ID: u.deviceId || '—',
+    Device_Binding: u.deviceBindingStatus || '—',
+    Face_Enrollment: u.faceEnrollmentStatus || (u.hasFaceRegistered ? 'approved' : 'unregistered'),
+    Joined_Date: u.joinedDate || '—',
+  }));
 
   return (
     <div className="space-y-6 min-w-0">
       {/* Header and Controls */}
       <div className="bg-white dark:bg-[#0F192C] p-4 sm:p-5 rounded-2xl border border-slate-200/80 dark:border-[#24344D] shadow-sm space-y-4 min-w-0">
         {/* Row 1: View Sub-Tabs (Scrollable Track) */}
-        <div className="flex items-center gap-1 bg-slate-100 dark:bg-[#0D1729] p-1 rounded-xl border border-transparent dark:border-[#24344D] overflow-x-auto scrollbar-none max-w-full min-w-0">
+        <div className="flex bg-slate-100 dark:bg-[#0D1729] p-1 rounded-xl border border-transparent dark:border-[#24344D] overflow-x-auto scrollbar-none max-w-full min-w-0">
           <button
-            type="button"
-            aria-pressed={activeViewTab === 'directory'}
             onClick={() => setActiveViewTab('directory')}
             className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-all whitespace-nowrap shrink-0 ${
               activeViewTab === 'directory'
-                ? 'bg-brand-500 text-white shadow-sm'
-                : 'text-slate-600 hover:bg-white hover:text-slate-900 dark:text-[#94A3B8] dark:hover:bg-[#1C2A42] dark:hover:text-[#E8EEF8]'
+                ? 'bg-white dark:bg-[#194D9C] text-brand-700 dark:text-white shadow-sm'
+                : 'text-slate-500 hover:text-slate-800 dark:text-[#94A3B8] dark:hover:text-[#E8EEF8]'
             }`}
           >
             Active Staff ({users.filter(u => u.registrationStatus !== 'pending').length})
           </button>
           <button
-            type="button"
-            aria-pressed={activeViewTab === 'registrations'}
             onClick={() => setActiveViewTab('registrations')}
             className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-all flex items-center space-x-1.5 whitespace-nowrap shrink-0 ${
               activeViewTab === 'registrations'
-                ? 'bg-brand-500 text-white shadow-sm'
-                : 'text-slate-600 hover:bg-white hover:text-slate-900 dark:text-[#94A3B8] dark:hover:bg-[#1C2A42] dark:hover:text-[#E8EEF8]'
+                ? 'bg-white dark:bg-[#194D9C] text-brand-700 dark:text-white shadow-sm'
+                : 'text-slate-500 hover:text-slate-800 dark:text-[#94A3B8] dark:hover:text-[#E8EEF8]'
             }`}
           >
             <Users className="w-3.5 h-3.5" />
@@ -811,13 +632,11 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
             )}
           </button>
           <button
-            type="button"
-            aria-pressed={activeViewTab === 'faces'}
             onClick={() => setActiveViewTab('faces')}
             className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-all flex items-center space-x-1.5 whitespace-nowrap shrink-0 ${
               activeViewTab === 'faces'
-                ? 'bg-brand-500 text-white shadow-sm'
-                : 'text-slate-600 hover:bg-white hover:text-slate-900 dark:text-[#94A3B8] dark:hover:bg-[#1C2A42] dark:hover:text-[#E8EEF8]'
+                ? 'bg-white dark:bg-[#194D9C] text-brand-700 dark:text-white shadow-sm'
+                : 'text-slate-500 hover:text-slate-800 dark:text-[#94A3B8] dark:hover:text-[#E8EEF8]'
             }`}
           >
             <ScanFace className="w-3.5 h-3.5" />
@@ -829,32 +648,28 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
             )}
           </button>
           <button
-            type="button"
-            aria-pressed={activeViewTab === 'invitations'}
             onClick={() => setActiveViewTab('invitations')}
             className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-all whitespace-nowrap shrink-0 ${
               activeViewTab === 'invitations'
-                ? 'bg-brand-500 text-white shadow-sm'
-                : 'text-slate-600 hover:bg-white hover:text-slate-900 dark:text-[#94A3B8] dark:hover:bg-[#1C2A42] dark:hover:text-[#E8EEF8]'
+                ? 'bg-white dark:bg-[#194D9C] text-brand-700 dark:text-white shadow-sm'
+                : 'text-slate-500 hover:text-slate-800 dark:text-[#94A3B8] dark:hover:text-[#E8EEF8]'
             }`}
           >
             Pending Invitations ({invitations.filter(i => i.status === 'pending').length})
           </button>
           <button
-            type="button"
-            aria-pressed={activeViewTab === 'devices'}
             onClick={() => setActiveViewTab('devices')}
             className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-all flex items-center space-x-1.5 whitespace-nowrap shrink-0 ${
               activeViewTab === 'devices'
-                ? 'bg-brand-500 text-white shadow-sm'
-                : 'text-slate-600 hover:bg-white hover:text-slate-900 dark:text-[#94A3B8] dark:hover:bg-[#1C2A42] dark:hover:text-[#E8EEF8]'
+                ? 'bg-white dark:bg-[#194D9C] text-brand-700 dark:text-white shadow-sm'
+                : 'text-slate-500 hover:text-slate-800 dark:text-[#94A3B8] dark:hover:text-[#E8EEF8]'
             }`}
           >
             <Smartphone className="w-3.5 h-3.5" />
             <span>Device Binding</span>
-            {pendingDeviceBindingRequests.length > 0 && (
+            {deviceRequests.filter(r => r.status === 'pending').length > 0 && (
               <span className="ml-1 px-1.5 py-0.5 bg-amber-500 text-white rounded-full text-[10px] font-bold">
-                {pendingDeviceBindingRequests.length}
+                {deviceRequests.filter(r => r.status === 'pending').length}
               </span>
             )}
           </button>
@@ -877,34 +692,17 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
 
               {/* Status Filter */}
               {activeViewTab === 'directory' && (
-                <>
-                  <div className="w-full sm:w-36 min-w-0">
-                    <Select
-                      value={filterStatus}
-                      onChange={e => setFilterStatus(e.target.value as any)}
-                      options={[
-                        { value: 'all', label: 'All Statuses' },
-                        { value: 'active', label: 'Active Only' },
-                        { value: 'inactive', label: 'Deactivated' },
-                      ]}
-                    />
-                  </div>
-                  <div className="w-full sm:w-44 min-w-0">
-                    <Select
-                      aria-label="Filter by branch"
-                      value={filterBranch}
-                      onChange={e => setFilterBranch(e.target.value)}
-                      options={[
-                        { value: 'all', label: 'All Branches' },
-                        ...branches.map(b => ({
-                          value: b.id,
-                          label: b.isActive ? b.branchName : `${b.branchName} (Inactive)`,
-                        })),
-                        { value: 'unassigned', label: 'Unassigned (Legacy)' },
-                      ]}
-                    />
-                  </div>
-                </>
+                <div className="w-full sm:w-36 min-w-0">
+                  <Select
+                    value={filterStatus}
+                    onChange={e => setFilterStatus(e.target.value as any)}
+                    options={[
+                      { value: 'all', label: 'All Statuses' },
+                      { value: 'active', label: 'Active Only' },
+                      { value: 'inactive', label: 'Deactivated' },
+                    ]}
+                  />
+                </div>
               )}
             </div>
           ) : (
@@ -1019,7 +817,7 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
                         </div>
                       </td>
                       <td className="py-3 px-4 text-slate-500 text-[11px]">
-                        {applicant.createdAt ? formatDateTimeIST(applicant.createdAt) : formatDateIST(applicant.joinedDate)}
+                        {applicant.createdAt ? new Date(applicant.createdAt).toLocaleString() : applicant.joinedDate || '—'}
                       </td>
                       <td className="py-3 px-4 text-right whitespace-nowrap sticky right-0 bg-white dark:bg-[#0F192C] z-10 shadow-[-6px_0_10px_-4px_rgba(0,0,0,0.08)]">
                         <div className="inline-flex items-center gap-1.5 justify-end">
@@ -1063,17 +861,16 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
                   Staff members awaiting administrator biometric review. Review staff name, email, UID, and bound phone before approving.
                 </p>
               </div>
-              <RefreshButton
-                refreshing={refreshing}
-                onRefresh={() => loadStaff(true)}
-                label="Refresh"
-                variant="secondary"
-                size="sm"
-                title="Refresh Face Enrollments"
-              />
+              <button
+                onClick={() => loadStaff(true)}
+                className="px-2.5 py-1 text-xs bg-slate-100 dark:bg-[#17243A] hover:bg-slate-200 dark:hover:bg-[#1C2A42] text-slate-700 dark:text-[#E8EEF8] rounded-lg flex items-center space-x-1"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Refresh</span>
+              </button>
             </div>
 
-            {users.filter(isFacePending).length === 0 && pendingFaceRecoveryRequests.length === 0 ? (
+            {users.filter(isFacePending).length === 0 ? (
               <div className="p-8 text-center text-xs text-slate-400">
                 <CheckCircle2 className="w-8 h-8 text-emerald-500/50 mx-auto mb-2" />
                 <p className="font-semibold text-slate-600 dark:text-[#E8EEF8]">No Pending Face Enrollments</p>
@@ -1095,75 +892,6 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {pendingFaceRecoveryRequests.map(req => {
-                      const matchedUser = users.find(u => u.id === req.userId);
-                      return (
-                        <tr key={req.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
-                          <td className="py-3 px-4">
-                            <div className="flex items-center space-x-3">
-                              {matchedUser?.avatarUrl ? (
-                                <img
-                                  src={matchedUser.avatarUrl}
-                                  alt={req.userName}
-                                  className="w-11 h-11 rounded-full object-cover border-2 border-amber-500 shadow-sm shrink-0"
-                                />
-                              ) : (
-                                <div className="w-11 h-11 rounded-full bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 flex items-center justify-center text-amber-600 text-xs font-bold shrink-0">
-                                  {req.userName.charAt(0)}
-                                </div>
-                              )}
-                              <div>
-                                <div className="font-bold text-slate-900 dark:text-white">{req.userName}</div>
-                                <div className="text-[11px] text-slate-500 dark:text-slate-400">{req.userEmail}</div>
-                              </div>
-                            </div>
-                          </td>
-                          <td className="py-3 px-4">
-                            <span className="font-mono text-[10px] text-slate-500 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700">
-                              {req.userId}
-                            </span>
-                          </td>
-                          <td className="py-3 px-4 text-slate-600 dark:text-slate-300">
-                            <div className="font-semibold text-[11px]">{req.newDeviceModel || 'Android Device'}</div>
-                            <div className="text-[10px] font-mono text-slate-400">
-                              {req.newDeviceId ? `${req.newDeviceId.substring(0, 16)}...` : '—'}
-                            </div>
-                          </td>
-                          <td className="py-3 px-4">
-                            <Badge variant="warning" size="sm" dot>
-                              FACE RECOVERY PENDING
-                            </Badge>
-                          </td>
-                          <td className="py-3 px-4 text-[11px] text-slate-500">
-                            {formatDateIST(req.createdAt)}
-                          </td>
-                          <td className="py-3 px-4 text-right space-x-1.5 whitespace-nowrap sticky right-0 bg-white dark:bg-[#0F192C] z-10 shadow-[-6px_0_10px_-4px_rgba(0,0,0,0.08)]">
-                            <button
-                              onClick={() => handleApproveDeviceChange(req)}
-                              disabled={submitting}
-                              className="px-2.5 py-1 text-[11px] bg-emerald-50 hover:bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 font-bold rounded-lg border border-emerald-200 dark:border-emerald-800"
-                            >
-                              Approve Face Recovery
-                            </button>
-                            <button
-                              onClick={() => {
-                                setRejectTarget({
-                                  type: 'change',
-                                  requestId: req.id,
-                                  staffId: req.userId,
-                                  staffName: req.userName,
-                                });
-                                setRejectReason('');
-                              }}
-                              disabled={submitting}
-                              className="px-2.5 py-1 text-[11px] bg-rose-50 hover:bg-rose-100 text-rose-600 dark:bg-rose-950/60 dark:text-rose-300 font-semibold rounded-lg"
-                            >
-                              Reject
-                            </button>
-                          </td>
-                        </tr>
-                      );
-                    })}
                     {users.filter(isFacePending).map(staff => (
                       <tr key={staff.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
                         <td className="py-3 px-4">
@@ -1220,8 +948,10 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
                         </td>
                         <td className="py-3 px-4 text-[11px] text-slate-500">
                           {staff.faceRegistrationDate
-                            ? formatDateTimeIST(staff.faceRegistrationDate)
-                            : formatDateIST(staff.joinedDate)}
+                            ? new Date(staff.faceRegistrationDate).toLocaleString()
+                            : staff.joinedDate
+                            ? new Date(staff.joinedDate).toLocaleDateString()
+                            : '—'}
                         </td>
                         <td className="py-3 px-4 text-right space-x-2 whitespace-nowrap sticky right-0 bg-white dark:bg-[#0F192C] z-10 shadow-[-6px_0_10px_-4px_rgba(0,0,0,0.08)]">
                           <button
@@ -1338,7 +1068,7 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
                           <td className="py-3 px-4 text-[10px] text-slate-500">
                             {isApproved && u.faceApprovedAt ? (
                               <div>
-                                <span>Approved {formatDateIST(u.faceApprovedAt)}</span>
+                                <span>Approved {new Date(u.faceApprovedAt).toLocaleDateString()}</span>
                                 {u.faceApprovedBy && (
                                   <div className="text-slate-400">by {u.faceApprovedBy}</div>
                                 )}
@@ -1456,7 +1186,7 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
                         {inv.token}
                       </td>
                       <td className="py-3 px-4 text-[11px] text-slate-500">
-                        {formatDateIST(inv.expiresAt)}
+                        {new Date(inv.expiresAt).toLocaleDateString()}
                       </td>
                       <td className="py-3 px-4">
                         <Badge
@@ -1476,23 +1206,14 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
                         {inv.status === 'pending' && (
                           <>
                             <button
-                              type="button"
                               onClick={() => {
                                 navigator.clipboard.writeText(inv.token);
-                                setCopiedTokenId(inv.token);
-                                showSuccess(`Invitation code for ${inv.name} copied to clipboard.`);
-                                setTimeout(() => {
-                                  setCopiedTokenId(prev => (prev === inv.token ? null : prev));
-                                }, 2000);
+                                setSuccessMsg(`Copied token for ${inv.name} to clipboard!`);
                               }}
-                              className={`px-2 py-1 text-[11px] rounded-lg transition-colors ${
-                                copiedTokenId === inv.token
-                                  ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 font-semibold'
-                                  : 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
-                              }`}
+                              className="px-2 py-1 text-[11px] bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 rounded-lg"
                               title="Copy Token"
                             >
-                              {copiedTokenId === inv.token ? 'Copied!' : 'Copy Code'}
+                              Copy Code
                             </button>
                             <button
                               onClick={() => setRevokeConfirmToken(inv.token)}
@@ -1526,17 +1247,16 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
                   Staff members requesting authorization to bind a new or replacement phone for attendance.
                 </p>
               </div>
-              <RefreshButton
-                refreshing={refreshing}
-                onRefresh={() => loadStaff(true)}
-                label="Refresh"
-                variant="secondary"
-                size="sm"
-                title="Refresh Face Enrollments"
-              />
+              <button
+                onClick={() => loadStaff(true)}
+                className="px-2.5 py-1 text-xs bg-slate-100 dark:bg-[#17243A] hover:bg-slate-200 dark:hover:bg-[#1C2A42] text-slate-700 dark:text-[#E8EEF8] rounded-lg flex items-center space-x-1"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Refresh</span>
+              </button>
             </div>
 
-            {pendingDeviceBindingRequests.length === 0 ? (
+            {deviceRequests.filter(r => r.status === 'pending').length === 0 ? (
               <div className="p-8 text-center text-xs text-slate-400">
                 <CheckCircle2 className="w-8 h-8 text-emerald-500/50 mx-auto mb-2" />
                 <p className="font-semibold text-slate-600 dark:text-[#E8EEF8]">No Pending Device Requests</p>
@@ -1548,7 +1268,6 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
                   <thead className="bg-slate-50 dark:bg-[#0D1729] text-slate-500 dark:text-[#94A3B8] font-semibold border-b border-slate-100 dark:border-[#24344D] uppercase tracking-wider text-[11px]">
                     <tr>
                       <th className="py-3 px-4">Staff Member</th>
-                      <th className="py-3 px-4">Request Type</th>
                       <th className="py-3 px-4">Previous Device</th>
                       <th className="py-3 px-4">New Device</th>
                       <th className="py-3 px-4">Reason Given</th>
@@ -1557,22 +1276,11 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {pendingDeviceBindingRequests.map(req => {
-                      const isFaceRecovery = (req.reason || '').startsWith('[Face Recovery]');
-                      const isInitialBinding = !req.currentDeviceId || (req.reason || '').startsWith('[Initial Device Registration]');
-                      return (
+                    {deviceRequests.filter(r => r.status === 'pending').map(req => (
                       <tr key={req.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
                         <td className="py-3 px-4">
                           <div className="font-bold text-slate-900 dark:text-white">{req.userName}</div>
                           <div className="text-[10px] text-slate-400">{req.userEmail}</div>
-                        </td>
-                        <td className="py-3 px-4">
-                          <Badge
-                            variant={isFaceRecovery ? 'warning' : isInitialBinding ? 'info' : 'neutral'}
-                            size="sm"
-                          >
-                            {isFaceRecovery ? 'Face Recovery' : isInitialBinding ? 'Initial Binding' : 'Device Rebind'}
-                          </Badge>
                         </td>
                         <td className="py-3 px-4 text-slate-600 dark:text-slate-300">
                           <span className="font-medium">{req.currentDeviceModel || 'None'}</span>
@@ -1592,7 +1300,7 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
                           <span className="italic">"{req.reason}"</span>
                         </td>
                         <td className="py-3 px-4 text-[11px] text-slate-500">
-                          {formatDateTimeIST(req.createdAt)}
+                          {new Date(req.createdAt).toLocaleString()}
                         </td>
                         <td className="py-3 px-4 text-right space-x-2 whitespace-nowrap sticky right-0 bg-white dark:bg-[#0F192C] z-10 shadow-[-6px_0_10px_-4px_rgba(0,0,0,0.08)]">
                           <button
@@ -1611,8 +1319,7 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
                           </button>
                         </td>
                       </tr>
-                      );
-                    })}
+                    ))}
                   </tbody>
                 </table>
               </div>
@@ -1685,7 +1392,7 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
                         <td className="py-3 px-4 text-[10px] text-slate-500">
                           {status === 'approved' && u.deviceApprovedAt ? (
                             <div>
-                              <span>Approved {formatDateIST(u.deviceApprovedAt)}</span>
+                              <span>Approved {new Date(u.deviceApprovedAt).toLocaleDateString()}</span>
                               {u.deviceApprovedBy && (
                                 <div className="text-slate-400">by {u.deviceApprovedBy}</div>
                               )}
@@ -1695,7 +1402,7 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
                               {u.deviceRejectionReason}
                             </div>
                           ) : u.deviceRegisteredAt ? (
-                            <div>Registered {formatDateIST(u.deviceRegisteredAt)}</div>
+                            <div>Registered {new Date(u.deviceRegisteredAt).toLocaleDateString()}</div>
                           ) : (
                             '—'
                           )}
@@ -1822,10 +1529,7 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
 
                         {/* Designation */}
                         <td className="py-3.5 px-4 font-medium text-slate-800 dark:text-slate-200">
-                          <div>{staff.designation || 'Sales Executive'}</div>
-                          <div className="text-[10px] text-slate-400 mt-0.5">
-                            Branch: {resolveBranchDetails(staff.branchId, branches).branchName}
-                          </div>
+                          {staff.designation || 'Sales Executive'}
                         </td>
 
                         {/* Role */}
@@ -1923,7 +1627,7 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
           </p>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Full Name <span className="text-rose-500 ml-0.5">*</span></label>
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Full Name *</label>
             <input
               type="text"
               required
@@ -1936,7 +1640,7 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Email Address <span className="text-rose-500 ml-0.5">*</span></label>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Email Address *</label>
               <input
                 type="email"
                 required
@@ -1947,7 +1651,7 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Mobile Number <span className="text-rose-500 ml-0.5">*</span></label>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Mobile Number *</label>
               <input
                 type="text"
                 required
@@ -1980,47 +1684,6 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
                 className="w-full px-3.5 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white"
               />
             </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Date of Birth <span className="text-rose-500 ml-0.5">*</span></label>
-              <ISTDateInput
-                ariaLabel="Date of Birth"
-                max={getISTDateString()}
-                value={formData.dateOfBirth}
-                onChange={iso => setFormData({ ...formData, dateOfBirth: iso })}
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Assigned Branch <span className="text-rose-500 ml-0.5">*</span></label>
-              <select
-                required
-                aria-label="Assigned Branch"
-                value={formData.branchId}
-                onChange={e => setFormData({ ...formData, branchId: e.target.value })}
-                className="w-full px-3.5 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white"
-              >
-                <option value="">Select active branch...</option>
-                {branches.filter(b => b.isActive).map(b => (
-                  <option key={b.id} value={b.id}>
-                    {b.branchName} ({b.city})
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Current Residential Address <span className="text-rose-500 ml-0.5">*</span></label>
-            <textarea
-              required
-              rows={2}
-              value={formData.currentAddress}
-              onChange={e => setFormData({ ...formData, currentAddress: e.target.value })}
-              placeholder="Staff member's current residential address..."
-              className="w-full px-3.5 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white"
-            />
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -2137,11 +1800,6 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
       {/* Edit Staff Modal */}
       <Modal isOpen={editModalOpen} onClose={() => setEditModalOpen(false)} title="Edit Staff Profile">
         <form onSubmit={handleSaveEdit} className="space-y-4">
-          {errorMsg && (
-            <div className="p-3 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs rounded-xl font-medium">
-              {errorMsg}
-            </div>
-          )}
           <div>
             <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Full Name</label>
             <input
@@ -2153,7 +1811,7 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
             />
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Mobile</label>
               <input
@@ -2175,21 +1833,17 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Role</label>
-              <div className="relative">
-                <select
-                  aria-label="Staff role"
-                  value={formData.role}
-                  onChange={e => setFormData({ ...formData, role: e.target.value as UserRole })}
-                  className="w-full appearance-none pl-3.5 pr-9 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-[#194D9C] cursor-pointer"
-                >
-                  <option value="staff">Staff</option>
-                  <option value="admin">Administrator</option>
-                </select>
-                <ChevronDown className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-              </div>
+              <select
+                value={formData.role}
+                onChange={e => setFormData({ ...formData, role: e.target.value as UserRole })}
+                className="w-full px-3.5 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white"
+              >
+                <option value="staff">Staff</option>
+                <option value="admin">Administrator</option>
+              </select>
             </div>
             <div>
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Basic Salary (₹)</label>
@@ -2200,45 +1854,6 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
                 className="w-full px-3.5 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white"
               />
             </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Date of Birth</label>
-              <ISTDateInput
-                ariaLabel="Date of Birth"
-                max={getISTDateString()}
-                value={formData.dateOfBirth}
-                onChange={iso => setFormData({ ...formData, dateOfBirth: iso })}
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Assigned Branch</label>
-              <select
-                aria-label="Assigned Branch"
-                value={formData.branchId}
-                onChange={e => setFormData({ ...formData, branchId: e.target.value })}
-                className="w-full px-3.5 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white"
-              >
-                <option value="">Not Assigned</option>
-                {branches.filter(b => b.isActive || b.id === selectedStaff?.branchId).map(b => (
-                  <option key={b.id} value={b.id}>
-                    {b.branchName}{!b.isActive ? ' (Inactive)' : ''}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Current Residential Address</label>
-            <textarea
-              rows={2}
-              value={formData.currentAddress}
-              onChange={e => setFormData({ ...formData, currentAddress: e.target.value })}
-              placeholder="Staff member's current residential address..."
-              className="w-full px-3.5 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white"
-            />
           </div>
 
           <div className="flex justify-end space-x-3 pt-3">
@@ -2314,31 +1929,6 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
                   <div className="p-3 bg-slate-50 dark:bg-slate-800/60 rounded-xl">
                     <span className="text-[10px] uppercase font-bold text-slate-400">Monthly Sales Target</span>
                     <p className="font-semibold text-slate-800 dark:text-slate-200 mt-0.5">₹{(selectedStaff.monthlyTarget || 200000).toLocaleString('en-IN')}</p>
-                  </div>
-                  <div className="p-3 bg-slate-50 dark:bg-slate-800/60 rounded-xl">
-                    <span className="text-[10px] uppercase font-bold text-slate-400">Date of Birth</span>
-                    <p className="font-semibold text-slate-800 dark:text-slate-200 mt-0.5">{formatDateIST(selectedStaff.dateOfBirth, 'Not Provided')}</p>
-                  </div>
-                  <div className="p-3 bg-slate-50 dark:bg-slate-800/60 rounded-xl">
-                    <span className="text-[10px] uppercase font-bold text-slate-400">Current Residential Address</span>
-                    <p className="font-semibold text-slate-800 dark:text-slate-200 mt-0.5">{selectedStaff.currentAddress || 'Not Provided'}</p>
-                  </div>
-                  <div className="p-3 bg-slate-50 dark:bg-slate-800/60 rounded-xl sm:col-span-2">
-                    <span className="text-[10px] uppercase font-bold text-slate-400">Assigned Store Branch & Official Address</span>
-                    {(() => {
-                      const bInfo = resolveBranchDetails(selectedStaff.branchId, branches);
-                      return (
-                        <div className="mt-0.5">
-                          <p className="font-semibold text-slate-800 dark:text-slate-200">
-                            {bInfo.branchName}
-                            {bInfo.status === 'inactive' ? ' (Inactive Branch)' : ''}
-                          </p>
-                          {bInfo.formattedAddress && (
-                            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">{bInfo.formattedAddress}</p>
-                          )}
-                        </div>
-                      );
-                    })()}
                   </div>
                 </div>
 
@@ -2701,32 +2291,9 @@ export const StaffPage: React.FC<StaffPageProps> = ({ initialParams, onClearPara
                 </div>
                 <div className="text-slate-500 truncate">{approveRegStaff.email} • {approveRegStaff.phone}</div>
                 <div className="text-slate-500">Designation: <span className="font-semibold text-slate-700 dark:text-slate-300">{approveRegStaff.designation || 'Staff'}</span></div>
-                <div className="text-slate-500">DOB: <span className="font-semibold text-slate-700 dark:text-slate-300">{formatDateIST(approveRegStaff.dateOfBirth, 'Not Provided')}</span></div>
-                <div className="text-slate-500">Current Address: <span className="font-semibold text-slate-700 dark:text-slate-300">{approveRegStaff.currentAddress || 'Not Provided'}</span></div>
                 <div className="text-slate-500">Device: <span className="font-semibold text-slate-700 dark:text-slate-300">{approveRegStaff.deviceModel || 'Mobile Device'}</span></div>
               </div>
             </div>
-
-            {branches.length > 0 && (
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Confirm / Assign Active Branch *
-                </label>
-                <select
-                  aria-label="Confirm Assigned Branch"
-                  value={regBranchId}
-                  onChange={e => setRegBranchId(e.target.value)}
-                  className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white"
-                >
-                  <option value="">Select active branch...</option>
-                  {branches.filter(b => b.isActive).map(b => (
-                    <option key={b.id} value={b.id}>
-                      {b.branchName} ({b.city})
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
 
             <p className="text-slate-600 dark:text-slate-400">
               Set the monthly compensation and sales target for this staff member before activating their account.

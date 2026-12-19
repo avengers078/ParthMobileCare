@@ -83,12 +83,10 @@ export const DeviceBindingModal: React.FC<DeviceBindingModalProps> = ({
       if (currentReq !== requestIdRef.current) return;
       setPendingRequest(req);
 
-      if (status.status === 'APPROVED') {
-        setModalState('APPROVED');
-        setPendingRequest(null);
-        onUpdated?.();
-      } else if (req && req.status === 'pending') {
+      if (req && req.status === 'pending') {
         setModalState('PENDING_APPROVAL');
+      } else if (status.status === 'APPROVED') {
+        setModalState('APPROVED');
       } else if (status.status === 'DEVICE_MISMATCH') {
         setModalState('DEVICE_MISMATCH');
       } else if (status.status === 'REJECTED') {
@@ -113,9 +111,9 @@ export const DeviceBindingModal: React.FC<DeviceBindingModalProps> = ({
       setShowPhoneDetails(false);
       loadDeviceInfo();
     }
-    // Reload when modal becomes visible or authoritative binding/device status changes
+    // Only reload when modal becomes visible or user ID changes
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visible, currentUserId, currentUser.deviceId, currentUser.deviceBindingStatus]);
+  }, [visible, currentUserId]);
 
   const handleRegisterDevice = async () => {
     setSubmitting(true);
@@ -234,25 +232,13 @@ export const DeviceBindingModal: React.FC<DeviceBindingModalProps> = ({
                     <Text style={{ fontWeight: '700' }}>Reason: </Text>
                     "{pendingRequest.reason}"
                   </Text>
-                  <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
-                    <TouchableOpacity
-                      style={[styles.cancelReqBtn, { backgroundColor: '#E3F2FD', borderColor: '#90CAF9' }]}
-                      onPress={() => {
-                        loadDeviceInfo();
-                        onUpdated?.();
-                      }}
-                      disabled={submitting}
-                    >
-                      <Text style={[styles.cancelReqBtnText, { color: '#1565C0' }]}>Refresh Status</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={styles.cancelReqBtn}
-                      onPress={handleCancelRequest}
-                      disabled={submitting}
-                    >
-                      <Text style={styles.cancelReqBtnText}>Cancel Request</Text>
-                    </TouchableOpacity>
-                  </View>
+                  <TouchableOpacity
+                    style={styles.cancelReqBtn}
+                    onPress={handleCancelRequest}
+                    disabled={submitting}
+                  >
+                    <Text style={styles.cancelReqBtnText}>Cancel Request</Text>
+                  </TouchableOpacity>
                 </View>
               )}
             </View>

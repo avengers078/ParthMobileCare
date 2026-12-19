@@ -1,5 +1,5 @@
 import { httpsCallable } from 'firebase/functions';
-import { doc, getDoc, setDoc, getDocs, collection, query, where, limit, runTransaction } from 'firebase/firestore';
+import { doc, getDoc, setDoc, getDocs, collection, query, where, limit, updateDoc } from 'firebase/firestore';
 import { sendPasswordResetEmail, createUserWithEmailAndPassword, signInWithEmailAndPassword } from 'firebase/auth';
 import FirebaseService from './firebase';
 import { StorageService } from './storageService';
@@ -274,7 +274,7 @@ export class StaffProvisioningService {
           docData = snap.docs[0].data();
           docId = snap.docs[0].id;
         }
-      } catch {
+      } catch (listErr) {
         // Expected if non-admin has no list permissions on collection
       }
     }
@@ -292,11 +292,7 @@ export class StaffProvisioningService {
       throw new Error(`This invitation has already been ${inv.status}. Please request a new invitation from your store administrator.`);
     }
 
-    const expiryMs =
-      typeof inv.expiresAtTimestamp?.toMillis === 'function'
-        ? inv.expiresAtTimestamp.toMillis()
-        : new Date(inv.expiresAt).getTime();
-    if (!Number.isFinite(expiryMs) || expiryMs < Date.now()) {
+    if (new Date(inv.expiresAt).getTime() < Date.now()) {
       throw new Error('This invitation token has expired. Please ask your administrator to re-issue the invitation.');
     }
 
@@ -357,13 +353,9 @@ export class StaffProvisioningService {
       phone: inv.phone,
       role: 'staff',
       designation: inv.designation || 'Sales Representative',
-      ...(inv.currentAddress ? { currentAddress: inv.currentAddress } : {}),
-      ...(inv.dateOfBirth ? { dateOfBirth: inv.dateOfBirth } : {}),
-      ...(inv.branchId ? { branchId: inv.branchId } : {}),
       basicSalary: 0, // Enforced by Firestore Security Rules: staff cannot set own compensation
       monthlyTarget: 0,
       joinedDate: now.slice(0, 10),
-      updatedAt: now,
       isActive: true,
       hasFaceRegistered: false,
       faceEnrollmentStatus: 'not_enrolled',
@@ -373,38 +365,12 @@ export class StaffProvisioningService {
       invitationToken: inv.token,
     };
 
-    const userRef = doc(firestore, 'users', uid);
-    const invRef = doc(firestore, 'staff_invitations', inv.id);
+    await setDoc(doc(firestore, 'users', uid), staffProfile, { merge: true });
 
-    await runTransaction(firestore, async (tx) => {
-      const liveInvSnap = await tx.get(invRef);
-      if (!liveInvSnap.exists()) {
-        throw new Error('Invitation no longer exists. Please contact your store administrator.');
-      }
-      const liveInv = liveInvSnap.data() as StaffInvitation;
-      if (liveInv.status !== 'pending') {
-        throw new Error(`This invitation has already been ${liveInv.status}.`);
-      }
-      const liveExpiryMs =
-        typeof liveInv.expiresAtTimestamp?.toMillis === 'function'
-          ? liveInv.expiresAtTimestamp.toMillis()
-          : new Date(liveInv.expiresAt).getTime();
-      if (!Number.isFinite(liveExpiryMs) || liveExpiryMs < Date.now()) {
-        throw new Error('This invitation token has expired. Please ask your administrator to re-issue it.');
-      }
-      if (inv.branchId) {
-        const branchSnap = await tx.get(doc(firestore, 'branches', inv.branchId));
-        if (!branchSnap.exists() || branchSnap.data()?.isActive !== true) {
-          throw new Error('The assigned branch for this invitation is inactive or unavailable.');
-        }
-      }
-
-      tx.set(userRef, staffProfile);
-      tx.update(invRef, {
-        status: 'accepted',
-        acceptedAt: now,
-        acceptedByUid: uid,
-      });
+    await updateDoc(doc(firestore, 'staff_invitations', inv.id), {
+      status: 'accepted',
+      acceptedAt: now,
+      acceptedByUid: uid,
     });
 
     return staffProfile;

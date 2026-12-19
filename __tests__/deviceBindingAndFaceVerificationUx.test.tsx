@@ -8,26 +8,11 @@ import { DeviceSecurityService } from '../src/services/deviceSecurityService';
 import { FaceRecognitionService } from '../src/services/faceRecognitionService';
 import { User } from '../src/types';
 
-jest.mock('react-native-image-picker', () => ({
-  launchCamera: jest.fn(async () => ({
-    assets: [{ uri: 'file:///tmp/attendance_face_test.jpg' }],
-  })),
-}));
-
-jest.mock('../src/services/cloudinaryService', () => ({
-  CloudinaryService: {
-    uploadAuthenticatedAttendancePhoto: jest.fn(async (_uri: string, userId: string, action: string) => ({
-      success: true,
-      storageRef: `cloudinary_auth:parth_mobile_care/attendance_private/${userId}/${action}_mock`,
-    })),
-  },
-}));
-
 jest.mock('../src/services/firebase', () => ({
   __esModule: true,
   default: {
     init: jest.fn().mockResolvedValue(true),
-    getAuth: jest.fn(() => ({ currentUser: { uid: 'test_staff_uid', getIdToken: async () => 'mock_id_token' } })),
+    getAuth: jest.fn(() => ({ currentUser: { uid: 'test_staff_uid' } })),
     getFirestore: jest.fn(() => ({})),
     getStorage: jest.fn(() => ({})),
     getFunctions: jest.fn(() => ({})),
@@ -340,9 +325,8 @@ describe('Device Binding & Face Verification Final QA', () => {
         signature: 'valid_sig',
       });
 
-      let renderer: any;
       await ReactTestRenderer.act(async () => {
-        renderer = ReactTestRenderer.create(
+        ReactTestRenderer.create(
           <FaceVerificationModal
             visible={true}
             user={baseStaffUser}
@@ -355,17 +339,11 @@ describe('Device Binding & Face Verification Final QA', () => {
 
       expect(mockOnDeviceResult).not.toBeNull();
 
-      const origFetch = (globalThis as any).fetch;
-      (globalThis as any).fetch = jest.fn(async () => ({
-        blob: async () => ({ size: 128 }),
-      }));
-
       // Simulate successful native on-device face match result
       await ReactTestRenderer.act(async () => {
         mockOnDeviceResult({
           ok: true,
           challengePassed: true,
-          personnelId: baseStaffUser.id,
           matchScore: 0.94,
           livenessScore: 0.97,
           isSpoof: false,
@@ -378,8 +356,6 @@ describe('Device Binding & Face Verification Final QA', () => {
         await new Promise(resolve => setTimeout(resolve, 600));
       });
 
-      (globalThis as any).fetch = origFetch;
-
       expect(genTokenSpy).toHaveBeenCalledWith(
         baseStaffUser.id,
         'punch_in',
@@ -388,10 +364,6 @@ describe('Device Binding & Face Verification Final QA', () => {
         ['ON_DEVICE_FACE_MATCH', 'ACTIVE_LIVENESS_CHALLENGE']
       );
       expect(onSuccess).toHaveBeenCalled();
-
-      await ReactTestRenderer.act(async () => {
-        renderer.unmount();
-      });
     });
 
     it('enforces retry counter and locks out with staff-friendly message after 3 failed attempts', async () => {
@@ -416,7 +388,6 @@ describe('Device Binding & Face Verification Final QA', () => {
         mockOnDeviceResult({
           ok: false,
           challengePassed: false,
-          personnelId: baseStaffUser.id,
           failureReason: 'match_failed',
         });
       });
@@ -438,7 +409,6 @@ describe('Device Binding & Face Verification Final QA', () => {
         mockOnDeviceResult({
           ok: false,
           challengePassed: false,
-          personnelId: baseStaffUser.id,
           failureReason: 'liveness_failed',
         });
       });
@@ -460,7 +430,6 @@ describe('Device Binding & Face Verification Final QA', () => {
         mockOnDeviceResult({
           ok: false,
           challengePassed: false,
-          personnelId: baseStaffUser.id,
           failureReason: 'match_failed',
         });
       });
@@ -484,18 +453,13 @@ describe('Device Binding & Face Verification Final QA', () => {
 
       expect(onClose).toHaveBeenCalled();
       expect(onSuccess).not.toHaveBeenCalled();
-
-      await ReactTestRenderer.act(async () => {
-        renderer.unmount();
-      });
     });
 
     it('cancels verification if app transitions to background or inactive', async () => {
       const onClose = jest.fn();
 
-      let renderer: any;
       await ReactTestRenderer.act(async () => {
-        renderer = ReactTestRenderer.create(
+        ReactTestRenderer.create(
           <FaceVerificationModal
             visible={true}
             user={baseStaffUser}
@@ -514,10 +478,6 @@ describe('Device Binding & Face Verification Final QA', () => {
       });
 
       expect(onClose).toHaveBeenCalled();
-
-      await ReactTestRenderer.act(async () => {
-        renderer.unmount();
-      });
     });
   });
 });

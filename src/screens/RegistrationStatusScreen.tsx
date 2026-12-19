@@ -3,12 +3,15 @@ import {
   View,
   Text,
   StyleSheet,
+  TouchableOpacity,
   ScrollView,
   Image,
+  ActivityIndicator,
 } from 'react-native';
 import {
   Clock,
   XCircle,
+  ShieldAlert,
   LogOut,
   RefreshCw,
   User as UserIcon,

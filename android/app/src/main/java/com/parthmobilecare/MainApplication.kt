@@ -16,7 +16,6 @@ class MainApplication : Application(), ReactApplication {
         PackageList(this).packages.apply {
           add(PdfPackage())
           add(DeviceSecurityPackage())
-          add(NotificationHelperPackage())
         },
     )
   }

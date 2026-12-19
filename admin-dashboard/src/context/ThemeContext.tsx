@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useContext, useEffect, useState } from 'react';
 
 type ThemeMode = 'light' | 'dark' | 'system';
 
@@ -38,22 +38,17 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return () => mediaQuery.removeEventListener('change', updateTheme);
   }, [mode]);
 
-  const setMode = useCallback((newMode: ThemeMode) => {
+  const setMode = (newMode: ThemeMode) => {
     setModeState(newMode);
     localStorage.setItem('pmc_web_theme', newMode);
-  }, []);
+  };
 
-  const toggleTheme = useCallback(() => {
+  const toggleTheme = () => {
     setMode(isDark ? 'light' : 'dark');
-  }, [isDark, setMode]);
-
-  const value = useMemo(
-    () => ({ mode, isDark, setMode, toggleTheme }),
-    [mode, isDark, setMode, toggleTheme]
-  );
+  };
 
   return (
-    <ThemeContext.Provider value={value}>
+    <ThemeContext.Provider value={{ mode, isDark, setMode, toggleTheme }}>
       {children}
     </ThemeContext.Provider>
   );

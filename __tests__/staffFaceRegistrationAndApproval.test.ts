@@ -37,7 +37,6 @@ describe('Parth Mobile Care — Staff Registration, Face Enrollment & Approval S
     role: 'staff',
     designation: 'Sales Executive',
     joinedDate: '2026-02-01',
-    branchId: 'branch_1',
     basicSalary: 22000,
     monthlyTarget: 220000,
     isActive: true,
@@ -59,21 +58,6 @@ describe('Parth Mobile Care — Staff Registration, Face Enrollment & Approval S
   beforeEach(async () => {
     await StorageService.deleteFaceTemplate(staffUser.id, adminUser.id);
     await StorageService.saveUser({ ...staffUser, hasFaceRegistered: false, faceEnrollmentStatus: 'not_enrolled' });
-    const { FirestoreSyncService } = require('../src/services/firestoreSync');
-    jest.spyOn(FirestoreSyncService, 'fetchBranches').mockResolvedValue([
-      {
-        id: 'branch_1',
-        branchName: 'Main Branch',
-        completeAddress: 'Shop 1',
-        city: 'Surat',
-        state: 'Gujarat',
-        pinCode: '395001',
-        latitude: DEFAULT_SHOP_CONFIG.latitude,
-        longitude: DEFAULT_SHOP_CONFIG.longitude,
-        allowedRadiusMeters: DEFAULT_SHOP_CONFIG.allowedRadiusMeters,
-        isActive: true,
-      },
-    ]);
   });
 
   describe('A. Face Enrollment & Informed Consent', () => {
@@ -246,16 +230,13 @@ describe('Parth Mobile Care — Staff Registration, Face Enrollment & Approval S
       expect(userAfter?.faceEnrollmentStatus).toBe('approved');
 
       // 3. Punch In with Face Token
-      const punchInToken = {
-        ...FaceRecognitionService.generateVerificationToken(
-          staffUser.id,
-          'punch_in',
-          0.97,
-          0.96,
-          ['blink', 'turn_head']
-        ),
-        facePhotoStoragePath: `attendance_face_photos/${staffUser.id}/punch_in_test.jpg`,
-      };
+      const punchInToken = FaceRecognitionService.generateVerificationToken(
+        staffUser.id,
+        'punch_in',
+        0.97,
+        0.96,
+        ['blink', 'turn_head']
+      );
 
       const inResult = await AttendanceService.punchIn(
         staffUser,
@@ -268,16 +249,13 @@ describe('Parth Mobile Care — Staff Registration, Face Enrollment & Approval S
       expect(inResult.record?.verificationMethod).toBe('face_recognition');
 
       // 4. Punch Out with Face Token
-      const punchOutToken = {
-        ...FaceRecognitionService.generateVerificationToken(
-          staffUser.id,
-          'punch_out',
-          0.96,
-          0.95,
-          ['smile']
-        ),
-        facePhotoStoragePath: `attendance_face_photos/${staffUser.id}/punch_out_test.jpg`,
-      };
+      const punchOutToken = FaceRecognitionService.generateVerificationToken(
+        staffUser.id,
+        'punch_out',
+        0.96,
+        0.95,
+        ['smile']
+      );
 
       const outResult = await AttendanceService.punchOut(
         staffUser,

@@ -296,71 +296,50 @@ export class CloudinaryService {
         formData.append('file', fileUriOrBase64);
       }
 
-      // Execute direct-to-cloud upload with retry (exponential backoff + jitter) & 20s timeout per attempt
-      const maxAttempts = 3;
-      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 20000);
+      // Execute direct-to-cloud upload with abort controller timeout
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 20000);
 
+      try {
+        const response = await fetch(endpoint, {
+          method: 'POST',
+          body: formData,
+          signal: controller.signal,
+        });
+        clearTimeout(timeoutId);
+
+        let data: any;
         try {
-          const response = await fetch(endpoint, {
-            method: 'POST',
-            body: formData,
-            signal: controller.signal,
-          });
-          clearTimeout(timeoutId);
-
-          let data: any;
-          try {
-            data = await response.json();
-          } catch {
-            if (response.status >= 500 && attempt < maxAttempts) {
-              const delay = 400 * Math.pow(2, attempt - 1) + Math.floor(Math.random() * 200);
-              await new Promise<void>(r => setTimeout(r, delay));
-              continue;
-            }
-            return {
-              success: false,
-              error: `Failed to parse Cloudinary response (HTTP ${response.status}).`,
-            };
-          }
-
-          if (!response.ok || data.error) {
-            const errMsg = data?.error?.message || `Cloudinary upload failed with HTTP status ${response.status}`;
-            const isTransientStatus = response.status >= 500 || response.status === 429;
-            if (isTransientStatus && attempt < maxAttempts) {
-              const delay = 400 * Math.pow(2, attempt - 1) + Math.floor(Math.random() * 200);
-              await new Promise<void>(r => setTimeout(r, delay));
-              continue;
-            }
-            return { success: false, error: errMsg };
-          }
-
+          data = await response.json();
+        } catch (jsonErr) {
           return {
-            success: true,
-            secureUrl: data.secure_url,
-            publicId: data.public_id,
-            format: data.format,
-            bytes: data.bytes,
-            width: data.width,
-            height: data.height,
-            createdAt: data.created_at,
+            success: false,
+            error: `Failed to parse Cloudinary response (HTTP ${response.status}).`,
           };
-        } catch (fetchErr: any) {
-          clearTimeout(timeoutId);
-          // Do NOT automatically retry AbortError timeouts or unknown post-dispatch network drops,
-          // because unsigned Cloudinary uploads without server-side idempotency could create duplicate assets
-          // if the upload succeeded before the response was lost.
-          if (fetchErr?.name === 'AbortError') {
-            return {
-              success: false,
-              error: 'Upload timed out before confirmation. Please tap Retry to upload again.',
-            };
-          }
-          throw fetchErr;
         }
+
+        if (!response.ok || data.error) {
+          const errMsg = data?.error?.message || `Cloudinary upload failed with HTTP status ${response.status}`;
+          return { success: false, error: errMsg };
+        }
+
+        return {
+          success: true,
+          secureUrl: data.secure_url,
+          publicId: data.public_id,
+          format: data.format,
+          bytes: data.bytes,
+          width: data.width,
+          height: data.height,
+          createdAt: data.created_at,
+        };
+      } catch (fetchErr: any) {
+        clearTimeout(timeoutId);
+        if (fetchErr.name === 'AbortError') {
+          return { success: false, error: 'Upload timed out. Please check your network connection.' };
+        }
+        throw fetchErr;
       }
-      return { success: false, error: 'Upload failed after retries.' };
     } catch (err: any) {
       console.warn('[CloudinaryService] Upload error:', err);
       return {
@@ -470,86 +449,5 @@ export class CloudinaryService {
       crop: 'fill',
       quality: 'auto',
     });
-  }
-
-  /**
-   * Uploads an attendance verification selfie using a signed, authenticated Cloudinary delivery
-   * (`type: 'authenticated'`). Never uses the unsigned public preset and never stores API secrets
-   * in the mobile client. Requires EXPO_PUBLIC_CLOUDINARY_SIGNER_URL and a valid Firebase ID token.
-   */
-  static async uploadAuthenticatedAttendancePhoto(
-    localUri: string,
-    userId: string,
-    action: 'punch_in' | 'punch_out',
-    firebaseIdToken: string
-  ): Promise<{ success: boolean; storageRef?: string; error?: string }> {
-    const signerBase =
-      (typeof process !== 'undefined' && process.env?.EXPO_PUBLIC_CLOUDINARY_SIGNER_URL) || '';
-    if (!signerBase.trim()) {
-      return {
-        success: false,
-        error: 'Attendance photo signing service is not configured. Please contact your administrator.',
-      };
-    }
-    if (!localUri || !userId || !firebaseIdToken) {
-      return {
-        success: false,
-        error: 'Missing required photo, user identity, or authentication token.',
-      };
-    }
-
-    try {
-      const signRes = await fetch(`${signerBase.replace(/\/+$/, '')}/sign-attendance-upload`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${firebaseIdToken}`,
-        },
-        body: JSON.stringify({ userId, action }),
-      });
-      const signData = await signRes.json().catch(() => ({}));
-      if (!signRes.ok || !signData?.signature || !signData?.apiKey || !signData?.publicId) {
-        return {
-          success: false,
-          error: signData?.error || 'Could not authorize secure attendance photo upload.',
-        };
-      }
-
-      const cloudName = signData.cloudName || this.config.cloudName;
-      const endpoint = `https://api.cloudinary.com/v1_1/${cloudName}/image/upload`;
-      const formData = new FormData();
-      formData.append('api_key', String(signData.apiKey));
-      formData.append('timestamp', String(signData.timestamp));
-      formData.append('signature', String(signData.signature));
-      formData.append('public_id', String(signData.publicId));
-      formData.append('type', 'authenticated');
-      if (signData.folder) {
-        formData.append('folder', String(signData.folder));
-      }
-      formData.append('file', {
-        uri: localUri,
-        type: 'image/jpeg',
-        name: `${userId}_${action}_${Date.now()}.jpg`,
-      } as any);
-
-      const uploadRes = await fetch(endpoint, { method: 'POST', body: formData as any });
-      const uploadJson = await uploadRes.json().catch(() => ({}));
-      if (!uploadRes.ok || !uploadJson?.public_id) {
-        return {
-          success: false,
-          error: uploadJson?.error?.message || 'Secure attendance photo upload failed.',
-        };
-      }
-
-      return {
-        success: true,
-        storageRef: `cloudinary_auth:${uploadJson.public_id}`,
-      };
-    } catch (err: any) {
-      return {
-        success: false,
-        error: err?.message || 'Could not securely upload your attendance photo.',
-      };
-    }
   }
 }
