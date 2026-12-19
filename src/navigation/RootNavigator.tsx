@@ -263,7 +263,6 @@ export const RootNavigator: React.FC = () => {
     }
 
     return () => {
-      policyPromptCancelled = true;
       unsubNotifs();
       unsubFcm();
       sub?.remove();

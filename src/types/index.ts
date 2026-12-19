@@ -627,7 +627,7 @@ export interface AppNotification {
   userId: string;
   title: string;
   body: string;
-  type: 'follow_up' | 'attendance' | 'lead' | 'purchase' | 'sale' | 'target' | 'announcement';
+  type: 'follow_up' | 'attendance' | 'lead' | 'purchase' | 'sale' | 'target' | 'announcement' | 'whatsapp_failure';
   priority?: 'normal' | 'high' | 'urgent';
   timestamp: string;
   read: boolean;
