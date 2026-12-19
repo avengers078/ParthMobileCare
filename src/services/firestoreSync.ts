@@ -4,6 +4,8 @@ import { StorageService } from './storageService';
 export const FIRESTORE_COLLECTIONS = {
   USERS: 'users',
   ATTENDANCE: 'attendance',
+  LEAVE_REQUESTS: 'leave_requests',
+  ADMIN_ACTIVITY_NOTIFICATIONS: 'admin_activity_notifications',
   LEADS: 'leads',
   MOBILE_PRICES: 'mobile_prices',
   MOBILE_PRICES_PUBLIC: 'mobile_prices_public',
@@ -132,7 +134,7 @@ export class FirestoreSyncService {
 
   /**
    * Extract ONLY the inventory-safe fields from a purchase record for the parent document.
-   * This avoids Firestore rules rejection when `hasOnly(allowed)` is enforced.
+   * Confidential purchaseAmount is isolated into `financial_sensitive/record`.
    */
   static sanitizePurchaseForParent(pur: any): Record<string, any> {
     return {
@@ -143,7 +145,6 @@ export class FirestoreSyncService {
       storage: pur.storage || '',
       imei: pur.imei,
       condition: pur.condition,
-      purchaseAmount: pur.purchaseAmount,
       purchaseDate: pur.purchaseDate,
       purchaseTime: pur.purchaseTime,
       purchasedByStaffId: pur.purchasedByStaffId,
@@ -156,7 +157,23 @@ export class FirestoreSyncService {
   }
 
   /**
+   * Build Admin-only financial subcollection payload for a second-hand purchase.
+   */
+  static buildPurchaseFinancialPayload(pur: any): Record<string, any> {
+    return {
+      id: 'record',
+      purchaseId: pur.id,
+      purchaseAmount: Number(pur.purchaseAmount || 0),
+      recordedByStaffId: pur.purchasedByStaffId,
+      recordedByStaffName: pur.purchasedByStaffName,
+      createdAt: pur.createdAt || new Date().toISOString(),
+      _syncedAt: new Date().toISOString(),
+    };
+  }
+
+  /**
    * Extract ONLY the sale-safe fields from a sale record for the parent document.
+   * Confidential purchaseAmount, profitAmount, and marginPercent are isolated into `financial_sensitive/record`.
    */
   static sanitizeSaleForParent(sale: any): Record<string, any> {
     return {
@@ -171,9 +188,6 @@ export class FirestoreSyncService {
       storage: sale.storage || '',
       imei: sale.imei,
       sellingAmount: sale.sellingAmount,
-      purchaseAmount: sale.purchaseAmount,
-      profitAmount: sale.profitAmount,
-      marginPercent: sale.marginPercent,
       invoiceNumber: sale.invoiceNumber,
       digitalSignatureUri: sale.digitalSignatureUri,
       saleDate: sale.saleDate,
@@ -184,6 +198,23 @@ export class FirestoreSyncService {
       warrantyMonths: sale.warrantyMonths || 0,
       notes: sale.notes || '',
       hasSensitiveKyc: !!(sale.aadhaarNumber || sale.buyerPhotoUri || sale.aadhaarPhotoUri),
+      _syncedAt: new Date().toISOString(),
+    };
+  }
+
+  /**
+   * Build Admin-only financial subcollection payload for a second-hand sale.
+   */
+  static buildSaleFinancialPayload(sale: any): Record<string, any> {
+    return {
+      id: 'record',
+      saleId: sale.id,
+      purchaseAmount: Number(sale.purchaseAmount || 0),
+      profitAmount: Number(sale.profitAmount || 0),
+      marginPercent: Number(sale.marginPercent || 0),
+      recordedByStaffId: sale.soldByStaffId,
+      recordedByStaffName: sale.soldByStaffName,
+      createdAt: sale.createdAt || new Date().toISOString(),
       _syncedAt: new Date().toISOString(),
     };
   }
@@ -206,7 +237,21 @@ export class FirestoreSyncService {
   }
 
   /**
+   * Strip confidential cost/profit fields from second-hand sales for non-admin staff.
+   */
+  static stripConfidentialSaleFieldsForStaff(sale: Record<string, any>): Record<string, any> {
+    if (!sale || typeof sale !== 'object') return sale;
+    const safeSale = { ...sale };
+    delete safeSale.purchaseAmount;
+    delete safeSale.profitAmount;
+    delete safeSale.marginPercent;
+    delete safeSale.rawAadhaarNumber;
+    return safeSale;
+  }
+
+  /**
    * Fetch owner-scoped second-hand sales from Firestore for the authenticated staff member.
+   * Strips confidential purchase cost and profit fields before returning to staff client code.
    */
   static async fetchMySecondHandSales(
     staffId: string,
@@ -221,7 +266,7 @@ export class FirestoreSyncService {
       const snap = await this.withTimeout(fLib.getDocs(q), 'fetchMySecondHandSales');
       const list: any[] = [];
       (snap as any).forEach((docSnap: any) => {
-        list.push({ ...docSnap.data(), id: docSnap.id });
+        list.push(this.stripConfidentialSaleFieldsForStaff({ ...docSnap.data(), id: docSnap.id }));
       });
       return list;
     } catch (e) {
@@ -427,11 +472,11 @@ export class FirestoreSyncService {
       const isStaff = user.role !== 'admin';
       const queries = isStaff
         ? [
-            fLib.query(colRef, fLib.where('userId', '==', user.id)),
-            fLib.query(colRef, fLib.where('userId', '==', 'all')),
-            fLib.query(colRef, fLib.where('targetStaffIds', 'array-contains', user.id)),
+            fLib.query(colRef, fLib.where('userId', '==', user.id), fLib.orderBy('timestamp', 'desc'), fLib.limit(100)),
+            fLib.query(colRef, fLib.where('userId', '==', 'all'), fLib.orderBy('timestamp', 'desc'), fLib.limit(100)),
+            fLib.query(colRef, fLib.where('targetStaffIds', 'array-contains', user.id), fLib.orderBy('timestamp', 'desc'), fLib.limit(100)),
           ]
-        : [colRef];
+        : [fLib.query(colRef, fLib.orderBy('timestamp', 'desc'), fLib.limit(100))];
 
       const buckets: any[][] = queries.map(() => []);
       const initializedBuckets = queries.map(() => false);
@@ -593,18 +638,52 @@ export class FirestoreSyncService {
   /**
    * Fetch scoped collection with a where query
    */
-  static async fetchCollectionWithQuery<T>(collectionName: string, field: string, op: any, value: any): Promise<T[]> {
+  static async fetchCollectionWithQuery<T>(
+    collectionName: string,
+    field: string,
+    op: any,
+    value: any,
+    options?: {
+      orderByField?: string;
+      orderDirection?: 'asc' | 'desc';
+      limitCount?: number;
+    }
+  ): Promise<T[]> {
     try {
       const db = FirebaseService.getFirestore();
       const fLib = getFirestoreLib();
       if (!db || !fLib) return [];
 
       const colRef = fLib.collection(db, collectionName);
-      const q = fLib.query ? fLib.query(colRef, fLib.where(field, op, value)) : colRef;
-      const snapshot: any = await this.withRetry(
-        () => fLib.getDocs(q),
-        `getDocs(${collectionName},${field})`
-      );
+      const buildQuery = (withOrderBy: boolean) => {
+        if (!fLib.query) return colRef;
+        const constraints: any[] = [fLib.where(field, op, value)];
+        if (withOrderBy && options?.orderByField && fLib.orderBy) {
+          constraints.push(fLib.orderBy(options.orderByField, options.orderDirection || 'desc'));
+        }
+        if (typeof options?.limitCount === 'number' && options.limitCount > 0 && fLib.limit) {
+          constraints.push(fLib.limit(options.limitCount));
+        }
+        return fLib.query(colRef, ...constraints);
+      };
+
+      let snapshot: any;
+      try {
+        snapshot = await this.withRetry(
+          () => fLib.getDocs(buildQuery(true)),
+          `getDocs(${collectionName},${field})`
+        );
+      } catch (orderedErr: any) {
+        if (options?.orderByField) {
+          snapshot = await this.withRetry(
+            () => fLib.getDocs(buildQuery(false)),
+            `getDocs(${collectionName},${field},fallback)`
+          );
+        } else {
+          throw orderedErr;
+        }
+      }
+
       const records: T[] = [];
       snapshot.forEach((docSnap: any) => {
         records.push({ ...docSnap.data(), id: docSnap.id } as T);
@@ -656,18 +735,42 @@ export class FirestoreSyncService {
     );
 
     if (currentUser?.id) {
-      // Pull own notifications & broadcast announcements & targeted staff announcements
-      const ownNotifs = await this.fetchCollectionWithQuery<any>(FIRESTORE_COLLECTIONS.NOTIFICATIONS, 'userId', '==', currentUser.id);
-      const broadcastNotifs = await this.fetchCollectionWithQuery<any>(FIRESTORE_COLLECTIONS.NOTIFICATIONS, 'userId', '==', 'all');
-      const targetedNotifs = await this.fetchCollectionWithQuery<any>(FIRESTORE_COLLECTIONS.NOTIFICATIONS, 'targetStaffIds', 'array-contains', currentUser.id).catch(() => []);
-      const combinedNotifs = [...ownNotifs];
-      [...broadcastNotifs, ...targetedNotifs].forEach(n => {
-        // Staff should only receive published or scheduled announcements (not drafts or archived)
-        if (n.status === 'draft' || n.status === 'archived') return;
-        if (!combinedNotifs.some(c => c.id === n.id)) combinedNotifs.push(n);
+      // Pull own notifications & broadcast announcements & targeted staff announcements (bounded to 100 each)
+      // Plus bounded unordered supplement so legacy docs missing `timestamp` (only `createdAt`) are never silently excluded.
+      const notifQueryOpts = { orderByField: 'timestamp', orderDirection: 'desc' as const, limitCount: 100 };
+      const legacyNotifOpts = { limitCount: 50 };
+      const [
+        ownNotifs,
+        broadcastNotifs,
+        targetedNotifs,
+        legacyOwnNotifs,
+        legacyBroadcastNotifs,
+        legacyTargetedNotifs,
+      ] = await Promise.all([
+        this.fetchCollectionWithQuery<any>(FIRESTORE_COLLECTIONS.NOTIFICATIONS, 'userId', '==', currentUser.id, notifQueryOpts),
+        this.fetchCollectionWithQuery<any>(FIRESTORE_COLLECTIONS.NOTIFICATIONS, 'userId', '==', 'all', notifQueryOpts),
+        this.fetchCollectionWithQuery<any>(FIRESTORE_COLLECTIONS.NOTIFICATIONS, 'targetStaffIds', 'array-contains', currentUser.id, notifQueryOpts).catch(() => []),
+        this.fetchCollectionWithQuery<any>(FIRESTORE_COLLECTIONS.NOTIFICATIONS, 'userId', '==', currentUser.id, legacyNotifOpts).catch(() => []),
+        this.fetchCollectionWithQuery<any>(FIRESTORE_COLLECTIONS.NOTIFICATIONS, 'userId', '==', 'all', legacyNotifOpts).catch(() => []),
+        this.fetchCollectionWithQuery<any>(FIRESTORE_COLLECTIONS.NOTIFICATIONS, 'targetStaffIds', 'array-contains', currentUser.id, legacyNotifOpts).catch(() => []),
+      ]);
+      const d = new Date();
+      const todayLocal = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      const combinedMap = new Map<string, any>();
+      [...ownNotifs, ...legacyOwnNotifs].forEach(n => {
+        if (n?.id && !combinedMap.has(n.id)) combinedMap.set(n.id, n);
       });
-      if (combinedNotifs.length) await StorageService.mergeCloudCollection(FIRESTORE_COLLECTIONS.NOTIFICATIONS, combinedNotifs);
-      results.push([FIRESTORE_COLLECTIONS.NOTIFICATIONS, combinedNotifs.length]);
+      [...broadcastNotifs, ...targetedNotifs, ...legacyBroadcastNotifs, ...legacyTargetedNotifs].forEach(n => {
+        // Staff should only receive published announcements whose startDate has arrived
+        if (n.status === 'draft' || n.status === 'archived') return;
+        if (n.startDate && n.startDate > todayLocal) return;
+        if (n?.id && !combinedMap.has(n.id)) combinedMap.set(n.id, n);
+      });
+      const combinedNotifs = Array.from(combinedMap.values());
+      const { sortNotificationsLatestFirst } = require('../utils/notificationUtils');
+      const sortedNotifs = sortNotificationsLatestFirst(combinedNotifs);
+      if (sortedNotifs.length) await StorageService.mergeCloudCollection(FIRESTORE_COLLECTIONS.NOTIFICATIONS, sortedNotifs);
+      results.push([FIRESTORE_COLLECTIONS.NOTIFICATIONS, sortedNotifs.length]);
 
       // Pull own attendance
       const ownAtt = await this.fetchCollectionWithQuery<any>(FIRESTORE_COLLECTIONS.ATTENDANCE, 'userId', '==', currentUser.id);
@@ -766,7 +869,7 @@ export class FirestoreSyncService {
         details[FIRESTORE_COLLECTIONS.MOBILE_PRICES] = priceCount;
       }
 
-      // 5. Second Hand Purchases – sync ONLY inventory-safe parent fields
+      // 5. Second Hand Purchases – sync ONLY inventory-safe parent fields + isolated financial_sensitive
       const purchases = await StorageService.getPurchases();
       expectedCount += purchases.length;
       let purCount = 0;
@@ -774,13 +877,20 @@ export class FirestoreSyncService {
         const parentDoc = this.sanitizePurchaseForParent(pur);
         const ok = await this.syncDocument(FIRESTORE_COLLECTIONS.SECOND_HAND_PURCHASES, pur.id, parentDoc);
         if (ok) {
+          if (Number.isFinite(Number(pur.purchaseAmount)) && pur.purchasedByStaffId) {
+            await this.syncDocument(
+              `${FIRESTORE_COLLECTIONS.SECOND_HAND_PURCHASES}/${pur.id}/financial_sensitive`,
+              'record',
+              this.buildPurchaseFinancialPayload(pur)
+            ).catch(() => false);
+          }
           syncedCount++;
           purCount++;
         }
       }
       details[FIRESTORE_COLLECTIONS.SECOND_HAND_PURCHASES] = purCount;
 
-      // 6. Second Hand Sales – sync ONLY sale-safe parent fields
+      // 6. Second Hand Sales – sync ONLY sale-safe parent fields + isolated financial_sensitive
       const sales = await StorageService.getSales();
       expectedCount += sales.length;
       let saleCount = 0;
@@ -788,6 +898,13 @@ export class FirestoreSyncService {
         const parentDoc = this.sanitizeSaleForParent(s);
         const ok = await this.syncDocument(FIRESTORE_COLLECTIONS.SECOND_HAND_SALES, s.id, parentDoc);
         if (ok) {
+          if (s.soldByStaffId) {
+            await this.syncDocument(
+              `${FIRESTORE_COLLECTIONS.SECOND_HAND_SALES}/${s.id}/financial_sensitive`,
+              'record',
+              this.buildSaleFinancialPayload(s)
+            ).catch(() => false);
+          }
           syncedCount++;
           saleCount++;
         }

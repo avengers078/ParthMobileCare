@@ -15,8 +15,8 @@ import { FaceRecognitionService } from '../services/faceRecognitionService';
 import { OnDeviceFaceAuthView } from './OnDeviceFaceAuthView';
 import { useTheme } from '../context/ThemeContext';
 import { launchCamera } from 'react-native-image-picker';
-import { ref, uploadBytes } from 'firebase/storage';
 import FirebaseService from '../services/firebase';
+import { CloudinaryService } from '../services/cloudinaryService';
 
 interface FaceVerificationModalProps {
   visible: boolean;
@@ -158,24 +158,33 @@ export const FaceVerificationModal: React.FC<FaceVerificationModalProps> = ({
       return;
     }
     try {
-      const response = await fetch(capture.assets[0].uri);
-      const blob = await response.blob();
-      const photoPath = `attendance_face_photos/${user.id}/${Date.now()}_${action}.jpg`;
-      await uploadBytes(ref(FirebaseService.getStorage(), photoPath), blob, { contentType: 'image/jpeg' });
+      const auth = FirebaseService.getAuth?.();
+      const idToken = auth?.currentUser?.getIdToken ? await auth.currentUser.getIdToken() : '';
+      const uploadRes = await CloudinaryService.uploadAuthenticatedAttendancePhoto(
+        capture.assets[0].uri,
+        user.id,
+        action,
+        idToken
+      );
+      if (!uploadRes.success || !uploadRes.storageRef) {
+        setCapturingPhoto(false);
+        setFailure(uploadRes.error || 'Could not securely upload your attendance photo. Please check your connection and try again.');
+        return;
+      }
       setCapturingPhoto(false);
       setWorking(true);
       const token = FaceRecognitionService.generateVerificationToken(
-      user.id,
-      action,
-      result.matchScore,
-      result.livenessScore,
-      ['ON_DEVICE_FACE_MATCH', 'ACTIVE_LIVENESS_CHALLENGE'],
+        user.id,
+        action,
+        result.matchScore,
+        result.livenessScore,
+        ['ON_DEVICE_FACE_MATCH', 'ACTIVE_LIVENESS_CHALLENGE'],
       );
-      token.facePhotoStoragePath = photoPath;
-    setTimeout(() => {
-      setWorking(false);
-      onSuccess(token);
-    }, 500);
+      token.facePhotoStoragePath = uploadRes.storageRef;
+      setTimeout(() => {
+        setWorking(false);
+        onSuccess(token);
+      }, 500);
     } catch (error) {
       setCapturingPhoto(false);
       setFailure('Could not securely upload your attendance photo. Please check your connection and try again.');

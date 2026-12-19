@@ -2,26 +2,16 @@ import { CustomerLead, LeadHistoryItem, LeadStatus, User } from '../types';
 import { StorageService } from './storageService';
 import { getTodayDateString } from '../utils/format';
 
-const toFollowUpUtc = (date?: string, time?: string): string | undefined => {
-  if (!date || !time || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return undefined;
-  const match24 = time.match(/^(\d{2}):(\d{2})$/);
-  const match12 = time.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
-  let hours: number;
-  let minutes: number;
-  if (match24) {
-    hours = Number(match24[1]);
-    minutes = Number(match24[2]);
-  } else if (match12) {
-    hours = Number(match12[1]) % 12 + (match12[3].toUpperCase() === 'PM' ? 12 : 0);
-    minutes = Number(match12[2]);
-  } else {
-    return undefined;
-  }
-  if (hours > 23 || minutes > 59) return undefined;
-  const normalizedTime = `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
-  const parsed = new Date(`${date}T${normalizedTime}:00+05:30`);
-  return Number.isNaN(parsed.getTime()) ? undefined : parsed.toISOString();
-};
+export function isPendingFollowUpLead(
+  lead: CustomerLead,
+  todayStr: string = getTodayDateString()
+): boolean {
+  return (
+    (lead.status === 'follow_up' || lead.status === 'new' || lead.status === 'interested') &&
+    Boolean(lead.followUpDate) &&
+    String(lead.followUpDate) <= todayStr
+  );
+}
 
 export class LeadService {
   /**
@@ -84,7 +74,6 @@ export class LeadService {
       createdByName: currentUser.name,
       assignedTo: currentUser.id,
       assignedToName: currentUser.name,
-      followUpAtUtc: toFollowUpUtc(leadData.followUpDate, leadData.followUpTime) || '',
       createdAt: timestamp,
       updatedAt: timestamp,
       history: [
@@ -97,7 +86,18 @@ export class LeadService {
       ],
     };
 
-    const savedLead = await StorageService.saveLead(newLead);
+    const savedLead = await StorageService.saveLead(newLead, {
+      adminActivityNotification: {
+        module: 'leads',
+        eventType: 'lead_created',
+        actorId: currentUser.id,
+        actorName: currentUser.name,
+        actorRole: currentUser.role,
+        recordId: newLead.id,
+        title: 'New Customer Lead',
+        description: `${currentUser.name} added a new lead (${newLead.interestedBrand} ${newLead.interestedModel}).`,
+      },
+    });
 
     // Add In-App Notification (deterministic ID prevents duplicate creation alerts)
     await StorageService.addNotification({
@@ -107,6 +107,21 @@ export class LeadService {
       type: 'lead',
       relatedId: newLead.id,
     });
+
+    // This records the scheduled follow-up in the in-app notification list.
+    // A due-time background push requires a deployed trusted sender; the current
+    // Firebase Spark project does not provide that server execution.
+    if (newLead.followUpDate) {
+      const timeDisplay = newLead.followUpTime ? ` at ${newLead.followUpTime}` : '';
+      const schedKey = `${newLead.followUpDate}_${newLead.followUpTime || 'any'}`.replace(/[^a-zA-Z0-9_-]/g, '_');
+      await StorageService.addNotification({
+        id: `notif_followup_sched_${newLead.id}_${schedKey}`,
+        title: 'Follow-Up Scheduled',
+        body: `Follow-up call with ${newLead.name} (${newLead.phone}) scheduled for ${newLead.followUpDate}${timeDisplay}.`,
+        type: 'follow_up',
+        relatedId: newLead.id,
+      });
+    }
 
     return savedLead || newLead;
   }
@@ -137,9 +152,8 @@ export class LeadService {
     const updatedLead: CustomerLead = {
       ...lead,
       status: newStatus,
-      followUpDate: followUpDate ?? lead.followUpDate,
-      followUpTime: followUpTime ?? lead.followUpTime,
-      followUpAtUtc: toFollowUpUtc(followUpDate ?? lead.followUpDate, followUpTime ?? lead.followUpTime) || '',
+      followUpDate: followUpDate || lead.followUpDate,
+      followUpTime: followUpTime || lead.followUpTime,
       updatedAt: timestamp,
       history: [historyItem, ...(lead.history || [])],
     };
@@ -172,12 +186,27 @@ export class LeadService {
     const updatedLead: CustomerLead = {
       ...lead,
       ...updatedData,
-      followUpAtUtc: toFollowUpUtc(updatedData.followUpDate ?? lead.followUpDate, updatedData.followUpTime ?? lead.followUpTime) || '',
       updatedAt: timestamp,
       history: [historyItem, ...(lead.history || [])],
     };
 
     await StorageService.saveLead(updatedLead);
+
+    // Schedule Follow-Up Notification if date/time changed
+    if (
+      updatedData.followUpDate &&
+      (updatedData.followUpDate !== lead.followUpDate || updatedData.followUpTime !== lead.followUpTime)
+    ) {
+      const timeDisplay = updatedLead.followUpTime ? ` at ${updatedLead.followUpTime}` : '';
+      const reschedKey = `${updatedLead.followUpDate}_${updatedLead.followUpTime || 'any'}`.replace(/[^a-zA-Z0-9_-]/g, '_');
+      await StorageService.addNotification({
+        id: `notif_followup_resched_${updatedLead.id}_${reschedKey}`,
+        title: 'Follow-Up Rescheduled',
+        body: `Follow-up call with ${updatedLead.name} (${updatedLead.phone}) updated to ${updatedLead.followUpDate}${timeDisplay}.`,
+        type: 'follow_up',
+        relatedId: updatedLead.id,
+      });
+    }
 
     return updatedLead;
   }
@@ -195,12 +224,7 @@ export class LeadService {
   static async getDueFollowUps(): Promise<CustomerLead[]> {
     const today = getTodayDateString();
     const leads = await StorageService.getLeads();
-    return leads.filter(
-      l =>
-        (l.status === 'follow_up' || l.status === 'new' || l.status === 'interested') &&
-        l.followUpDate &&
-        l.followUpDate <= today
-    );
+    return leads.filter(l => isPendingFollowUpLead(l, today));
   }
 }
 

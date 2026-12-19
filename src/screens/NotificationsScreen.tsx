@@ -7,6 +7,7 @@ import {
   Platform,
   TouchableOpacity,
   RefreshControl,
+  Linking,
 } from 'react-native';
 import {
   Bell,
@@ -36,20 +37,26 @@ import {
 import { AppNotification } from '../types';
 import { StorageService } from '../services/storageService';
 import { FirestoreSyncService } from '../services/firestoreSync';
+import { NotificationService } from '../services/notificationService';
+import { getUnreadNotificationCount, getVisibleNotifications } from '../utils/notificationUtils';
+import { useAuth } from '../context/AuthContext';
 import { formatDate } from '../utils/format';
 import { RADIUS, SPACING, TYPOGRAPHY } from '../theme';
 
 interface NotificationsScreenProps {
   navigation: any;
+  route?: { params?: { notificationId?: string } };
 }
 
-export const NotificationsScreen: React.FC<NotificationsScreenProps> = ({ navigation }) => {
+export const NotificationsScreen: React.FC<NotificationsScreenProps> = ({ navigation, route }) => {
   const { colors, isDark } = useTheme();
+  const { currentUser } = useAuth();
 
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [filterType, setFilterType] = useState<string>('all');
   const [refreshing, setRefreshing] = useState(false);
   const [selectedAnnouncement, setSelectedAnnouncement] = useState<AppNotification | null>(null);
+  const [permissionGranted, setPermissionGranted] = useState(true);
 
   const loadNotifications = useCallback(async () => {
     try {
@@ -74,7 +81,29 @@ export const NotificationsScreen: React.FC<NotificationsScreenProps> = ({ naviga
 
   useEffect(() => {
     loadNotifications();
+    NotificationService.getPermissionStatus().then(res => setPermissionGranted(res.granted));
+    const unsubscribe = StorageService.subscribeToNotifications(list => {
+      setNotifications(list);
+    });
+    return unsubscribe;
   }, [loadNotifications]);
+
+  useEffect(() => {
+    const targetId = route?.params?.notificationId;
+    if (!targetId || notifications.length === 0) return;
+    const target = notifications.find(n => n.id === targetId);
+    if (target && target.type === 'announcement') {
+      setSelectedAnnouncement(target);
+    }
+  }, [route?.params?.notificationId, notifications]);
+
+  const handleEnableNotifications = async () => {
+    const res = await NotificationService.requestNotificationPermission();
+    setPermissionGranted(res.granted);
+    if (!res.granted && res.canAskAgain === false) {
+      Linking.openSettings().catch(() => {});
+    }
+  };
 
   const handleMarkAllRead = async () => {
     try {
@@ -122,22 +151,27 @@ export const NotificationsScreen: React.FC<NotificationsScreenProps> = ({ naviga
     return item.expiryDate < todayStr;
   };
 
+  const visibleNotifications = useMemo(
+    () => getVisibleNotifications(notifications, currentUser?.id),
+    [notifications, currentUser?.id]
+  );
+
   const filtered = useMemo(() => {
-    return notifications.filter(n => {
-      // Announcement lifecycle checks for staff UI
-      if (n.type === 'announcement') {
-        if (n.status === 'draft' || n.status === 'archived') return false;
-        const todayStr = getTodayDateString();
-        if (n.startDate && n.startDate > todayStr) return false;
-      }
+    return visibleNotifications.filter(n => {
       if (filterType === 'all') return true;
       if (filterType === 'unread') return !n.read;
       return n.type === filterType;
     });
-  }, [notifications, filterType]);
+  }, [visibleNotifications, filterType]);
 
-  const unreadCount = useMemo(() => notifications.filter(n => !n.read).length, [notifications]);
-  const announcementCount = useMemo(() => notifications.filter(n => n.type === 'announcement').length, [notifications]);
+  const unreadCount = useMemo(
+    () => getUnreadNotificationCount(notifications, currentUser?.id),
+    [notifications, currentUser?.id]
+  );
+  const announcementCount = useMemo(
+    () => visibleNotifications.filter(n => n.type === 'announcement').length,
+    [visibleNotifications]
+  );
 
   const getNotificationIcon = (type: AppNotification['type'], priority?: string) => {
     if (type === 'announcement') {
@@ -158,6 +192,8 @@ export const NotificationsScreen: React.FC<NotificationsScreenProps> = ({ naviga
         return <Wallet size={18} color={colors.success} />;
       case 'target':
         return <Tag size={18} color="#8B5CF6" />;
+      case 'whatsapp_failure':
+        return <AlertTriangle size={18} color={colors.danger} />;
       default:
         return <Bell size={18} color={colors.textSecondary} />;
     }
@@ -224,6 +260,45 @@ export const NotificationsScreen: React.FC<NotificationsScreenProps> = ({ naviga
           )}
         />
       </View>
+
+      {/* Android Notification Permission Banner */}
+      {!permissionGranted && (
+        <View
+          style={{
+            marginHorizontal: SPACING.md,
+            marginBottom: SPACING.sm,
+            padding: SPACING.sm,
+            borderRadius: RADIUS.md,
+            backgroundColor: colors.dangerLight || '#FEF2F2',
+            borderWidth: 1,
+            borderColor: colors.danger,
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+          }}
+        >
+          <View style={{ flex: 1 }}>
+            <Text style={{ fontSize: 12, fontWeight: '700', color: colors.danger }}>
+              Push Notifications Disabled
+            </Text>
+            <Text style={{ fontSize: 11, color: colors.textSecondary, marginTop: 2 }}>
+              Enable notifications in Android settings to receive urgent store & lead alerts.
+            </Text>
+          </View>
+          <TouchableOpacity
+            onPress={handleEnableNotifications}
+            style={{
+              backgroundColor: colors.danger,
+              paddingHorizontal: 12,
+              paddingVertical: 6,
+              borderRadius: RADIUS.sm,
+            }}
+          >
+            <Text style={{ color: '#FFFFFF', fontSize: 11, fontWeight: '700' }}>Enable</Text>
+          </TouchableOpacity>
+        </View>
+      )}
 
       {/* Notifications List */}
       <FlatList

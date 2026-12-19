@@ -90,19 +90,23 @@ android {
         versionName "1.0"
     }
     signingConfigs {
-        release {
-            if (project.hasProperty('MYAPP_UPLOAD_STORE_FILE')) {
-                storeFile file(MYAPP_UPLOAD_STORE_FILE)
-                storePassword MYAPP_UPLOAD_STORE_PASSWORD
-                keyAlias MYAPP_UPLOAD_KEY_ALIAS
-                keyPassword MYAPP_UPLOAD_KEY_PASSWORD
-            }
-        }
         debug {
             storeFile file('debug.keystore')
             storePassword 'android'
             keyAlias 'androiddebugkey'
             keyPassword 'android'
+        }
+        release {
+            def storePath = System.getenv("PMC_UPLOAD_STORE_FILE") ?: project.findProperty("PMC_UPLOAD_STORE_FILE")
+            def storePass = System.getenv("PMC_UPLOAD_STORE_PASSWORD") ?: project.findProperty("PMC_UPLOAD_STORE_PASSWORD")
+            def aliasName = System.getenv("PMC_UPLOAD_KEY_ALIAS") ?: project.findProperty("PMC_UPLOAD_KEY_ALIAS")
+            def keyPass = System.getenv("PMC_UPLOAD_KEY_PASSWORD") ?: project.findProperty("PMC_UPLOAD_KEY_PASSWORD")
+            if (storePath && storePass && aliasName && keyPass) {
+                storeFile file(storePath)
+                storePassword storePass
+                keyAlias aliasName
+                keyPassword keyPass
+            }
         }
     }
     buildTypes {

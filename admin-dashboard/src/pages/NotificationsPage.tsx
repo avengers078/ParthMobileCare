@@ -140,7 +140,6 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({ onNavigate
   const [announcementTargetStaff, setAnnouncementTargetStaff] = useState<string[]>([]);
   const [announcementStartDate, setAnnouncementStartDate] = useState('');
   const [announcementExpiryDate, setAnnouncementExpiryDate] = useState('');
-  const [announcementDeepLink, setAnnouncementDeepLink] = useState('');
   const [announcementLoading, setAnnouncementLoading] = useState(false);
   const [announcementMsg, setAnnouncementMsg] = useState('');
 
@@ -430,7 +429,6 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({ onNavigate
             targetStaffIds: announcementTargetStaff,
             startDate: announcementStartDate || todayLocal,
             expiryDate: announcementExpiryDate,
-            deepLink: announcementDeepLink.trim() || undefined,
           },
           adminUser
         );
@@ -1215,18 +1213,6 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({ onNavigate
             />
           </div>
 
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-              Optional app destination
-            </label>
-            <input
-              value={announcementDeepLink}
-              onChange={e => setAnnouncementDeepLink(e.target.value)}
-              placeholder="For example: lead/LEAD_ID"
-              className="w-full rounded-xl border border-slate-200 dark:border-[#24344D] bg-white dark:bg-[#0D1729] p-3 text-xs text-slate-900 dark:text-[#E8EEF8] placeholder-slate-400 dark:placeholder-[#71839D] focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-[#194D9C]"
-            />
-          </div>
-
           <div className="flex justify-end space-x-2.5 pt-3 border-t border-slate-100 dark:border-[#24344D]">
             <Button
               variant="outline"
@@ -1301,24 +1287,6 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({ onNavigate
                 <span className="text-slate-400 block text-[10px]">AUTHOR</span>
                 <span className="font-semibold text-slate-700 dark:text-slate-300">
                   {selectedAnnouncement.authorName || 'Administrator'}
-                </span>
-              </div>
-              <div>
-                <span className="text-slate-400 block text-[10px]">PUSH STATUS</span>
-                <span className="font-semibold text-slate-700 dark:text-slate-300">
-                  {selectedAnnouncement.deliveryStatus === 'attempted'
-                    ? 'Attempted by FCM'
-                    : selectedAnnouncement.deliveryStatus === 'partial'
-                    ? 'Partially attempted'
-                    : selectedAnnouncement.deliveryStatus === 'no_tokens'
-                    ? 'No registered devices'
-                    : selectedAnnouncement.deliveryStatus === 'failed'
-                    ? 'Attempt failed'
-                    : selectedAnnouncement.deliveryStatus === 'attempting'
-                    ? 'Attempting'
-                    : selectedAnnouncement.deliveryStatus || 'Queued'}
-                  {typeof selectedAnnouncement.pushSuccessCount === 'number' &&
-                    ` · ${selectedAnnouncement.pushSuccessCount} accepted, ${selectedAnnouncement.pushFailureCount || 0} failed`}
                 </span>
               </div>
               {selectedAnnouncement.expiryDate && (

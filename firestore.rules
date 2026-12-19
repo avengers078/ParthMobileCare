@@ -155,7 +155,7 @@ service cloud.firestore {
     //    - ram / storage: string (optional, 0-30 chars)
     //    - imei: string (5-30 chars)
     //    - condition: string (1-50 chars)
-    //    - purchaseAmount: number (>= 0)
+    //    - purchaseAmount: number (optional on parent for legacy compatibility, >= 0; isolated in financial_sensitive)
     //    - digitalSignatureUri: string (1-500000 chars)
     //    - purchaseDate: string (1-50 chars)
     //    - purchaseTime: string (1-50 chars)
@@ -185,9 +185,9 @@ service cloud.firestore {
     //    - ram / storage: string (optional, 0-30 chars)
     //    - imei: string (5-30 chars)
     //    - sellingAmount: number (>= 0)
-    //    - purchaseAmount: number (>= 0)
-    //    - profitAmount: number
-    //    - marginPercent: number
+    //    - purchaseAmount: number (optional on parent for legacy compatibility, >= 0; isolated in financial_sensitive)
+    //    - profitAmount: number (optional on parent for legacy compatibility; isolated in financial_sensitive)
+    //    - marginPercent: number (optional on parent for legacy compatibility; isolated in financial_sensitive)
     //    - invoiceNumber: string (1-100 chars)
     //    - digitalSignatureUri: string (1-500000 chars)
     //    - saleDate: string (1-50 chars)
@@ -432,6 +432,10 @@ service cloud.firestore {
              ts.matches('^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,6})?Z$');
     }
 
+    function isValidDateString(dateStr) {
+      return dateStr is string && dateStr.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
     // 15. branches/{branchId}
     //    - id: string (1-64 chars)
     //    - branchName: string (2-100 chars)
@@ -622,7 +626,7 @@ service cloud.firestore {
         'id', 'name', 'phone', 'alternatePhone', 'interestedBrand', 'interestedModel',
         'budget', 'remarks', 'status', 'followUpDate', 'followUpTime', 'createdBy',
         'createdByName', 'assignedTo', 'assignedToName', 'createdAt', 'updatedAt',
-        'history', 'inquiryPhotos', 'repairPhotos', 'followUpAtUtc', '_syncedAt'
+        'history', 'inquiryPhotos', 'repairPhotos', '_syncedAt'
       ];
       let required = ['id', 'name', 'phone', 'interestedBrand', 'interestedModel', 'budget', 'remarks', 'status', 'createdBy', 'createdByName', 'createdAt', 'updatedAt', 'history'];
 
@@ -639,7 +643,6 @@ service cloud.firestore {
              data.status in ['new', 'follow_up', 'interested', 'purchased', 'lost'] &&
              isValidOptionalString('followUpDate', data, 0, 50) &&
              isValidOptionalString('followUpTime', data, 0, 50) &&
-             isValidOptionalString('followUpAtUtc', data, 0, 50) &&
              isValidString(data.createdBy, 1, 100) &&
              isValidString(data.createdByName, 1, 100) &&
              isValidOptionalString('assignedTo', data, 0, 100) &&
@@ -726,11 +729,11 @@ service cloud.firestore {
       let allowed = [
         'id', 'brand', 'model', 'ram', 'storage', 'imei', 'condition', 'purchaseAmount',
         'purchaseDate', 'purchaseTime', 'purchasedByStaffId', 'purchasedByStaffName',
-        'status', 'notes', 'hasSensitiveKyc', 'deviceInspectionPhotos',
+        'status', 'soldSaleId', 'notes', 'hasSensitiveKyc', 'deviceInspectionPhotos',
         'inspectionExceptionReason', '_syncedAt'
       ];
       let required = [
-        'id', 'brand', 'model', 'imei', 'condition', 'purchaseAmount',
+        'id', 'brand', 'model', 'imei', 'condition',
         'purchaseDate', 'purchaseTime', 'purchasedByStaffId', 'purchasedByStaffName', 'status'
       ];
 
@@ -743,12 +746,13 @@ service cloud.firestore {
              isValidOptionalString('storage', data, 0, 30) &&
              isValidString(data.imei, 5, 30) &&
              isValidString(data.condition, 1, 50) &&
-             data.purchaseAmount is number && data.purchaseAmount >= 0 &&
+             (!('purchaseAmount' in data) || (resource != null && 'purchaseAmount' in resource.data && data.purchaseAmount == resource.data.purchaseAmount)) &&
              isValidString(data.purchaseDate, 1, 50) &&
              isValidString(data.purchaseTime, 1, 50) &&
              isValidString(data.purchasedByStaffId, 1, 100) &&
              isValidString(data.purchasedByStaffName, 1, 100) &&
              data.status in ['in_stock', 'sold'] &&
+             isValidOptionalString('soldSaleId', data, 1, 100) &&
              isValidOptionalString('notes', data, 0, 1000) &&
              (!('hasSensitiveKyc' in data) || data.hasSensitiveKyc is bool) &&
              (
@@ -804,6 +808,27 @@ service cloud.firestore {
              isValidOptionalString('_syncedAt', data, 0, 50);
     }
 
+    function isValidSecondHandPurchaseFinancial(data) {
+      let allowed = [
+        'id', 'purchaseId', 'purchaseAmount',
+        'recordedByStaffId', 'recordedByStaffName', 'createdAt', '_syncedAt'
+      ];
+      let required = [
+        'id', 'purchaseId', 'purchaseAmount',
+        'recordedByStaffId', 'recordedByStaffName'
+      ];
+
+      return data.keys().hasOnly(allowed) &&
+             data.keys().hasAll(required) &&
+             isValidString(data.id, 1, 100) &&
+             isValidString(data.purchaseId, 1, 100) &&
+             data.purchaseAmount is number && data.purchaseAmount >= 0 &&
+             isValidString(data.recordedByStaffId, 1, 100) &&
+             isValidString(data.recordedByStaffName, 1, 100) &&
+             isValidOptionalString('createdAt', data, 0, 50) &&
+             isValidOptionalString('_syncedAt', data, 0, 50);
+    }
+
     function isValidSecondHandSale(data) {
       let allowed = [
         'id', 'purchaseRecordId', 'buyerName', 'phone', 'address', 'brand', 'model',
@@ -814,7 +839,7 @@ service cloud.firestore {
       ];
       let required = [
         'id', 'buyerName', 'phone', 'address', 'brand', 'model', 'imei',
-        'sellingAmount', 'purchaseAmount', 'profitAmount', 'marginPercent',
+        'sellingAmount',
         'invoiceNumber', 'digitalSignatureUri', 'saleDate', 'saleTime',
         'soldByStaffId', 'soldByStaffName', 'paymentMethod'
       ];
@@ -832,9 +857,9 @@ service cloud.firestore {
              isValidOptionalString('storage', data, 0, 30) &&
              isValidString(data.imei, 5, 30) &&
              data.sellingAmount is number && data.sellingAmount >= 0 &&
-             data.purchaseAmount is number && data.purchaseAmount >= 0 &&
-             data.profitAmount is number &&
-             data.marginPercent is number &&
+             (!('purchaseAmount' in data) || (resource != null && 'purchaseAmount' in resource.data && data.purchaseAmount == resource.data.purchaseAmount)) &&
+             (!('profitAmount' in data) || (resource != null && 'profitAmount' in resource.data && data.profitAmount == resource.data.profitAmount)) &&
+             (!('marginPercent' in data) || (resource != null && 'marginPercent' in resource.data && data.marginPercent == resource.data.marginPercent)) &&
              isValidString(data.invoiceNumber, 1, 100) &&
              isValidString(data.digitalSignatureUri, 1, 500000) &&
              isValidString(data.saleDate, 1, 50) &&
@@ -883,11 +908,34 @@ service cloud.firestore {
              isValidOptionalString('_syncedAt', data, 0, 50);
     }
 
+    function isValidSecondHandSaleFinancial(data) {
+      let allowed = [
+        'id', 'saleId', 'purchaseAmount', 'profitAmount', 'marginPercent',
+        'recordedByStaffId', 'recordedByStaffName', 'createdAt', '_syncedAt'
+      ];
+      let required = [
+        'id', 'saleId', 'purchaseAmount', 'profitAmount', 'marginPercent',
+        'recordedByStaffId', 'recordedByStaffName'
+      ];
+
+      return data.keys().hasOnly(allowed) &&
+             data.keys().hasAll(required) &&
+             isValidString(data.id, 1, 100) &&
+             isValidString(data.saleId, 1, 100) &&
+             data.purchaseAmount is number && data.purchaseAmount >= 0 &&
+             data.profitAmount is number &&
+             data.marginPercent is number &&
+             isValidString(data.recordedByStaffId, 1, 100) &&
+             isValidString(data.recordedByStaffName, 1, 100) &&
+             isValidOptionalString('createdAt', data, 0, 50) &&
+             isValidOptionalString('_syncedAt', data, 0, 50);
+    }
+
     function isValidSalesTarget(data) {
       let allowed = [
         'id', 'staffId', 'staffName', 'month', 'targetAmount', 'achievedAmount',
         'targetUnits', 'achievedUnits', 'incentivePercent', 'calculatedIncentive',
-        'incentiveStatus', 'incentiveRuleType', 'approvedBy', 'approvedAt',
+        'incentiveStatus', 'incentiveRuleType', 'incentiveThresholdPercent', 'approvedBy', 'approvedAt',
         'branchId', 'updatedAt', '_syncedAt'
       ];
       let required = [
@@ -909,6 +957,7 @@ service cloud.firestore {
              data.calculatedIncentive is number && data.calculatedIncentive >= 0 &&
              (!('incentiveStatus' in data) || (data.incentiveStatus is string && data.incentiveStatus in ['pending', 'approved', 'rejected'])) &&
              (!('incentiveRuleType' in data) || (data.incentiveRuleType is string && data.incentiveRuleType in ['percentage_of_sales', 'unconfigured'])) &&
+             (!('incentiveThresholdPercent' in data) || (data.incentiveThresholdPercent is number && data.incentiveThresholdPercent >= 0 && data.incentiveThresholdPercent <= 200)) &&
              isValidOptionalString('approvedBy', data, 0, 100) &&
              isValidOptionalString('approvedAt', data, 0, 64) &&
              isValidOptionalString('branchId', data, 0, 64) &&
@@ -982,11 +1031,9 @@ service cloud.firestore {
     function isValidNotification(data) {
       let allowed = [
         'id', 'userId', 'title', 'body', 'type', 'timestamp', 'read',
-        'relatedId', 'deepLink', 'createdBy', 'authorName', 'priority', 'status',
+        'relatedId', 'createdBy', 'authorName', 'priority', 'status',
         'startDate', 'expiryDate', 'targetAudience', 'targetStaffIds',
-        'readBy', '_syncedAt', 'deliveryStatus', 'pushAttemptStartedAt',
-        'pushAttemptedAt', 'pushSuccessCount', 'pushFailureCount', 'resolvedRecipientCount',
-        'pushError'
+        'readBy', '_syncedAt'
       ];
       let required = ['id', 'userId', 'title', 'body', 'type', 'timestamp', 'read'];
 
@@ -1003,7 +1050,6 @@ service cloud.firestore {
              isValidString(data.timestamp, 1, 50) &&
              data.read is bool &&
              isValidOptionalString('relatedId', data, 0, 100) &&
-             isValidOptionalString('deepLink', data, 0, 300) &&
              isValidOptionalString('createdBy', data, 0, 100) &&
              isValidOptionalString('authorName', data, 0, 100) &&
              (!('priority' in data) || data.priority in ['normal', 'high', 'urgent']) &&
@@ -1013,13 +1059,6 @@ service cloud.firestore {
              (!('targetAudience' in data) || data.targetAudience in ['all', 'specific_staff', 'admin']) &&
              (!('targetStaffIds' in data) || (data.targetStaffIds is list && data.targetStaffIds.size() <= 100)) &&
              (!('readBy' in data) || (data.readBy is list && data.readBy.size() <= 1000)) &&
-             (!('deliveryStatus' in data) || data.deliveryStatus in ['queued', 'attempting', 'attempted', 'partial', 'no_tokens', 'failed']) &&
-             isValidOptionalString('pushAttemptStartedAt', data, 0, 50) &&
-             isValidOptionalString('pushAttemptedAt', data, 0, 50) &&
-             (!('pushSuccessCount' in data) || (data.pushSuccessCount is int && data.pushSuccessCount >= 0)) &&
-             (!('pushFailureCount' in data) || (data.pushFailureCount is int && data.pushFailureCount >= 0)) &&
-             (!('resolvedRecipientCount' in data) || (data.resolvedRecipientCount is int && data.resolvedRecipientCount >= 0)) &&
-             isValidOptionalString('pushError', data, 0, 100) &&
              // Audience and staff targeting consistency
              (!('targetAudience' in data) || data.targetAudience != 'all' || (!('targetStaffIds' in data) || data.targetStaffIds.size() == 0)) &&
              (!('targetAudience' in data) || data.targetAudience != 'all' || data.userId != 'targeted') &&
@@ -1315,6 +1354,109 @@ service cloud.firestore {
              (!('fcmTokens' in newData) || ('fcmTokens' in oldData && newData.fcmTokens == oldData.fcmTokens) || isValidFcmTokenList(newData.fcmTokens));
     }
 
+    function isValidLeaveRequest(data) {
+      return data.keys().hasOnly([
+               'id', 'staffId', 'staffName', 'branchId', 'branchName',
+               'leaveType', 'fromDate', 'toDate', 'reason', 'status',
+               'createdAt', 'updatedAt', 'reviewedBy', 'reviewedByName',
+               'reviewedAt', 'rejectionReason', '_syncedAt'
+             ]) &&
+             data.keys().hasAll([
+               'id', 'staffId', 'staffName', 'leaveType',
+               'fromDate', 'toDate', 'reason', 'status', 'createdAt'
+             ]) &&
+             isValidString(data.id, 1, 100) &&
+             isValidString(data.staffId, 1, 100) &&
+             isValidString(data.staffName, 1, 100) &&
+             data.leaveType in ['casual', 'sick', 'emergency', 'other'] &&
+             isValidDateString(data.fromDate) &&
+             isValidDateString(data.toDate) &&
+             data.fromDate <= data.toDate &&
+             isValidString(data.reason, 3, 300) &&
+             data.status in ['pending', 'approved', 'rejected'] &&
+             isValidString(data.createdAt, 1, 50) &&
+             isValidOptionalString('branchId', data, 0, 100) &&
+             isValidOptionalString('branchName', data, 0, 150) &&
+             isValidOptionalString('updatedAt', data, 0, 50) &&
+             isValidOptionalString('reviewedBy', data, 0, 100) &&
+             isValidOptionalString('reviewedByName', data, 0, 100) &&
+             isValidOptionalString('reviewedAt', data, 0, 50) &&
+             isValidOptionalString('rejectionReason', data, 0, 300) &&
+             isValidOptionalString('_syncedAt', data, 0, 50);
+    }
+
+    function isValidAdminActivityNotification(data) {
+      return data.keys().hasOnly([
+               'id', 'module', 'eventType', 'actorId', 'actorName',
+               'recordId', 'title', 'description', 'createdAt', 'read',
+               'readAt', 'readBy'
+             ]) &&
+             data.keys().hasAll([
+               'id', 'module', 'eventType', 'actorId', 'actorName',
+               'recordId', 'title', 'description', 'createdAt', 'read'
+             ]) &&
+             isValidString(data.id, 1, 160) &&
+             data.module in ['staff', 'attendance', 'leads', 'secondhand', 'payroll', 'prices'] &&
+             isValidString(data.eventType, 1, 80) &&
+             isValidString(data.actorId, 1, 100) &&
+             isValidString(data.actorName, 1, 100) &&
+             isValidString(data.recordId, 1, 120) &&
+             isValidString(data.title, 1, 160) &&
+             isValidString(data.description, 1, 300) &&
+             data.createdAt is timestamp &&
+             data.read is bool &&
+             (!('readAt' in data) || data.readAt is timestamp || isValidString(data.readAt, 0, 50)) &&
+             isValidOptionalString('readBy', data, 0, 100);
+    }
+
+    function isValidStaffAdminActivityEvent(notifId, data) {
+      return data.recordId.matches('^[^/]+$') &&
+        notifId == 'act_' + data.eventType + '_' + data.recordId && (
+        (
+          data.module == 'attendance' &&
+          data.eventType == 'leave_submitted' &&
+          !exists(/databases/$(database)/documents/leave_requests/$(data.recordId)) &&
+          existsAfter(/databases/$(database)/documents/leave_requests/$(data.recordId)) &&
+          getAfter(/databases/$(database)/documents/leave_requests/$(data.recordId)).data.staffId == request.auth.uid &&
+          getAfter(/databases/$(database)/documents/leave_requests/$(data.recordId)).data.status == 'pending'
+        ) || (
+          data.module == 'leads' &&
+          data.eventType == 'lead_created' &&
+          !exists(/databases/$(database)/documents/leads/$(data.recordId)) &&
+          existsAfter(/databases/$(database)/documents/leads/$(data.recordId)) &&
+          getAfter(/databases/$(database)/documents/leads/$(data.recordId)).data.createdBy == request.auth.uid
+        ) || (
+          data.module == 'secondhand' &&
+          data.eventType == 'secondhand_purchase_created' &&
+          !exists(/databases/$(database)/documents/second_hand_purchases/$(data.recordId)) &&
+          existsAfter(/databases/$(database)/documents/second_hand_purchases/$(data.recordId)) &&
+          getAfter(/databases/$(database)/documents/second_hand_purchases/$(data.recordId)).data.purchasedByStaffId == request.auth.uid
+        ) || (
+          data.module == 'secondhand' &&
+          data.eventType == 'secondhand_sale_created' &&
+          !exists(/databases/$(database)/documents/second_hand_sales/$(data.recordId)) &&
+          existsAfter(/databases/$(database)/documents/second_hand_sales/$(data.recordId)) &&
+          getAfter(/databases/$(database)/documents/second_hand_sales/$(data.recordId)).data.soldByStaffId == request.auth.uid
+        ) || (
+          data.module == 'staff' &&
+          data.eventType == 'device_change_requested' &&
+          !exists(/databases/$(database)/documents/device_change_requests/$(data.recordId)) &&
+          existsAfter(/databases/$(database)/documents/device_change_requests/$(data.recordId)) &&
+          getAfter(/databases/$(database)/documents/device_change_requests/$(data.recordId)).data.userId == request.auth.uid &&
+          getAfter(/databases/$(database)/documents/device_change_requests/$(data.recordId)).data.status == 'pending' &&
+          getAfter(/databases/$(database)/documents/device_change_requests/$(data.recordId)).data.get('requestKind', 'device_change') != 'face_recovery'
+        ) || (
+          data.module == 'staff' &&
+          data.eventType == 'face_recovery_requested' &&
+          !exists(/databases/$(database)/documents/device_change_requests/$(data.recordId)) &&
+          existsAfter(/databases/$(database)/documents/device_change_requests/$(data.recordId)) &&
+          getAfter(/databases/$(database)/documents/device_change_requests/$(data.recordId)).data.userId == request.auth.uid &&
+          getAfter(/databases/$(database)/documents/device_change_requests/$(data.recordId)).data.status == 'pending' &&
+          getAfter(/databases/$(database)/documents/device_change_requests/$(data.recordId)).data.get('requestKind', '') == 'face_recovery'
+        )
+      );
+    }
+
     // 1. Users Collection
     
 match /users/{userId} {
@@ -1529,11 +1671,19 @@ match /users/{userId} {
 
     // 5. Second-Hand Purchases Collection
     match /second_hand_purchases/{purchaseId} {
-      // Admin can read all purchases; staff can read purchases they recorded or in-stock inventory for resale
+      // Admin can read all purchases (including legacy docs with confidential financial fields);
+      // non-admin Staff/Manager cannot read legacy parent docs that contain purchaseAmount, profitAmount, or marginPercent
       allow read: if isAuthenticated() && (
         isAdmin() ||
-        resource.data.purchasedByStaffId == request.auth.uid ||
-        resource.data.status == 'in_stock'
+        (
+          !('purchaseAmount' in resource.data) &&
+          !('profitAmount' in resource.data) &&
+          !('marginPercent' in resource.data) &&
+          (
+            resource.data.purchasedByStaffId == request.auth.uid ||
+            resource.data.status == 'in_stock'
+          )
+        )
       );
 
       // Staff can record second-hand purchase (inventory & resale only)
@@ -1541,8 +1691,23 @@ match /users/{userId} {
         isAdmin() || request.resource.data.purchasedByStaffId == request.auth.uid
       );
 
-      // Legal & financial buyback records can only be updated/deleted by Admin
-      allow update: if isAdmin() && isValidSecondHandPurchase(request.resource.data);
+      // Legal & financial buyback records can only be updated/deleted by Admin,
+      // except for a tightly constrained atomic Staff sale-to-purchase transition (in_stock -> sold)
+      allow update: if (isAdmin() && isValidSecondHandPurchase(request.resource.data)) || (
+        isAuthenticated() &&
+        isValidSecondHandPurchase(request.resource.data) &&
+        resource.data.status == 'in_stock' &&
+        request.resource.data.status == 'sold' &&
+        'soldSaleId' in request.resource.data &&
+        isValidString(request.resource.data.soldSaleId, 1, 100) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'soldSaleId', '_syncedAt']) &&
+        existsAfter(/databases/$(database)/documents/second_hand_sales/$(request.resource.data.soldSaleId)) &&
+        getAfter(/databases/$(database)/documents/second_hand_sales/$(request.resource.data.soldSaleId)).data.soldByStaffId == request.auth.uid &&
+        getAfter(/databases/$(database)/documents/second_hand_sales/$(request.resource.data.soldSaleId)).data.purchaseRecordId == purchaseId &&
+        getAfter(/databases/$(database)/documents/second_hand_sales/$(request.resource.data.soldSaleId)).data.imei == resource.data.imei &&
+        getAfter(/databases/$(database)/documents/second_hand_sales/$(request.resource.data.soldSaleId)).data.sellingAmount is number &&
+        getAfter(/databases/$(database)/documents/second_hand_sales/$(request.resource.data.soldSaleId)).data.sellingAmount > 0
+      );
       allow delete: if isAdmin();
 
       // Sensitive KYC Subcollection (raw customer Aadhaar numbers and identity proofs)
@@ -1554,8 +1719,24 @@ match /users/{userId} {
           (
             request.resource.data.recordedByStaffId == request.auth.uid &&
             request.resource.data.purchaseId == purchaseId &&
-            exists(/databases/$(database)/documents/second_hand_purchases/$(purchaseId)) &&
-            get(/databases/$(database)/documents/second_hand_purchases/$(purchaseId)).data.purchasedByStaffId == request.auth.uid
+            existsAfter(/databases/$(database)/documents/second_hand_purchases/$(purchaseId)) &&
+            getAfter(/databases/$(database)/documents/second_hand_purchases/$(purchaseId)).data.purchasedByStaffId == request.auth.uid
+          ) ||
+          isAdmin()
+        );
+        allow update, delete: if isAdmin();
+      }
+
+      // Sensitive Financial Subcollection (confidential buyback purchaseAmount)
+      // Only store administrator can read/update/delete; staff can create only for purchases they recorded.
+      match /financial_sensitive/{finId} {
+        allow read: if isAdmin();
+        allow create: if isAuthenticated() && isValidSecondHandPurchaseFinancial(request.resource.data) && (
+          (
+            request.resource.data.recordedByStaffId == request.auth.uid &&
+            request.resource.data.purchaseId == purchaseId &&
+            existsAfter(/databases/$(database)/documents/second_hand_purchases/$(purchaseId)) &&
+            getAfter(/databases/$(database)/documents/second_hand_purchases/$(purchaseId)).data.purchasedByStaffId == request.auth.uid
           ) ||
           isAdmin()
         );
@@ -1565,10 +1746,16 @@ match /users/{userId} {
 
     // 6. Second-Hand Sales Collection
     match /second_hand_sales/{saleId} {
-      // Staff can read ONLY their own sales; Admin can read all sales
+      // Admin can read all sales (including legacy docs);
+      // non-admin Staff/Manager can read ONLY their own clean sales without confidential financial fields
       allow read: if isAuthenticated() && (
         isAdmin() ||
-        resource.data.soldByStaffId == request.auth.uid
+        (
+          !('purchaseAmount' in resource.data) &&
+          !('profitAmount' in resource.data) &&
+          !('marginPercent' in resource.data) &&
+          resource.data.soldByStaffId == request.auth.uid
+        )
       );
 
       // Staff can record sales of refurbished / 2nd hand phones with invoice
@@ -1589,8 +1776,24 @@ match /users/{userId} {
           (
             request.resource.data.recordedByStaffId == request.auth.uid &&
             request.resource.data.saleId == saleId &&
-            exists(/databases/$(database)/documents/second_hand_sales/$(saleId)) &&
-            get(/databases/$(database)/documents/second_hand_sales/$(saleId)).data.soldByStaffId == request.auth.uid
+            existsAfter(/databases/$(database)/documents/second_hand_sales/$(saleId)) &&
+            getAfter(/databases/$(database)/documents/second_hand_sales/$(saleId)).data.soldByStaffId == request.auth.uid
+          ) ||
+          isAdmin()
+        );
+        allow update, delete: if isAdmin();
+      }
+
+      // Sensitive Financial Subcollection (confidential purchaseAmount, profitAmount, marginPercent)
+      // Only store administrator can read/update/delete; staff can create only for sales they recorded.
+      match /financial_sensitive/{finId} {
+        allow read: if isAdmin();
+        allow create: if isAuthenticated() && isValidSecondHandSaleFinancial(request.resource.data) && (
+          (
+            request.resource.data.recordedByStaffId == request.auth.uid &&
+            request.resource.data.saleId == saleId &&
+            existsAfter(/databases/$(database)/documents/second_hand_sales/$(saleId)) &&
+            getAfter(/databases/$(database)/documents/second_hand_sales/$(saleId)).data.soldByStaffId == request.auth.uid
           ) ||
           isAdmin()
         );
@@ -1854,6 +2057,76 @@ match /users/{userId} {
         isValidBranch(request.resource.data, branchId);
       allow delete: if isAdmin() &&
         branchId in ['branch_1', 'branch_2', 'branch_3'];
+    }
+
+    // 16. Collection Group Read for Second-Hand Financial Sensitive Subcollections
+    // Required for Admin collectionGroup('financial_sensitive') queries across purchases and sales.
+    match /{path=**}/financial_sensitive/{finId} {
+      allow read: if isAdmin();
+    }
+
+    // 17. Leave Requests Collection
+    match /leave_requests/{requestId} {
+      allow read: if isAuthenticated() && (isAdmin() || resource.data.staffId == request.auth.uid);
+
+      allow create: if isAuthenticated() &&
+        isValidLeaveRequest(request.resource.data) &&
+        request.resource.data.id == requestId &&
+        (
+          isAdmin() || (
+            userDocExists() &&
+            getUserData().isActive == true &&
+            request.resource.data.staffId == request.auth.uid &&
+            request.resource.data.status == 'pending' &&
+            !('reviewedBy' in request.resource.data) &&
+            !('reviewedAt' in request.resource.data)
+          )
+        );
+
+      allow update: if isAuthenticated() &&
+        isValidLeaveRequest(request.resource.data) &&
+        isAdmin() &&
+        resource.data.status == 'pending' &&
+        request.resource.data.status in ['approved', 'rejected'] &&
+        request.resource.data.staffId == resource.data.staffId &&
+        request.resource.data.leaveType == resource.data.leaveType &&
+        request.resource.data.fromDate == resource.data.fromDate &&
+        request.resource.data.toDate == resource.data.toDate &&
+        request.resource.data.reason == resource.data.reason &&
+        request.resource.data.reviewedBy == request.auth.uid &&
+        request.resource.data.reviewedAt is string;
+
+      allow delete: if isAdmin();
+    }
+
+    // 18. Admin Activity Notifications Collection
+    match /admin_activity_notifications/{notifId} {
+      allow read: if isAdmin();
+
+      allow create: if isAuthenticated() &&
+        isValidAdminActivityNotification(request.resource.data) &&
+        request.resource.data.id == notifId &&
+        request.resource.data.read == false &&
+        request.resource.data.actorId == request.auth.uid &&
+        request.resource.data.createdAt == request.time &&
+        !('readAt' in request.resource.data) &&
+        !('readBy' in request.resource.data) &&
+        (
+          isAdmin() || (
+            userDocExists() &&
+            getUserData().isActive == true &&
+            request.resource.data.actorName == getUserData().name &&
+            isValidStaffAdminActivityEvent(notifId, request.resource.data)
+          )
+        );
+
+      allow update: if isAdmin() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read', 'readAt', 'readBy']) &&
+        request.resource.data.read is bool &&
+        (!('readAt' in request.resource.data) || request.resource.data.readAt is timestamp || isValidString(request.resource.data.readAt, 0, 50)) &&
+        isValidOptionalString('readBy', request.resource.data, 0, 100);
+
+      allow delete: if isAdmin();
     }
   }
 }

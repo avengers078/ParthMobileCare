@@ -193,7 +193,30 @@ export interface StaffInvitation {
   acceptedByUid?: string;
 }
 
-export type AttendanceStatus = 'present' | 'late' | 'half_day' | 'early_exit' | 'absent';
+export type AttendanceStatus = 'present' | 'late' | 'half_day' | 'early_exit' | 'absent' | 'leave';
+
+export type LeaveType = 'casual' | 'sick' | 'emergency' | 'other';
+export type LeaveRequestStatus = 'pending' | 'approved' | 'rejected';
+
+export interface LeaveRequest {
+  id: string;
+  staffId: string;
+  staffName: string;
+  branchId?: string;
+  branchName?: string;
+  leaveType: LeaveType;
+  fromDate: string; // YYYY-MM-DD
+  toDate: string; // YYYY-MM-DD
+  reason: string;
+  status: LeaveRequestStatus;
+  createdAt: string;
+  updatedAt?: string;
+  reviewedBy?: string;
+  reviewedByName?: string;
+  reviewedAt?: string;
+  rejectionReason?: string;
+  _syncedAt?: string;
+}
 
 export interface GeoPoint {
   latitude: number;
@@ -360,7 +383,6 @@ export interface CustomerLead {
   status: LeadStatus;
   followUpDate?: string; // YYYY-MM-DD
   followUpTime?: string; // HH:mm
-  followUpAtUtc?: string;
   createdBy: string;
   createdByName: string;
   assignedTo?: string;
@@ -551,6 +573,7 @@ export interface SalesTarget {
   calculatedIncentive: number;
   incentiveStatus?: 'pending' | 'approved' | 'rejected';
   incentiveRuleType?: 'percentage_of_sales' | 'unconfigured';
+  incentiveThresholdPercent?: number;
   approvedBy?: string;
   approvedAt?: string;
   branchId?: string;
@@ -604,12 +627,11 @@ export interface AppNotification {
   userId: string;
   title: string;
   body: string;
-  type: 'follow_up' | 'attendance' | 'lead' | 'purchase' | 'sale' | 'target' | 'announcement';
+  type: 'follow_up' | 'attendance' | 'lead' | 'purchase' | 'sale' | 'target' | 'announcement' | 'whatsapp_failure';
   priority?: 'normal' | 'high' | 'urgent';
   timestamp: string;
   read: boolean;
   relatedId?: string;
-  deepLink?: string;
   createdBy?: string;
   authorName?: string;
   status?: 'published' | 'draft' | 'scheduled' | 'archived';
@@ -620,13 +642,6 @@ export interface AppNotification {
   readBy?: string[];
   updatedAt?: string;
   _syncedAt?: string;
-  deliveryStatus?: 'queued' | 'attempting' | 'attempted' | 'partial' | 'no_tokens' | 'failed';
-  pushAttemptStartedAt?: string;
-  pushAttemptedAt?: string;
-  pushSuccessCount?: number;
-  pushFailureCount?: number;
-  resolvedRecipientCount?: number;
-  pushError?: string;
 }
 
 export type AdminAuditActionType =

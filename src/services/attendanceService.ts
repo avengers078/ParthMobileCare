@@ -246,7 +246,11 @@ export class AttendanceService {
       };
     }
 
-    if (!verificationToken?.facePhotoStoragePath?.startsWith(`attendance_face_photos/${user.id}/`)) {
+    const photoRef = verificationToken?.facePhotoStoragePath || '';
+    const hasValidPhotoRef =
+      photoRef.startsWith(`attendance_face_photos/${user.id}/`) ||
+      photoRef.startsWith(`cloudinary_auth:parth_mobile_care/attendance_private/${user.id}/`);
+    if (!hasValidPhotoRef) {
       return { success: false, message: 'Attendance photo is missing. Please complete face verification and photo capture again.' };
     }
 
@@ -531,7 +535,11 @@ export class AttendanceService {
       };
     }
 
-    if (!verificationToken?.facePhotoStoragePath?.startsWith(`attendance_face_photos/${user.id}/`)) {
+    const photoRef = verificationToken?.facePhotoStoragePath || '';
+    const hasValidPhotoRef =
+      photoRef.startsWith(`attendance_face_photos/${user.id}/`) ||
+      photoRef.startsWith(`cloudinary_auth:parth_mobile_care/attendance_private/${user.id}/`);
+    if (!hasValidPhotoRef) {
       return { success: false, message: 'Attendance photo is missing. Please complete face verification and photo capture again.' };
     }
 

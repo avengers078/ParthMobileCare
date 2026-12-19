@@ -12,22 +12,31 @@ jest.mock('../src/services/firebase', () => ({
 
 const mockSyncDocument = jest.fn().mockResolvedValue(true);
 
-jest.mock('../src/services/firestoreSync', () => {
-  const actual = jest.requireActual('../src/services/firestoreSync');
-  return {
-    ...actual,
-    FirestoreSyncService: {
-      ...actual.FirestoreSyncService,
-      syncDocument: (...args: any[]) => mockSyncDocument(...args),
-    },
-  };
-});
+jest.mock('firebase/firestore', () => ({
+  doc: jest.fn((_db, col, id) => ({ col, id })),
+  serverTimestamp: jest.fn(() => ({ _serverTimestamp: true })),
+  writeBatch: jest.fn(() => {
+    const ops: Array<() => Promise<any>> = [];
+    return {
+      set: (ref: any, data: any) => ops.push(() => mockSyncDocument(ref.col, ref.id, data)),
+      update: (ref: any, data: any) => ops.push(() => mockSyncDocument(ref.col, ref.id, data)),
+      delete: () => ops.push(async () => undefined),
+      commit: async () => {
+        for (const op of ops) {
+          await op();
+        }
+      },
+    };
+  }),
+}));
 
+import { FirestoreSyncService } from '../src/services/firestoreSync';
 import { StorageService } from '../src/services/storageService';
 
 describe('Buy & Sell Separated Image Persistence (StorageService.savePurchase)', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    jest.spyOn(FirestoreSyncService, 'syncDocument').mockImplementation((...args: any[]) => mockSyncDocument(...args));
   });
 
   const basePurchase: SecondHandPurchase = {
@@ -65,7 +74,7 @@ describe('Buy & Sell Separated Image Persistence (StorageService.savePurchase)',
   test('stores customerPhotoUri separately from deviceInspectionPhotos and filters out file:// URIs', async () => {
     await StorageService.savePurchase(basePurchase);
 
-    expect(mockSyncDocument).toHaveBeenCalledTimes(2);
+    expect(mockSyncDocument).toHaveBeenCalledTimes(4);
 
     const parentCall = mockSyncDocument.mock.calls.find(
       ([collection, id]) => collection === 'second_hand_purchases' && id === 'pur_sep_test_1'
@@ -74,9 +83,16 @@ describe('Buy & Sell Separated Image Persistence (StorageService.savePurchase)',
       ([collection, id]) =>
         collection === 'second_hand_purchases/pur_sep_test_1/kyc_sensitive' && id === 'record'
     );
+    const finCall = mockSyncDocument.mock.calls.find(
+      ([collection, id]) =>
+        collection === 'second_hand_purchases/pur_sep_test_1/financial_sensitive' && id === 'record'
+    );
 
     expect(parentCall).toBeDefined();
     expect(kycCall).toBeDefined();
+    expect(finCall).toBeDefined();
+    expect(parentCall![2].purchaseAmount).toBeUndefined();
+    expect(finCall![2].purchaseAmount).toBe(35000);
 
     const parentDoc = parentCall![2];
     const kycDoc = kycCall![2];

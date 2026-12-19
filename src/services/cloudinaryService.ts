@@ -471,4 +471,85 @@ export class CloudinaryService {
       quality: 'auto',
     });
   }
+
+  /**
+   * Uploads an attendance verification selfie using a signed, authenticated Cloudinary delivery
+   * (`type: 'authenticated'`). Never uses the unsigned public preset and never stores API secrets
+   * in the mobile client. Requires EXPO_PUBLIC_CLOUDINARY_SIGNER_URL and a valid Firebase ID token.
+   */
+  static async uploadAuthenticatedAttendancePhoto(
+    localUri: string,
+    userId: string,
+    action: 'punch_in' | 'punch_out',
+    firebaseIdToken: string
+  ): Promise<{ success: boolean; storageRef?: string; error?: string }> {
+    const signerBase =
+      (typeof process !== 'undefined' && process.env?.EXPO_PUBLIC_CLOUDINARY_SIGNER_URL) || '';
+    if (!signerBase.trim()) {
+      return {
+        success: false,
+        error: 'Attendance photo signing service is not configured. Please contact your administrator.',
+      };
+    }
+    if (!localUri || !userId || !firebaseIdToken) {
+      return {
+        success: false,
+        error: 'Missing required photo, user identity, or authentication token.',
+      };
+    }
+
+    try {
+      const signRes = await fetch(`${signerBase.replace(/\/+$/, '')}/sign-attendance-upload`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${firebaseIdToken}`,
+        },
+        body: JSON.stringify({ userId, action }),
+      });
+      const signData = await signRes.json().catch(() => ({}));
+      if (!signRes.ok || !signData?.signature || !signData?.apiKey || !signData?.publicId) {
+        return {
+          success: false,
+          error: signData?.error || 'Could not authorize secure attendance photo upload.',
+        };
+      }
+
+      const cloudName = signData.cloudName || this.config.cloudName;
+      const endpoint = `https://api.cloudinary.com/v1_1/${cloudName}/image/upload`;
+      const formData = new FormData();
+      formData.append('api_key', String(signData.apiKey));
+      formData.append('timestamp', String(signData.timestamp));
+      formData.append('signature', String(signData.signature));
+      formData.append('public_id', String(signData.publicId));
+      formData.append('type', 'authenticated');
+      if (signData.folder) {
+        formData.append('folder', String(signData.folder));
+      }
+      formData.append('file', {
+        uri: localUri,
+        type: 'image/jpeg',
+        name: `${userId}_${action}_${Date.now()}.jpg`,
+      } as any);
+
+      const uploadRes = await fetch(endpoint, { method: 'POST', body: formData as any });
+      const uploadJson = await uploadRes.json().catch(() => ({}));
+      if (!uploadRes.ok || !uploadJson?.public_id) {
+        return {
+          success: false,
+          error: uploadJson?.error?.message || 'Secure attendance photo upload failed.',
+        };
+      }
+
+      return {
+        success: true,
+        storageRef: `cloudinary_auth:${uploadJson.public_id}`,
+      };
+    } catch (err: any) {
+      return {
+        success: false,
+        error: err?.message || 'Could not securely upload your attendance photo.',
+      };
+    }
+  }
 }

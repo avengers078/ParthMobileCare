@@ -134,6 +134,7 @@ describe('Permanent Attendance Reliability & Offline Audit Log Hardening', () =>
         livenessScore: 0.95,
         expiresAt: new Date(Date.now() + 60000).toISOString(),
         signature: 'sig',
+        facePhotoStoragePath: 'attendance_face_photos/staff_1/test_photo.jpg',
       } as any
     );
 
@@ -164,6 +165,7 @@ describe('Permanent Attendance Reliability & Offline Audit Log Hardening', () =>
         livenessScore: 0.95,
         expiresAt: new Date(Date.now() + 60000).toISOString(),
         signature: 'sig',
+        facePhotoStoragePath: 'attendance_face_photos/staff_1/test_photo.jpg',
       } as any
     );
 
@@ -193,6 +195,7 @@ describe('Permanent Attendance Reliability & Offline Audit Log Hardening', () =>
         livenessScore: 0.95,
         expiresAt: new Date(Date.now() + 60000).toISOString(),
         signature: 'sig',
+        facePhotoStoragePath: 'attendance_face_photos/staff_1/test_photo.jpg',
       } as any
     );
 

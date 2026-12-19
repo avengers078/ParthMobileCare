@@ -211,13 +211,16 @@ describe('Attendance Service Workflow & Sequence Integrity', () => {
 
   test('blocks Punch In when outside the 30m allowed radius', async () => {
     const farAwayCoords = { latitude: 21.1800, longitude: 72.8400 }; // ~1.4 km away
-    const token = FaceRecognitionService.generateVerificationToken(
-      mockUser.id,
-      'punch_in',
-      0.95,
-      0.98,
-      ['blink', 'smile']
-    );
+    const token = {
+      ...FaceRecognitionService.generateVerificationToken(
+        mockUser.id,
+        'punch_in',
+        0.95,
+        0.98,
+        ['blink', 'smile']
+      ),
+      facePhotoStoragePath: `attendance_face_photos/${mockUser.id}/punch_in_test.jpg`,
+    };
 
     const result = await AttendanceService.punchIn(
       mockUser,
@@ -271,13 +274,16 @@ describe('Attendance Service Workflow & Sequence Integrity', () => {
     jest.spyOn(StorageService, 'getAttendanceRecords').mockResolvedValueOnce([]);
 
     const shopCoords = { latitude: 21.1702, longitude: 72.8311 };
-    const token = FaceRecognitionService.generateVerificationToken(
-      mockUser.id,
-      'punch_out',
-      0.95,
-      0.98,
-      ['blink', 'smile']
-    );
+    const token = {
+      ...FaceRecognitionService.generateVerificationToken(
+        mockUser.id,
+        'punch_out',
+        0.95,
+        0.98,
+        ['blink', 'smile']
+      ),
+      facePhotoStoragePath: `attendance_face_photos/${mockUser.id}/punch_out_test.jpg`,
+    };
 
     const result = await AttendanceService.punchOut(
       mockUser,
@@ -308,13 +314,16 @@ describe('Attendance Service Workflow & Sequence Integrity', () => {
     ]);
 
     const shopCoords = { latitude: 21.1702, longitude: 72.8311 };
-    const token = FaceRecognitionService.generateVerificationToken(
-      mockUser.id,
-      'punch_in',
-      0.95,
-      0.98,
-      ['blink', 'smile']
-    );
+    const token = {
+      ...FaceRecognitionService.generateVerificationToken(
+        mockUser.id,
+        'punch_in',
+        0.95,
+        0.98,
+        ['blink', 'smile']
+      ),
+      facePhotoStoragePath: `attendance_face_photos/${mockUser.id}/punch_in_test.jpg`,
+    };
 
     const result = await AttendanceService.punchIn(
       mockUser,

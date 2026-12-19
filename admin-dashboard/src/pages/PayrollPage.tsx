@@ -30,11 +30,16 @@ import {
 } from '../components/common';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
-import { User as StaffUser, SalarySlip, SalesTarget, Branch } from '../types';
+import { User as StaffUser, SalarySlip, SalesTarget, Branch, SecondHandSale, CustomerLead } from '../types';
 import { NavigationParams } from '../utils/notificationRouter';
 import { formatDateIST, getISTDateString, getISTMonthString } from '../utils/dateUtils';
 import { DEFAULT_PAGE_SIZE, paginateItems } from '../utils/pagination';
-import { calculateSalesIncentive, calculateNetPayable, getEffectiveSlipStatus, resolvePayableIncentive } from '../utils/payrollUtils';
+import { calculateNetPayable, getEffectiveSlipStatus, resolvePayableIncentive } from '../utils/payrollUtils';
+import {
+  computeMonthlyLeadsPerformance,
+  computeMonthlySalesPerformance,
+  evaluateTargetIncentive,
+} from '../utils/targetPerformance';
 import { resolveBranchDetails } from '../utils/staffValidation';
 
 interface PayrollPageProps {
@@ -58,6 +63,8 @@ export const PayrollPage: React.FC<PayrollPageProps> = ({ initialParams, onClear
   const [branches, setBranches] = useState<Branch[]>(() => ApiService.getStaleCache<Branch[]>('branches') ?? []);
   const [slips, setSlips] = useState<SalarySlip[]>(() => cachedSlips ?? []);
   const [targets, setTargets] = useState<SalesTarget[]>(() => cachedTargets ?? []);
+  const [sales, setSales] = useState<SecondHandSale[]>(() => ApiService.getStaleCache<SecondHandSale[]>('sales') ?? []);
+  const [leads, setLeads] = useState<CustomerLead[]>(() => ApiService.getStaleCache<CustomerLead[]>('leads') ?? []);
   const [loading, setLoading] = useState(!hasCachedPayroll);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -85,8 +92,8 @@ export const PayrollPage: React.FC<PayrollPageProps> = ({ initialParams, onClear
   const [targetStaff, setTargetStaff] = useState<StaffUser | null>(null);
   const [targetAmountInput, setTargetAmountInput] = useState('0');
   const [targetUnitsInput, setTargetUnitsInput] = useState('0');
-  const [achievedAmountInput, setAchievedAmountInput] = useState('0');
   const [incentivePercentInput, setIncentivePercentInput] = useState('0');
+  const [incentiveThresholdInput, setIncentiveThresholdInput] = useState('100');
   const [incentiveStatusInput, setIncentiveStatusInput] = useState<'pending' | 'approved' | 'rejected'>('pending');
   const [targetSaving, setTargetSaving] = useState(false);
 
@@ -112,16 +119,20 @@ export const PayrollPage: React.FC<PayrollPageProps> = ({ initialParams, onClear
       setLoading(true);
     }
     try {
-    const [u, s, t, b] = await Promise.all([
+      const [u, s, t, b, shSales, leadList] = await Promise.all([
         ApiService.getUsers(forceRefresh),
         ApiService.getSalarySlips(selectedMonth, forceRefresh),
         ApiService.getSalesTargets(selectedMonth, forceRefresh),
         ApiService.getBranches(forceRefresh).catch(() => ApiService.getStaleCache<Branch[]>('branches') ?? []),
+        ApiService.getSecondHandSales(forceRefresh).catch(() => ApiService.getStaleCache<SecondHandSale[]>('sales') ?? []),
+        ApiService.getLeads(forceRefresh).catch(() => ApiService.getStaleCache<CustomerLead[]>('leads') ?? []),
       ]);
       setUsers(u.filter(user => user.isActive !== false && user.role === 'staff'));
       setSlips(s);
       setTargets(t);
       setBranches(b);
+      setSales(shSales);
+      setLeads(leadList);
       if (forceRefresh) {
         showSuccess('Payroll records refreshed successfully.');
       }
@@ -217,13 +228,43 @@ export const PayrollPage: React.FC<PayrollPageProps> = ({ initialParams, onClear
     }
   };
 
+  const allEligibleSales = sales;
+
+  const staffPerformanceMap = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        salesPerf: ReturnType<typeof computeMonthlySalesPerformance>;
+        leadsPerf: ReturnType<typeof computeMonthlyLeadsPerformance>;
+        incentiveEval: ReturnType<typeof evaluateTargetIncentive>;
+      }
+    >();
+    for (const staff of users) {
+      const target = targets.find(t => t.staffId === staff.id) || null;
+      const salesPerf = computeMonthlySalesPerformance({
+        sales: allEligibleSales,
+        target,
+        staffId: staff.id,
+        monthKey: selectedMonth,
+      });
+      const leadsPerf = computeMonthlyLeadsPerformance({
+        leads,
+        staffId: staff.id,
+        monthKey: selectedMonth,
+      });
+      const incentiveEval = evaluateTargetIncentive({ target, salesPerformance: salesPerf });
+      map.set(staff.id, { salesPerf, leadsPerf, incentiveEval });
+    }
+    return map;
+  }, [users, targets, allEligibleSales, leads, selectedMonth]);
+
   const handleOpenTargetModal = (staff: StaffUser) => {
     const existingTarget = targets.find(t => t.staffId === staff.id);
     setTargetStaff(staff);
     setTargetAmountInput(String(existingTarget?.targetAmount ?? staff.monthlyTarget ?? 0));
     setTargetUnitsInput(String(existingTarget?.targetUnits ?? 0));
-    setAchievedAmountInput(String(existingTarget?.achievedAmount ?? 0));
     setIncentivePercentInput(String(existingTarget?.incentivePercent ?? 0));
+    setIncentiveThresholdInput(String(existingTarget?.incentiveThresholdPercent ?? 100));
     setIncentiveStatusInput(existingTarget?.incentiveStatus ?? 'pending');
     setTargetModalOpen(true);
   };
@@ -233,13 +274,40 @@ export const PayrollPage: React.FC<PayrollPageProps> = ({ initialParams, onClear
     if (!targetStaff) return;
     const targetAmt = Math.max(0, Number(targetAmountInput) || 0);
     const targetUnits = Math.max(0, Number(targetUnitsInput) || 0);
-    const achievedAmt = Math.max(0, Number(achievedAmountInput) || 0);
     const incPct = Math.max(0, Number(incentivePercentInput) || 0);
+    const thresholdPct = Math.min(200, Math.max(0, Number(incentiveThresholdInput) || 0));
 
     setTargetSaving(true);
     try {
       const existing = targets.find(t => t.staffId === targetStaff.id);
-      const calc = calculateSalesIncentive(achievedAmt, incPct, incPct > 0 ? 'percentage_of_sales' : 'unconfigured');
+      const perf = staffPerformanceMap.get(targetStaff.id);
+      const verifiedAchieved = perf?.salesPerf.achievedAmount ?? 0;
+      const verifiedUnits = perf?.salesPerf.achievedUnits ?? 0;
+      const salesPerfForSave = computeMonthlySalesPerformance({
+        sales: allEligibleSales,
+        target: {
+          staffId: targetStaff.id,
+          month: selectedMonth,
+          targetAmount: targetAmt,
+          incentivePercent: incPct,
+          incentiveRuleType: incPct > 0 ? 'percentage_of_sales' : 'unconfigured',
+          incentiveThresholdPercent: thresholdPct,
+        },
+        staffId: targetStaff.id,
+        monthKey: selectedMonth,
+      });
+      const evalRes = evaluateTargetIncentive({
+        target: {
+          staffId: targetStaff.id,
+          month: selectedMonth,
+          targetAmount: targetAmt,
+          incentivePercent: incPct,
+          incentiveRuleType: incPct > 0 ? 'percentage_of_sales' : 'unconfigured',
+          incentiveThresholdPercent: thresholdPct,
+        },
+        salesPerformance: salesPerfForSave,
+      });
+
       await ApiService.saveSalesTarget(
         {
           id: existing?.id || `target_${targetStaff.id}_${selectedMonth}`,
@@ -247,11 +315,12 @@ export const PayrollPage: React.FC<PayrollPageProps> = ({ initialParams, onClear
           staffName: targetStaff.name,
           month: selectedMonth,
           targetAmount: targetAmt,
-          achievedAmount: achievedAmt,
+          achievedAmount: verifiedAchieved,
           targetUnits,
-          achievedUnits: Number(existing?.achievedUnits) || 0,
+          achievedUnits: verifiedUnits,
           incentivePercent: incPct,
-          calculatedIncentive: calc.amount,
+          incentiveThresholdPercent: thresholdPct,
+          calculatedIncentive: evalRes.amount,
           incentiveStatus: incentiveStatusInput,
           incentiveRuleType: incPct > 0 ? 'percentage_of_sales' : 'unconfigured',
           ...(targetStaff.branchId ? { branchId: targetStaff.branchId } : {}),
@@ -276,7 +345,21 @@ export const PayrollPage: React.FC<PayrollPageProps> = ({ initialParams, onClear
     setSubmitting(true);
     try {
       const target = targets.find(t => t.staffId === selectedStaff.id);
-      const incCalc = resolvePayableIncentive(target);
+      const perf = staffPerformanceMap.get(selectedStaff.id);
+      const verifiedAchieved = perf?.salesPerf.achievedAmount ?? 0;
+      const evalIncentive = perf?.incentiveEval;
+      const incCalc =
+        target && evalIncentive
+          ? target.incentiveStatus === 'approved'
+            ? { amount: evalIncentive.amount, breakdown: evalIncentive.breakdown }
+            : {
+                amount: 0,
+                breakdown:
+                  target.incentiveStatus === 'rejected'
+                    ? 'Incentive rejected by Admin'
+                    : 'Incentive pending Admin approval',
+              }
+          : resolvePayableIncentive(target);
       const salesIncentive = incCalc.amount;
       const basic = Number(selectedStaff.basicSalary ?? 0);
       const parsedGoodWorkBonus = Number(goodWorkBonusInput);
@@ -318,7 +401,7 @@ export const PayrollPage: React.FC<PayrollPageProps> = ({ initialParams, onClear
         totalWorkingDays: Math.max(1, Number(workingDays) || 26),
         presentDays: Math.max(0, Number(presentDays) || 0),
         lateDays: Math.max(0, Number(lateDays) || 0),
-        salesAchieved: target?.achievedAmount || 0,
+        salesAchieved: verifiedAchieved,
         generatedDate: getISTDateString(),
         status: 'draft',
         isPaid: false,
@@ -737,7 +820,15 @@ export const PayrollPage: React.FC<PayrollPageProps> = ({ initialParams, onClear
                 {paginatedUsers.map(staff => {
                   const slip = slips.find(s => s.staffId === staff.id);
                   const target = targets.find(t => t.staffId === staff.id);
-                  const incentive = slip ? slip.salesIncentive : resolvePayableIncentive(target).amount;
+                  const perf = staffPerformanceMap.get(staff.id);
+                  const salesPerf = perf?.salesPerf;
+                  const leadsPerf = perf?.leadsPerf;
+                  const incentiveEval = perf?.incentiveEval;
+                  const incentive = slip
+                    ? slip.salesIncentive
+                    : target?.incentiveStatus === 'approved' && incentiveEval
+                    ? incentiveEval.amount
+                    : resolvePayableIncentive(target).amount;
                   const basic = slip ? slip.basicSalary : (staff.basicSalary ?? 0);
                   const estimatedNet = basic + incentive;
                   const slipStatus = getEffectiveSlipStatus(slip);
@@ -761,13 +852,68 @@ export const PayrollPage: React.FC<PayrollPageProps> = ({ initialParams, onClear
                         ₹{basic.toLocaleString('en-IN')}
                       </td>
 
-                      <td className="py-3.5 px-4">
-                        <div className="text-emerald-600 dark:text-emerald-400 font-bold">
-                          + ₹{incentive.toLocaleString('en-IN')}
+                      <td className="py-3.5 px-4 min-w-[230px] max-w-[280px]">
+                        {/* Primary line: Verified Achieved Sales vs Target & Progress % */}
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span className="font-bold text-slate-900 dark:text-white text-xs">
+                            ₹{(salesPerf?.achievedAmount ?? 0).toLocaleString('en-IN')}
+                          </span>
+                          <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                            {salesPerf?.hasAssignedTarget
+                              ? `/ ₹${salesPerf.targetAmount.toLocaleString('en-IN')} (${salesPerf.progressPercent}%)`
+                              : 'No target'}
+                          </span>
                         </div>
-                        <span className="text-[10px] text-slate-400">
-                          Achieved: ₹{(target?.achievedAmount || 0).toLocaleString('en-IN')} ({target?.incentivePercent ?? 0}%)
-                        </span>
+
+                        {/* Secondary line: Compact progress bar + Leads */}
+                        {salesPerf?.hasAssignedTarget && (
+                          <div className="w-full h-1.5 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden my-1.5">
+                            <div
+                              className={`h-full rounded-full ${
+                                salesPerf.isTargetCompleted ? 'bg-emerald-500' : 'bg-brand-500'
+                              }`}
+                              style={{ width: `${salesPerf.visualProgressPercent}%` }}
+                            />
+                          </div>
+                        )}
+                        <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                          Leads: {leadsPerf?.generatedCount ?? 0} gen • {leadsPerf?.convertedCount ?? 0} conv ({leadsPerf?.conversionPercent ?? 0}%)
+                        </div>
+
+                        {/* Status line: Incentive rate, earning, and approval */}
+                        <div
+                          className="mt-1 flex items-center justify-between gap-2 text-[10px]"
+                          title={incentiveEval?.breakdown || 'Incentive not configured'}
+                        >
+                          {!incentiveEval?.isConfigured ? (
+                            <span className="text-slate-400">Incentive: Unconfigured</span>
+                          ) : (
+                            <>
+                              <span className="text-slate-500 dark:text-slate-400">
+                                {incentiveEval.incentivePercent}% (≥{incentiveEval.thresholdPercent}%)
+                              </span>
+                              <span
+                                className={`font-semibold ${
+                                  incentiveEval.approvalStatus === 'rejected'
+                                    ? 'text-rose-600 dark:text-rose-400'
+                                    : !incentiveEval.isEarned
+                                    ? 'text-slate-500 dark:text-slate-400'
+                                    : incentiveEval.approvalStatus === 'approved'
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : 'text-amber-600 dark:text-amber-400'
+                                }`}
+                              >
+                                {incentiveEval.approvalStatus === 'rejected'
+                                  ? 'Rejected'
+                                  : !incentiveEval.isEarned
+                                  ? 'Not Earned'
+                                  : incentiveEval.approvalStatus === 'approved'
+                                  ? `Approved (+₹${incentiveEval.amount.toLocaleString('en-IN')})`
+                                  : `Earned ₹${incentiveEval.amount.toLocaleString('en-IN')} • Pending`}
+                              </span>
+                            </>
+                          )}
+                        </div>
                       </td>
 
                       <td className="py-3.5 px-4">
@@ -1101,59 +1247,186 @@ export const PayrollPage: React.FC<PayrollPageProps> = ({ initialParams, onClear
         onClose={() => setTargetModalOpen(false)}
         title="Configure Sales Target & Incentive"
         subtitle={targetStaff ? `${targetStaff.name} • ${selectedMonth}` : ''}
+        size="xl"
       >
         {targetStaff && (
           <form onSubmit={handleSaveTarget} className="space-y-4">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <Input
-                label="Monthly Target Amount (₹)"
-                type="number"
-                min="0"
-                required
-                value={targetAmountInput}
-                onChange={e => setTargetAmountInput(e.target.value)}
-              />
-              <Input
-                label="Target Units"
-                type="number"
-                min="0"
-                value={targetUnitsInput}
-                onChange={e => setTargetUnitsInput(e.target.value)}
-              />
+            {/* Section A — Monthly Target */}
+            <div className="space-y-2.5">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                Section A — Monthly Target
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <Input
+                  label="Monthly Target Amount (₹)"
+                  type="number"
+                  min="0"
+                  placeholder="e.g. 200000"
+                  required
+                  value={targetAmountInput}
+                  onChange={e => setTargetAmountInput(e.target.value)}
+                />
+                <Input
+                  label="Target Units"
+                  type="number"
+                  min="0"
+                  placeholder="Optional"
+                  value={targetUnitsInput}
+                  onChange={e => setTargetUnitsInput(e.target.value)}
+                />
+              </div>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <Input
-                label="Sales Achieved (₹)"
-                type="number"
-                min="0"
-                value={achievedAmountInput}
-                onChange={e => setAchievedAmountInput(e.target.value)}
-              />
-              <Input
-                label="Incentive Rate (%)"
-                type="number"
-                step="0.1"
-                min="0"
-                max="100"
-                value={incentivePercentInput}
-                onChange={e => setIncentivePercentInput(e.target.value)}
-              />
+
+            {/* Section B — Verified Performance */}
+            <div className="space-y-2">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                Section B — Verified Performance ({selectedMonth})
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700 text-xs space-y-1">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    Sales Performance
+                  </span>
+                  <div className="flex justify-between items-baseline">
+                    <span className="text-slate-500 dark:text-slate-400">Verified Achieved</span>
+                    <span className="font-bold text-slate-900 dark:text-white text-sm">
+                      ₹{(staffPerformanceMap.get(targetStaff.id)?.salesPerf.achievedAmount ?? 0).toLocaleString('en-IN')}
+                    </span>
+                  </div>
+                  <div className="flex justify-between items-center text-[11px]">
+                    <span className="text-slate-500 dark:text-slate-400">Eligible Sales</span>
+                    <span className="font-semibold text-slate-700 dark:text-slate-200">
+                      {staffPerformanceMap.get(targetStaff.id)?.salesPerf.achievedUnits ?? 0} completed
+                    </span>
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700 text-xs space-y-1">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    Leads Performance
+                  </span>
+                  <div className="flex justify-between items-baseline">
+                    <span className="text-slate-500 dark:text-slate-400">Generated / Converted</span>
+                    <span className="font-bold text-slate-900 dark:text-white text-sm">
+                      {staffPerformanceMap.get(targetStaff.id)?.leadsPerf.generatedCount ?? 0} / {staffPerformanceMap.get(targetStaff.id)?.leadsPerf.convertedCount ?? 0}
+                    </span>
+                  </div>
+                  <div className="flex justify-between items-center text-[11px]">
+                    <span className="text-slate-500 dark:text-slate-400">Cohort Conversion</span>
+                    <span className="font-semibold text-brand-600 dark:text-blue-400">
+                      {staffPerformanceMap.get(targetStaff.id)?.leadsPerf.conversionPercent ?? 0}%
+                    </span>
+                  </div>
+                </div>
+              </div>
             </div>
-            <Select
-              label="Incentive Approval Status"
-              value={incentiveStatusInput}
-              onChange={e => setIncentiveStatusInput(e.target.value as any)}
-            >
-              <option value="pending">Pending Review</option>
-              <option value="approved">Approved</option>
-              <option value="rejected">Rejected</option>
-            </Select>
-            <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800 text-xs flex justify-between items-center">
-              <span className="text-slate-600 dark:text-slate-300">Calculated Incentive:</span>
-              <span className="font-bold text-emerald-600 dark:text-emerald-400">
-                ₹{calculateSalesIncentive(Number(achievedAmountInput) || 0, Number(incentivePercentInput) || 0).amount.toLocaleString('en-IN')}
-              </span>
+
+            {/* Section C — Incentive Configuration */}
+            <div className="space-y-2.5">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                Section C — Incentive Configuration
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <Input
+                  label="Incentive Rate (%)"
+                  type="number"
+                  step="0.1"
+                  min="0"
+                  max="100"
+                  value={incentivePercentInput}
+                  onChange={e => setIncentivePercentInput(e.target.value)}
+                />
+                <Input
+                  label="Threshold (% of Target)"
+                  type="number"
+                  min="0"
+                  max="200"
+                  value={incentiveThresholdInput}
+                  onChange={e => setIncentiveThresholdInput(e.target.value)}
+                />
+                <Select
+                  label="Approval Status"
+                  value={incentiveStatusInput}
+                  onChange={e => setIncentiveStatusInput(e.target.value as any)}
+                >
+                  <option value="pending">Pending Review</option>
+                  <option value="approved">Approved</option>
+                  <option value="rejected">Rejected</option>
+                </Select>
+              </div>
+
+              {(() => {
+                const targetAmt = Math.max(0, Number(targetAmountInput) || 0);
+                const pct = Math.max(0, Number(incentivePercentInput) || 0);
+                const thresh = Math.min(200, Math.max(0, Number(incentiveThresholdInput) || 0));
+                const previewSalesPerf = computeMonthlySalesPerformance({
+                  sales: allEligibleSales,
+                  target: { staffId: targetStaff.id, month: selectedMonth, targetAmount: targetAmt },
+                  staffId: targetStaff.id,
+                  monthKey: selectedMonth,
+                });
+                const previewEval = evaluateTargetIncentive({
+                  target: {
+                    staffId: targetStaff.id,
+                    month: selectedMonth,
+                    targetAmount: targetAmt,
+                    incentivePercent: pct,
+                    incentiveRuleType: pct > 0 ? 'percentage_of_sales' : 'unconfigured',
+                    incentiveThresholdPercent: thresh,
+                    incentiveStatus: incentiveStatusInput,
+                  },
+                  salesPerformance: previewSalesPerf,
+                });
+
+                const statusLabel = !previewEval.isConfigured
+                  ? 'Unconfigured'
+                  : previewEval.approvalStatus === 'rejected'
+                  ? 'Rejected'
+                  : !previewEval.isEarned
+                  ? 'Not Earned'
+                  : previewEval.approvalStatus === 'approved'
+                  ? 'Approved'
+                  : 'Earned, Pending Approval';
+
+                const statusBadgeVariant = !previewEval.isConfigured
+                  ? 'neutral'
+                  : previewEval.approvalStatus === 'rejected'
+                  ? 'danger'
+                  : !previewEval.isEarned
+                  ? 'neutral'
+                  : previewEval.approvalStatus === 'approved'
+                  ? 'success'
+                  : 'warning';
+
+                return (
+                  <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-700 space-y-1.5">
+                    <div className="flex justify-between items-center gap-2">
+                      <div>
+                        <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                          Calculated Incentive
+                        </span>
+                        <div
+                          className={`text-lg font-extrabold leading-tight ${
+                            previewEval.isEarned && previewEval.approvalStatus !== 'rejected'
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-slate-900 dark:text-white'
+                          }`}
+                        >
+                          {previewEval.isConfigured ? `₹${previewEval.amount.toLocaleString('en-IN')}` : 'Unconfigured'}
+                        </div>
+                      </div>
+                      <Badge variant={statusBadgeVariant} size="xs">
+                        {statusLabel}
+                      </Badge>
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                      Incentive = Verified Achieved Sales × Incentive Rate ÷ 100. Configured threshold ({thresh}%) must be reached before incentive is earned, and Admin approval is required before payroll slip inclusion.
+                    </p>
+                  </div>
+                );
+              })()}
             </div>
+
             <div className="flex justify-end space-x-2.5 pt-3 border-t border-slate-100 dark:border-slate-800">
               <Button variant="outline" size="sm" type="button" onClick={() => setTargetModalOpen(false)}>Cancel</Button>
               <Button variant="primary" size="sm" type="submit" loading={targetSaving}>Save Target & Incentive</Button>

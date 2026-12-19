@@ -32,6 +32,7 @@ const DashboardContent: React.FC = () => {
       clearAllToasts();
       setNavigationParams(null);
       setCurrentTab(tab);
+      window.scrollTo({ top: 0, behavior: 'auto' });
     });
   };
 
@@ -40,6 +41,7 @@ const DashboardContent: React.FC = () => {
       clearAllToasts();
       setNavigationParams(params || null);
       setCurrentTab(tab);
+      window.scrollTo({ top: 0, behavior: 'auto' });
     });
   };
 

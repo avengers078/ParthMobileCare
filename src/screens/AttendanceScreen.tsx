@@ -24,18 +24,26 @@ import {
   EmptyState,
   FaceVerificationModal,
   FaceRegistrationModal,
+  ModalCard,
+  Input,
+  FilterChip,
+  PrimaryButton,
+  CalendarDatePickerField,
 } from '../components';
 import { DeviceBindingModal } from '../components/DeviceBindingModal';
 import { StorageService } from '../services/storageService';
 import { AttendanceService } from '../services/attendanceService';
+import { LeaveService } from '../services/leaveService';
 import { FaceRecognitionService } from '../services/faceRecognitionService';
 import { DeviceBindingService, DeviceBindingCheckResult } from '../services/deviceBindingService';
 import { LocationService } from '../services/locationService';
 import { FirestoreSyncService } from '../services/firestoreSync';
 import { resolveAssignedBranchGeofence } from '../utils/staffValidation';
 import { calculateDistanceMeters, checkBusinessHours } from '../utils/geo';
-import { formatDateIST } from '../utils/format';
-import { AttendanceRecord, Branch, GeoPoint, FaceVerificationToken } from '../types';
+import { formatDateIST, toStorageDate, getTodayDisplayDate } from '../utils/format';
+import { AttendanceRecord, Branch, GeoPoint, FaceVerificationToken, LeaveRequest, LeaveType } from '../types';
+import { LEAVE_TYPE_LABELS, mergeApprovedLeavesIntoAttendance } from '../utils/leaveUtils';
+import { clampDateRange } from '../utils/calendarDateUtils';
 import { formatDate, formatTime, getTodayDateString } from '../utils/format';
 import { RADIUS, SPACING, TYPOGRAPHY, SHADOWS } from '../theme';
 import {
@@ -86,6 +94,16 @@ export const AttendanceScreen: React.FC<{ navigation?: any }> = ({ navigation })
   // Device Binding State
   const [deviceModalVisible, setDeviceModalVisible] = useState(false);
   const [deviceStatus, setDeviceStatus] = useState<DeviceBindingCheckResult | null>(null);
+
+  // Leave Management State
+  const [leaveRequests, setLeaveRequests] = useState<LeaveRequest[]>([]);
+  const [applyLeaveModalVisible, setApplyLeaveModalVisible] = useState(false);
+  const [leaveType, setLeaveType] = useState<LeaveType>('casual');
+  const [leaveFromDate, setLeaveFromDate] = useState(getTodayDisplayDate());
+  const [leaveToDate, setLeaveToDate] = useState(getTodayDisplayDate());
+  const [leaveReason, setLeaveReason] = useState('');
+  const [leaveFormError, setLeaveFormError] = useState('');
+  const [isSubmittingLeave, setIsSubmittingLeave] = useState(false);
 
   const [stats, setStats] = useState({
     totalDays: 0,
@@ -237,8 +255,21 @@ export const AttendanceScreen: React.FC<{ navigation?: any }> = ({ navigation })
 
     fetchLiveLocation(false);
     loadAttendance();
+    if (currentUser?.id) {
+      LeaveService.getMyLeaveRequests(currentUser.id)
+        .then(list => { if (active) setLeaveRequests(list); })
+        .catch(() => {});
+    }
+    const unsubscribeLeaves = currentUser?.id
+      ? LeaveService.subscribeToMyLeaveRequests(
+          currentUser.id,
+          list => { if (active) setLeaveRequests(list); },
+          () => {}
+        )
+      : () => {};
     return () => {
       active = false;
+      unsubscribeLeaves();
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
@@ -548,6 +579,69 @@ export const AttendanceScreen: React.FC<{ navigation?: any }> = ({ navigation })
       showError('Error', e.message || 'Failed to process biometric attendance.');
     } finally {
       setIsPunching(false);
+    }
+  };
+
+  const displayedRecords = useMemo(() => {
+    const today = getTodayDateString();
+    let startDate = today;
+    let endDate = today;
+    if (selectedPeriod === 'weekly') {
+      const d = new Date();
+      d.setDate(d.getDate() - 7);
+      startDate = formatDateIST(d);
+      endDate = today;
+    } else if (selectedPeriod === 'monthly') {
+      const monthPrefix = today.substring(0, 7);
+      startDate = `${monthPrefix}-01`;
+      endDate = `${monthPrefix}-31`;
+    }
+    return mergeApprovedLeavesIntoAttendance(records, leaveRequests, {
+      userRole: currentUser?.role,
+      startDate,
+      endDate,
+    });
+  }, [records, leaveRequests, selectedPeriod, currentUser?.role]);
+
+  const normalizeDateInputToIso = (raw: string): string => {
+    const trimmed = raw.trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+    if (/^\d{2}\/\d{2}\/\d{4}$/.test(trimmed)) {
+      return toStorageDate(trimmed.replace(/\//g, '-'));
+    }
+    if (/^\d{2}-\d{2}-\d{4}$/.test(trimmed)) {
+      return toStorageDate(trimmed);
+    }
+    return trimmed;
+  };
+
+  const handleSubmitLeaveRequest = async () => {
+    if (!currentUser || isSubmittingLeave) return;
+    setLeaveFormError('');
+    setIsSubmittingLeave(true);
+    try {
+      const fromIso = normalizeDateInputToIso(leaveFromDate);
+      const toIso = normalizeDateInputToIso(leaveToDate);
+      const created = await LeaveService.submitLeaveRequest({
+        staffId: currentUser.id,
+        staffName: currentUser.name,
+        branchId: currentUser.branchId,
+        branchName: branchGeofence.branch?.branchName,
+        leaveType,
+        fromDate: fromIso,
+        toDate: toIso,
+        reason: leaveReason,
+      });
+      setLeaveRequests(prev => [created, ...prev.filter(r => r.id !== created.id)]);
+      setApplyLeaveModalVisible(false);
+      setLeaveReason('');
+      setLeaveFromDate(getTodayDisplayDate());
+      setLeaveToDate(getTodayDisplayDate());
+      showSuccess('Leave Applied', 'Your leave request has been submitted for Admin approval.');
+    } catch (err: any) {
+      setLeaveFormError(err?.message || 'Could not submit leave request.');
+    } finally {
+      setIsSubmittingLeave(false);
     }
   };
 
@@ -1234,15 +1328,15 @@ export const AttendanceScreen: React.FC<{ navigation?: any }> = ({ navigation })
           })}
         </View>
 
-        {records.length === 0 ? (
+        {displayedRecords.length === 0 ? (
           <EmptyState
             icon={<AppIcon name="calendar" size={26} color={colors.primary} />}
             title="No Attendance Records"
             description="No attendance logs found for the selected period."
           />
         ) : (
-          records.map((rec, index) => (
-            <AppCard key={index} style={styles.historyCard}>
+          displayedRecords.map((rec, index) => (
+            <AppCard key={rec.id || index} style={styles.historyCard}>
               <View style={styles.historyCardHeader}>
                 <View>
                   <Text style={[styles.historyDate, { color: colors.text }]}>
@@ -1259,6 +1353,8 @@ export const AttendanceScreen: React.FC<{ navigation?: any }> = ({ navigation })
                       ? 'success'
                       : rec.status === 'late'
                       ? 'warning'
+                      : rec.status === 'leave'
+                      ? 'info'
                       : 'danger'
                   }
                   size="small"
@@ -1306,7 +1402,125 @@ export const AttendanceScreen: React.FC<{ navigation?: any }> = ({ navigation })
             </AppCard>
           ))
         )}
+
+        {/* Section 6: My Leave Requests */}
+        <SectionHeader
+          title="My Leave Requests"
+          subtitle="Apply for leave & track approval status"
+          actionText="Apply Leave"
+          onActionPress={() => {
+            setLeaveFormError('');
+            setApplyLeaveModalVisible(true);
+          }}
+        />
+
+        {leaveRequests.length === 0 ? (
+          <EmptyState
+            icon={<AppIcon name="calendar" size={26} color={colors.primary} />}
+            title="No Leave Requests"
+            description="Tap Apply Leave to submit a leave request."
+            actionTitle="Apply Leave"
+            onActionPress={() => {
+              setLeaveFormError('');
+              setApplyLeaveModalVisible(true);
+            }}
+          />
+        ) : (
+          leaveRequests.map((req) => (
+            <AppCard key={req.id} style={styles.historyCard}>
+              <View style={styles.historyCardHeader}>
+                <View style={{ flex: 1, paddingRight: SPACING.sm }}>
+                  <Text style={[styles.historyDate, { color: colors.text }]}>
+                    {LEAVE_TYPE_LABELS[req.leaveType] || req.leaveType}
+                  </Text>
+                  <Text style={[styles.historyStaffName, { color: colors.textSecondary }]}>
+                    {formatDate(req.fromDate)} — {formatDate(req.toDate)}
+                  </Text>
+                </View>
+                <StatusBadge
+                  label={req.status.toUpperCase()}
+                  variant={
+                    req.status === 'approved'
+                      ? 'success'
+                      : req.status === 'pending'
+                      ? 'warning'
+                      : 'danger'
+                  }
+                  size="small"
+                />
+              </View>
+              <Text style={{ fontSize: 12, color: colors.textSecondary, marginTop: 4 }}>
+                {req.reason}
+              </Text>
+              {req.status === 'rejected' && req.rejectionReason ? (
+                <Text style={{ fontSize: 12, color: colors.danger, marginTop: 6, fontWeight: '600' }}>
+                  Rejection Reason: {req.rejectionReason}
+                </Text>
+              ) : null}
+            </AppCard>
+          ))
+        )}
       </ScrollView>
+
+      <ModalCard
+        visible={applyLeaveModalVisible}
+        title="Apply for Leave"
+        subtitle="Submit a leave request for Admin approval"
+        onClose={() => setApplyLeaveModalVisible(false)}
+      >
+        <Text style={{ fontSize: 12, fontWeight: '600', color: colors.textSecondary, marginBottom: 6 }}>
+          Leave Type
+        </Text>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: SPACING.sm }}>
+          {(['casual', 'sick', 'emergency', 'other'] as LeaveType[]).map((type) => (
+            <FilterChip
+              key={type}
+              label={LEAVE_TYPE_LABELS[type]}
+              active={leaveType === type}
+              onPress={() => setLeaveType(type)}
+            />
+          ))}
+        </View>
+        <CalendarDatePickerField
+          label="From Date *"
+          value={leaveFromDate}
+          onChange={(iso) => {
+            const clamped = clampDateRange(iso, normalizeDateInputToIso(leaveToDate));
+            setLeaveFromDate(clamped.fromDate);
+            setLeaveToDate(clamped.toDate);
+            setLeaveFormError('');
+          }}
+          testID="leave-from-date-picker"
+        />
+        <CalendarDatePickerField
+          label="To Date *"
+          value={leaveToDate}
+          minimumDate={normalizeDateInputToIso(leaveFromDate)}
+          onChange={(iso) => {
+            const clamped = clampDateRange(normalizeDateInputToIso(leaveFromDate), iso);
+            setLeaveToDate(clamped.toDate);
+            setLeaveFormError('');
+          }}
+          testID="leave-to-date-picker"
+        />
+        <Input
+          label="Reason *"
+          placeholder="Short reason for leave"
+          value={leaveReason}
+          onChangeText={setLeaveReason}
+          multiline
+        />
+        {leaveFormError ? (
+          <Text style={{ fontSize: 12, color: colors.danger, marginBottom: SPACING.sm }}>
+            {leaveFormError}
+          </Text>
+        ) : null}
+        <PrimaryButton
+          title={isSubmittingLeave ? 'Submitting...' : 'Submit Leave Request'}
+          onPress={handleSubmitLeaveRequest}
+          loading={isSubmittingLeave}
+        />
+      </ModalCard>
 
       {currentUser && (
         <FaceVerificationModal

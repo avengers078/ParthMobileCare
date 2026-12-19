@@ -19,6 +19,20 @@ jest.mock('firebase/firestore', () => ({
   collection: (...args: any[]) => (mockCollection as any)(...args),
   query: (...args: any[]) => (mockQuery as any)(...args),
   where: (...args: any[]) => (mockWhere as any)(...args),
+  serverTimestamp: jest.fn(() => ({ _serverTimestamp: true })),
+  writeBatch: jest.fn(() => {
+    const ops: Array<() => Promise<any>> = [];
+    return {
+      set: (ref: any, data: any) => ops.push(() => mockSetDoc(ref, data)),
+      update: (ref: any, data: any) => ops.push(() => mockSetDoc(ref, data)),
+      delete: () => ops.push(async () => undefined),
+      commit: async () => {
+        for (const op of ops) {
+          await op();
+        }
+      },
+    };
+  }),
 }));
 
 const mockDb = { _mock: true };
@@ -115,8 +129,9 @@ describe('Issue 2: Device Binding & Reinstall Approval Workflow', () => {
       'Reinstalled app on same phone after OS update'
     );
     expect(submit.success).toBe(true);
-    expect(mockSetDoc).toHaveBeenCalledTimes(1);
-    expect(mockSetDoc.mock.calls[0][1]).toMatchObject({
+    const reqCalls = mockSetDoc.mock.calls.filter(([ref]: any[]) => ref?.col === 'device_change_requests');
+    expect(reqCalls).toHaveLength(1);
+    expect(reqCalls[0][1]).toMatchObject({
       userId: 'staff_uid_1',
       newDeviceId: 'dev_new_install_123',
       status: 'pending',
@@ -163,8 +178,9 @@ describe('Issue 2: Device Binding & Reinstall Approval Workflow', () => {
   it('creates an explicit [Face Recovery] request in device_change_requests', async () => {
     const res = await DeviceBindingService.submitFaceRecoveryRequest(baseStaff);
     expect(res.success).toBe(true);
-    expect(mockSetDoc).toHaveBeenCalledTimes(1);
-    expect(mockSetDoc.mock.calls[0][1].reason).toContain('[Face Recovery]');
+    const reqCalls = mockSetDoc.mock.calls.filter(([ref]: any[]) => ref?.col === 'device_change_requests');
+    expect(reqCalls).toHaveLength(1);
+    expect(reqCalls[0][1].reason).toContain('[Face Recovery]');
   });
 
   it('returns REJECTED when the latest request for the current device was rejected by Admin', async () => {

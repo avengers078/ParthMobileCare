@@ -1,8 +1,7 @@
 import * as admin from 'firebase-admin';
 import { onCall, HttpsError, CallableRequest } from 'firebase-functions/v2/https';
-import { sendPasswordSetupEmail } from './emailService';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
-import { onDocumentCreated } from 'firebase-functions/v2/firestore';
+import { sendPasswordSetupEmail } from './emailService';
 
 // Initialize Admin SDK once if not already initialized
 if (!admin.apps.length) {
@@ -11,140 +10,6 @@ if (!admin.apps.length) {
 
 const db = admin.firestore();
 const auth = admin.auth();
-
-const OPEN_LEAD_STATUSES = new Set(['new', 'follow_up', 'interested']);
-const istDateTimeToUtc = (date: string, time: string): Date | null => {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
-  const match24 = time.match(/^(\d{2}):(\d{2})$/);
-  const match12 = time.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
-  let hours: number;
-  let minutes: number;
-  if (match24) {
-    hours = Number(match24[1]);
-    minutes = Number(match24[2]);
-  } else if (match12) {
-    hours = Number(match12[1]) % 12 + (match12[3].toUpperCase() === 'PM' ? 12 : 0);
-    minutes = Number(match12[2]);
-  } else {
-    return null;
-  }
-  if (hours > 23 || minutes > 59) return null;
-  const normalizedTime = `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
-  // Asia/Kolkata is UTC+05:30; ISO date/time fields in the app are store-local.
-  const result = new Date(`${date}T${normalizedTime}:00+05:30`);
-  return Number.isNaN(result.getTime()) ? null : result;
-};
-
-async function deliverServerNotification(params: {
-  id: string; userId: string; title: string; body: string; type: string; relatedId: string;
-}) {
-  const ref = db.collection('notifications').doc(params.id);
-  const created = await db.runTransaction(async tx => {
-    const snap = await tx.get(ref);
-    const old: any = snap.data() || {};
-    if (old.deliveryStatus === 'attempted' || old.deliveryStatus === 'partial') return false;
-    const lockUntil = Date.parse(old.pushAttemptStartedAt || '');
-    if (old.deliveryStatus === 'attempting' && lockUntil > Date.now() - 5 * 60 * 1000) return false;
-    const payload = {
-      id: params.id, userId: params.userId, title: params.title, body: params.body,
-      type: params.type, relatedId: params.relatedId, timestamp: new Date().toISOString(),
-      read: old.read === true, deliveryStatus: 'attempting', pushAttemptStartedAt: new Date().toISOString(),
-    };
-    tx.set(ref, payload, { merge: true });
-    return true;
-  });
-  if (!created) return;
-  const staff = await db.collection('users').doc(params.userId).get();
-  const tokens = (staff.data()?.fcmTokens || []).filter((t: unknown) => typeof t === 'string' && t.length > 10);
-  if (!tokens.length) {
-    await ref.set({ deliveryStatus: 'no_tokens' }, { merge: true });
-    return;
-  }
-  try {
-    const result = await admin.messaging().sendEachForMulticast({
-      tokens,
-      notification: { title: params.title, body: params.body },
-      data: { notificationId: params.id, type: params.type, relatedId: params.relatedId },
-      android: { priority: 'high', ttl: 24 * 60 * 60 * 1000, notification: { channelId: 'pmc_alerts_v1' } },
-    });
-    await ref.set({ deliveryStatus: result.failureCount ? (result.successCount ? 'partial' : 'failed') : 'attempted',
-      pushAttemptedAt: new Date().toISOString(), pushSuccessCount: result.successCount,
-      pushFailureCount: result.failureCount }, { merge: true });
-  } catch (error: any) {
-    await ref.set({ deliveryStatus: 'failed', pushError: String(error?.code || 'send-failed'),
-      pushAttemptedAt: new Date().toISOString() }, { merge: true });
-    throw error;
-  }
-}
-
-/** Durable due-time scan. Current lead state is re-read before each idempotent send. */
-export const dispatchDueLeadFollowUps = onSchedule({
-  schedule: 'every 1 minutes', timeZone: 'Asia/Kolkata', region: 'us-central1', retryCount: 3,
-}, async () => {
-  const now = new Date();
-  const leads = await db.collection('leads').where('followUpDate', '<=',
-    new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(now)).get();
-  for (const leadDoc of leads.docs) {
-    const lead: any = leadDoc.data();
-    if (!OPEN_LEAD_STATUSES.has(lead.status) || !lead.assignedTo || !lead.followUpDate || !lead.followUpTime) continue;
-    const storedUtc = typeof lead.followUpAtUtc === 'string' ? new Date(lead.followUpAtUtc) : null;
-    const dueAt = storedUtc && !Number.isNaN(storedUtc.getTime())
-      ? storedUtc
-      : istDateTimeToUtc(lead.followUpDate, lead.followUpTime);
-    if (!dueAt || dueAt > now) continue;
-    const scheduleKey = `${lead.followUpDate}_${lead.followUpTime}`;
-    await deliverServerNotification({
-      id: `notif_followup_due_${leadDoc.id}_${scheduleKey}`.replace(/[^a-zA-Z0-9_-]/g, '_'),
-      userId: lead.assignedTo, title: 'Lead follow-up due',
-      body: `A follow-up is due for ${lead.name || 'your lead'}. Open the lead for details.`,
-      type: 'follow_up', relatedId: leadDoc.id,
-    });
-  }
-});
-
-/** Fan out a published announcement to trusted active staff tokens. */
-export const pushPublishedAnnouncement = onDocumentCreated({
-  document: 'notifications/{notificationId}', region: 'us-central1', retry: true,
-}, async event => {
-  const data: any = event.data?.data();
-  if (!data || data.type !== 'announcement' || data.status === 'draft' || data.status === 'archived') return;
-  if (data.startDate && data.startDate > new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date())) return;
-  const claimed = await db.runTransaction(async tx => {
-    const live = await tx.get(event.data!.ref);
-    const existing: any = live.data() || {};
-    if (['attempted', 'partial', 'no_tokens'].includes(existing.deliveryStatus)) return false;
-    const attemptStarted = Date.parse(existing.pushAttemptStartedAt || '');
-    if (existing.deliveryStatus === 'attempting' && attemptStarted > Date.now() - 5 * 60 * 1000) return false;
-    tx.set(event.data!.ref, { deliveryStatus: 'attempting', pushAttemptStartedAt: new Date().toISOString() }, { merge: true });
-    return true;
-  });
-  if (!claimed) return;
-  const targets: string[] = data.targetAudience === 'specific_staff' ? (data.targetStaffIds || []) : [];
-  const users = targets.length
-    ? (await Promise.all(targets.map(id => db.collection('users').doc(id).get()))).filter(s => s.exists)
-    : (await db.collection('users').where('role', '==', 'staff').get()).docs;
-  const recipients = users.filter(s => s.data()?.isActive === true && (s.data()?.role || 'staff') === 'staff');
-  const title = sanitizePushPreview(String(data.title || 'Announcement'));
-  const body = sanitizePushPreview(String(data.body || ''));
-  let successes = 0, failures = 0, tokensCount = 0;
-  for (const user of recipients) {
-    const tokens: string[] = user.data()?.fcmTokens || [];
-    tokensCount += tokens.length;
-    for (let i = 0; i < tokens.length; i += 500) {
-      const batch = tokens.slice(i, i + 500);
-      if (!batch.length) continue;
-      try {
-        const result = await admin.messaging().sendEachForMulticast({ tokens: batch,
-          notification: { title, body }, data: { notificationId: event.params.notificationId, type: 'announcement' },
-          android: { priority: 'high', ttl: 24 * 60 * 60 * 1000, notification: { channelId: 'pmc_alerts_v1' } } });
-        successes += result.successCount; failures += result.failureCount;
-      } catch { failures += batch.length; }
-    }
-  }
-  await event.data?.ref.set({ deliveryStatus: tokensCount === 0 ? 'no_tokens' : failures ? (successes ? 'partial' : 'failed') : 'attempted',
-    pushAttemptedAt: new Date().toISOString(), pushSuccessCount: successes, pushFailureCount: failures,
-    resolvedRecipientCount: recipients.length }, { merge: true });
-});
 
 export interface CreateStaffInput {
   name: string;
@@ -1072,21 +937,26 @@ export interface SendAdminNotificationInput {
   title: string;
   body: string;
   priority?: PushPriority;
+  type?: 'announcement' | 'follow_up' | 'whatsapp_failure' | 'attendance' | 'lead';
+  relatedId?: string;
   targetAudience?: 'all' | 'specific_staff';
   targetStaffIds?: string[];
   ttlSeconds?: number;
   expiryDate?: string;
+  forceRetry?: boolean;
 }
 
 export interface SendAdminNotificationResponse {
   success: boolean;
   notificationId: string;
   status: 'sent' | 'partial' | 'no_tokens' | 'failed';
+  deduplicated?: boolean;
   totalTokens: number;
   successCount: number;
   failureCount: number;
   invalidTokensRemoved: number;
   sentAt: string;
+  error?: string;
 }
 
 const DEFAULT_FCM_TTL_SECONDS = 86400; // 24 hours
@@ -1173,6 +1043,8 @@ export function buildFcmMulticastMessage(params: {
   title: string;
   body: string;
   priority: PushPriority;
+  type?: 'announcement' | 'follow_up' | 'whatsapp_failure' | 'attendance' | 'lead';
+  relatedId?: string;
   ttlSeconds: number;
   sentAt: string;
   expiresAt: string;
@@ -1186,7 +1058,8 @@ export function buildFcmMulticastMessage(params: {
     },
     data: {
       notificationId: params.notificationId,
-      type: 'announcement',
+      type: params.type || 'announcement',
+      ...(params.relatedId ? { relatedId: params.relatedId } : {}),
       priority: params.priority,
       sentAt: params.sentAt,
       expiresAt: params.expiresAt,
@@ -1194,15 +1067,190 @@ export function buildFcmMulticastMessage(params: {
       body: params.body,
     },
     android: {
-      priority: isUrgent ? 'high' : 'normal',
+      // Always use high priority for user-visible alerts so Android Doze/background
+      // restrictions do not defer announcements when the app is backgrounded or closed.
+      priority: 'high',
       ttl: params.ttlSeconds * 1000,
       collapseKey: params.notificationId,
       notification: {
         channelId: 'pmc_alerts_v1',
         sound: 'default',
         defaultSound: true,
+        defaultVibrateTimings: true,
+        visibility: 'private',
+        priority: isUrgent ? 'max' : 'high',
       },
     },
+  };
+}
+
+const IST_OFFSET_MS = 330 * 60 * 1000;
+
+export function getIstTodayDateString(nowMs = Date.now()): string {
+  return new Date(nowMs + IST_OFFSET_MS).toISOString().slice(0, 10);
+}
+
+/**
+ * Parses YYYY-MM-DD and optional hh:mm AM/PM (or HH:mm) in Asia/Kolkata (UTC+05:30)
+ * into a UTC epoch timestamp in milliseconds. Defaults to 10:00 AM IST if time is omitted.
+ */
+export function parseFollowUpDueUtcMs(followUpDate: string, followUpTime?: string): number | null {
+  const dateMatch = String(followUpDate || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!dateMatch) return null;
+  const year = Number(dateMatch[1]);
+  const month = Number(dateMatch[2]);
+  const day = Number(dateMatch[3]);
+
+  let hours = 10;
+  let minutes = 0;
+  const rawTime = String(followUpTime || '').trim();
+  if (rawTime) {
+    const ampmMatch = rawTime.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
+    const h24Match = rawTime.match(/^(\d{1,2}):(\d{2})$/);
+    if (ampmMatch) {
+      hours = Number(ampmMatch[1]) % 12;
+      if (ampmMatch[3].toUpperCase() === 'PM') hours += 12;
+      minutes = Number(ampmMatch[2]);
+    } else if (h24Match) {
+      hours = Number(h24Match[1]);
+      minutes = Number(h24Match[2]);
+    }
+  }
+
+  return Date.UTC(year, month - 1, day, hours, minutes, 0, 0) - IST_OFFSET_MS;
+}
+
+export function buildLeadReminderKey(leadId: string, followUpDate: string, followUpTime?: string): string {
+  const cleanDate = String(followUpDate || '').replace(/[^a-zA-Z0-9_-]/g, '_');
+  const cleanTime = String(followUpTime || '10_00_AM').replace(/[^a-zA-Z0-9_-]/g, '_');
+  return `${leadId}_${cleanDate}_${cleanTime}`;
+}
+
+async function dispatchPushToUserDocs(params: {
+  userDocs: Array<{ id: string; data: any }>;
+  notificationId: string;
+  title: string;
+  body: string;
+  priority: PushPriority;
+  type: 'announcement' | 'follow_up' | 'whatsapp_failure' | 'attendance' | 'lead';
+  relatedId?: string;
+  ttlSeconds: number;
+  expiryDate?: string;
+  allowAdminRecipients?: boolean;
+}): Promise<{
+  status: 'sent' | 'partial' | 'no_tokens' | 'failed';
+  totalTokens: number;
+  successCount: number;
+  failureCount: number;
+  invalidTokensRemoved: number;
+  sentAt: string;
+  error?: string;
+}> {
+  const tokenToUids = new Map<string, Set<string>>();
+  for (const userDoc of params.userDocs) {
+    const userData = userDoc.data;
+    if (!userData || userData.isActive === false) continue;
+    const role = String(userData.role || 'staff').toLowerCase();
+    if (!params.allowAdminRecipients && role !== 'staff') continue;
+    const tokens: unknown[] = Array.isArray(userData.fcmTokens) ? userData.fcmTokens : [];
+    for (const rawTok of tokens) {
+      if (typeof rawTok === 'string' && rawTok.trim().length > 10) {
+        const tok = rawTok.trim();
+        if (!tokenToUids.has(tok)) tokenToUids.set(tok, new Set());
+        tokenToUids.get(tok)!.add(userDoc.id);
+      }
+    }
+  }
+
+  const allTokens = Array.from(tokenToUids.keys());
+  const sentAt = new Date().toISOString();
+  const expiresAt = params.expiryDate
+    ? `${params.expiryDate}T23:59:59.999Z`
+    : new Date(Date.now() + params.ttlSeconds * 1000).toISOString();
+
+  if (allTokens.length === 0) {
+    return {
+      status: 'no_tokens',
+      totalTokens: 0,
+      successCount: 0,
+      failureCount: 0,
+      invalidTokensRemoved: 0,
+      sentAt,
+    };
+  }
+
+  let successCount = 0;
+  let failureCount = 0;
+  let lastError: string | undefined;
+  const invalidTokensByUid = new Map<string, string[]>();
+
+  for (let i = 0; i < allTokens.length; i += 500) {
+    const chunk = allTokens.slice(i, i + 500);
+    const msg = buildFcmMulticastMessage({
+      tokens: chunk,
+      notificationId: params.notificationId,
+      title: sanitizePushPreview(params.title),
+      body: sanitizePushPreview(params.body),
+      priority: params.priority,
+      type: params.type,
+      relatedId: params.relatedId,
+      ttlSeconds: params.ttlSeconds,
+      sentAt,
+      expiresAt,
+    });
+
+    try {
+      const batchResp = await admin.messaging().sendEachForMulticast(msg);
+      successCount += batchResp.successCount;
+      failureCount += batchResp.failureCount;
+
+      batchResp.responses.forEach((resp, idx) => {
+        if (!resp.success && isUnregisteredTokenError(resp.error?.code)) {
+          const badToken = chunk[idx];
+          const uids = tokenToUids.get(badToken);
+          uids?.forEach(uid => {
+            if (!invalidTokensByUid.has(uid)) invalidTokensByUid.set(uid, []);
+            invalidTokensByUid.get(uid)!.push(badToken);
+          });
+        }
+      });
+    } catch (err: any) {
+      failureCount += chunk.length;
+      lastError = sanitizePushPreview(String(err?.message || 'FCM multicast dispatch failed')).slice(0, 200);
+    }
+  }
+
+  let invalidTokensRemoved = 0;
+  if (invalidTokensByUid.size > 0) {
+    await Promise.all(
+      Array.from(invalidTokensByUid.entries()).map(([uid, badTokens]) => {
+        invalidTokensRemoved += badTokens.length;
+        return db
+          .collection('users')
+          .doc(uid)
+          .update({
+            fcmTokens: admin.firestore.FieldValue.arrayRemove(...badTokens),
+          })
+          .catch(() => {});
+      })
+    );
+  }
+
+  const status: 'sent' | 'partial' | 'no_tokens' | 'failed' =
+    successCount === allTokens.length && failureCount === 0
+      ? 'sent'
+      : successCount > 0
+      ? 'partial'
+      : 'failed';
+
+  return {
+    status,
+    totalTokens: allTokens.length,
+    successCount,
+    failureCount,
+    invalidTokensRemoved,
+    sentAt,
+    ...(lastError ? { error: lastError } : {}),
   };
 }
 
@@ -1223,153 +1271,669 @@ export const sendAdminNotification = onCall(
 
     await verifyCallerIsActiveAdmin(request.auth.uid, request.auth.token);
     const input = validatePushNotificationInput(request.data);
+    const forceRetry = Boolean(request.data?.forceRetry);
+    const pushType =
+      request.data?.type === 'follow_up' ||
+      request.data?.type === 'whatsapp_failure' ||
+      request.data?.type === 'attendance' ||
+      request.data?.type === 'lead'
+        ? request.data.type
+        : 'announcement';
+    const relatedId =
+      typeof request.data?.relatedId === 'string' ? request.data.relatedId.trim() : undefined;
 
-    // Resolve recipient active staff documents securely
-    const tokenToUids = new Map<string, Set<string>>();
-    const collectTokens = (uid: string, userData: any) => {
-      if (!userData || userData.isActive !== true) return;
-      if (String(userData.role || 'staff').toLowerCase() !== 'staff') return;
-      const tokens: unknown[] = Array.isArray(userData.fcmTokens) ? userData.fcmTokens : [];
-      for (const rawTok of tokens) {
-        if (typeof rawTok === 'string' && rawTok.trim().length > 10) {
-          const tok = rawTok.trim();
-          if (!tokenToUids.has(tok)) tokenToUids.set(tok, new Set());
-          tokenToUids.get(tok)!.add(uid);
+    // Rate-limit rapid accidental Admin broadcasts (max 10 dispatches per 60s per Admin)
+    const rateRef = db.collection('admin_push_rate_limits').doc(request.auth.uid);
+    await db.runTransaction(async tx => {
+      const rateSnap = await tx.get(rateRef);
+      const nowMs = Date.now();
+      const windowStartMs = rateSnap.exists ? Number(rateSnap.data()?.windowStartMs || 0) : 0;
+      const count = rateSnap.exists ? Number(rateSnap.data()?.count || 0) : 0;
+      if (nowMs - windowStartMs < 60_000) {
+        if (count >= 10) {
+          throw new HttpsError(
+            'resource-exhausted',
+            'Too many notification broadcasts in a short window. Please wait a minute and try again.'
+          );
+        }
+        tx.set(rateRef, { windowStartMs, count: count + 1, updatedAt: new Date(nowMs).toISOString() });
+      } else {
+        tx.set(rateRef, { windowStartMs: nowMs, count: 1, updatedAt: new Date(nowMs).toISOString() });
+      }
+    });
+
+    // Idempotency guard: prevent duplicate sends for the same notificationId
+    const notifRef = db.collection('notifications').doc(input.notificationId);
+    const existingDispatch = await db.runTransaction(async tx => {
+      const notifSnap = await tx.get(notifRef);
+      const existingPush = notifSnap.exists ? notifSnap.data()?.pushDelivery : null;
+      if (existingPush) {
+        const st = String(existingPush.status || '');
+        const attemptedMs = existingPush.attemptedAt ? Date.parse(String(existingPush.attemptedAt)) : 0;
+        const isStaleInProgress = st === 'in_progress' && attemptedMs > 0 && Date.now() - attemptedMs > 5 * 60 * 1000;
+        if (
+          st === 'sent' ||
+          st === 'no_tokens' ||
+          (st === 'in_progress' && !(forceRetry && isStaleInProgress)) ||
+          (st === 'partial' && !forceRetry)
+        ) {
+          return existingPush;
         }
       }
-    };
-
-    if (input.targetAudience === 'all') {
-      const snap = await db.collection('users').where('role', '==', 'staff').get();
-      snap.forEach(docSnap => collectTokens(docSnap.id, docSnap.data()));
-    } else {
-      const snaps = await Promise.all(
-        input.targetStaffIds.map(uid => db.collection('users').doc(uid).get())
-      );
-      snaps.forEach(docSnap => {
-        if (docSnap.exists) collectTokens(docSnap.id, docSnap.data());
-      });
-    }
-
-    const allTokens = Array.from(tokenToUids.keys());
-    const sentAt = new Date().toISOString();
-    const expiresAt = input.expiryDate
-      ? `${input.expiryDate}T23:59:59.999Z`
-      : new Date(Date.now() + input.ttlSeconds * 1000).toISOString();
-
-    if (allTokens.length === 0) {
-      await db
-        .collection('notifications')
-        .doc(input.notificationId)
-        .set(
-          {
-            pushDelivery: {
-              status: 'no_tokens',
-              sentAt,
-              totalTokens: 0,
-              successCount: 0,
-              failureCount: 0,
-              invalidTokensRemoved: 0,
-            },
+      tx.set(
+        notifRef,
+        {
+          pushDelivery: {
+            status: 'in_progress',
+            attemptedAt: new Date().toISOString(),
           },
-          { merge: true }
-        );
+        },
+        { merge: true }
+      );
+      return null;
+    });
+
+    if (existingDispatch) {
       return {
-        success: true,
+        success: existingDispatch.status !== 'failed' && existingDispatch.status !== 'in_progress',
         notificationId: input.notificationId,
-        status: 'no_tokens',
-        totalTokens: 0,
-        successCount: 0,
-        failureCount: 0,
-        invalidTokensRemoved: 0,
-        sentAt,
+        status: existingDispatch.status,
+        deduplicated: true,
+        totalTokens: Number(existingDispatch.totalTokens || 0),
+        successCount: Number(existingDispatch.successCount || 0),
+        failureCount: Number(existingDispatch.failureCount || 0),
+        invalidTokensRemoved: Number(existingDispatch.invalidTokensRemoved || 0),
+        sentAt: String(existingDispatch.sentAt || new Date().toISOString()),
+        ...(existingDispatch.error ? { error: String(existingDispatch.error) } : {}),
       };
     }
 
-    let successCount = 0;
-    let failureCount = 0;
-    const invalidTokensByUid = new Map<string, string[]>();
+    try {
+      // Resolve recipient active staff documents securely from Firestore
+      const userDocs: Array<{ id: string; data: any }> = [];
+      if (input.targetAudience === 'all') {
+        const snap = await db.collection('users').where('role', '==', 'staff').get();
+        snap.forEach(docSnap => userDocs.push({ id: docSnap.id, data: docSnap.data() }));
+      } else {
+        const snaps = await Promise.all(
+          input.targetStaffIds.map(uid => db.collection('users').doc(uid).get())
+        );
+        snaps.forEach(docSnap => {
+          if (docSnap.exists) userDocs.push({ id: docSnap.id, data: docSnap.data() });
+        });
+      }
 
-    // FCM sendEachForMulticast supports up to 500 tokens per batch
-    for (let i = 0; i < allTokens.length; i += 500) {
-      const chunk = allTokens.slice(i, i + 500);
-      const msg = buildFcmMulticastMessage({
-        tokens: chunk,
+      const delivery = await dispatchPushToUserDocs({
+        userDocs,
         notificationId: input.notificationId,
         title: input.title,
         body: input.body,
         priority: input.priority,
+        type: pushType,
+        relatedId,
         ttlSeconds: input.ttlSeconds,
-        sentAt,
-        expiresAt,
+        expiryDate: input.expiryDate,
       });
 
-      const batchResp = await admin.messaging().sendEachForMulticast(msg);
-      successCount += batchResp.successCount;
-      failureCount += batchResp.failureCount;
-
-      batchResp.responses.forEach((resp, idx) => {
-        if (!resp.success && isUnregisteredTokenError(resp.error?.code)) {
-          const badToken = chunk[idx];
-          const uids = tokenToUids.get(badToken);
-          uids?.forEach(uid => {
-            if (!invalidTokensByUid.has(uid)) invalidTokensByUid.set(uid, []);
-            invalidTokensByUid.get(uid)!.push(badToken);
-          });
-        }
-      });
-    }
-
-    let invalidTokensRemoved = 0;
-    if (invalidTokensByUid.size > 0) {
-      await Promise.all(
-        Array.from(invalidTokensByUid.entries()).map(([uid, badTokens]) => {
-          invalidTokensRemoved += badTokens.length;
-          return db
-            .collection('users')
-            .doc(uid)
-            .update({
-              fcmTokens: admin.firestore.FieldValue.arrayRemove(...badTokens),
-            })
-            .catch(() => {});
-        })
-      );
-    }
-
-    const status: SendAdminNotificationResponse['status'] =
-      successCount === allTokens.length
-        ? 'sent'
-        : successCount > 0
-        ? 'partial'
-        : 'failed';
-
-    await db
-      .collection('notifications')
-      .doc(input.notificationId)
-      .set(
+      await notifRef.set(
         {
           pushDelivery: {
-            status,
-            sentAt,
-            totalTokens: allTokens.length,
-            successCount,
-            failureCount,
-            invalidTokensRemoved,
+            status: delivery.status,
+            sentAt: delivery.sentAt,
+            totalTokens: delivery.totalTokens,
+            successCount: delivery.successCount,
+            failureCount: delivery.failureCount,
+            invalidTokensRemoved: delivery.invalidTokensRemoved,
+            ...(delivery.error ? { error: delivery.error } : {}),
           },
         },
         { merge: true }
       );
 
-    return {
-      success: successCount > 0 || failureCount === 0,
-      notificationId: input.notificationId,
-      status,
-      totalTokens: allTokens.length,
-      successCount,
-      failureCount,
-      invalidTokensRemoved,
-      sentAt,
-    };
+      return {
+        success: delivery.status === 'sent' || delivery.status === 'no_tokens',
+        notificationId: input.notificationId,
+        status: delivery.status,
+        totalTokens: delivery.totalTokens,
+        successCount: delivery.successCount,
+        failureCount: delivery.failureCount,
+        invalidTokensRemoved: delivery.invalidTokensRemoved,
+        sentAt: delivery.sentAt,
+        ...(delivery.error ? { error: delivery.error } : {}),
+      };
+    } catch (err: any) {
+      const sentAt = new Date().toISOString();
+      const safeError = sanitizePushPreview(String(err?.message || 'Push dispatch failed')).slice(0, 200);
+      await notifRef
+        .set(
+          {
+            pushDelivery: {
+              status: 'failed',
+              sentAt,
+              totalTokens: 0,
+              successCount: 0,
+              failureCount: 0,
+              invalidTokensRemoved: 0,
+              error: safeError,
+            },
+          },
+          { merge: true }
+        )
+        .catch(() => {});
+
+      return {
+        success: false,
+        notificationId: input.notificationId,
+        status: 'failed',
+        totalTokens: 0,
+        successCount: 0,
+        failureCount: 0,
+        invalidTokensRemoved: 0,
+        sentAt,
+        error: safeError,
+      };
+    }
+  }
+);
+
+/**
+ * Core processor for due lead follow-up reminders (Asia/Kolkata).
+ * Exported for deterministic unit testing and invoked every 5 minutes by Cloud Scheduler.
+ */
+export async function runDueLeadFollowUpReminders(nowMs = Date.now()): Promise<{
+  checkedLeads: number;
+  sentReminders: number;
+  cancelledObsolete: number;
+}> {
+  const todayIst = getIstTodayDateString(nowMs);
+  const activeStatuses = ['new', 'follow_up', 'interested'];
+  const leadsSnap = await db
+    .collection('leads')
+    .where('status', 'in', activeStatuses)
+    .where('followUpDate', '<=', todayIst)
+    .limit(200)
+    .get();
+
+  let sentReminders = 0;
+  let cancelledObsolete = 0;
+
+  for (const leadDoc of leadsSnap.docs) {
+    const lead = leadDoc.data() || {};
+    const leadId = leadDoc.id;
+    const assignedUid = String(lead.assignedTo || lead.createdBy || '').trim();
+    const followUpDate = String(lead.followUpDate || '').trim();
+    const followUpTime = typeof lead.followUpTime === 'string' ? lead.followUpTime.trim() : '';
+
+    if (lead.isDeleted === true || !assignedUid || !followUpDate) {
+      continue;
+    }
+
+    const dueUtcMs = parseFollowUpDueUtcMs(followUpDate, followUpTime);
+    if (dueUtcMs === null || dueUtcMs > nowMs) {
+      continue;
+    }
+
+    const reminderKey = buildLeadReminderKey(leadId, followUpDate, followUpTime);
+
+    // Cancel any obsolete pending/failed leases for this lead whose follow-up changed
+    const oldLeasesSnap = await db
+      .collection('lead_reminder_leases')
+      .where('leadId', '==', leadId)
+      .limit(10)
+      .get();
+
+    for (const oldLease of oldLeasesSnap.docs) {
+      const ld = oldLease.data() || {};
+      if (oldLease.id !== reminderKey && (ld.status === 'pending' || ld.status === 'processing' || ld.status === 'failed')) {
+        await oldLease.ref.update({ status: 'cancelled', cancelledAt: new Date(nowMs).toISOString() }).catch(() => {});
+        cancelledObsolete++;
+      }
+    }
+
+    const leaseRef = db.collection('lead_reminder_leases').doc(reminderKey);
+    const claimResult = await db.runTransaction(async tx => {
+      const [freshLeadSnap, leaseSnap] = await Promise.all([tx.get(leadDoc.ref), tx.get(leaseRef)]);
+      if (!freshLeadSnap.exists) return { shouldSend: false };
+      const freshLead = freshLeadSnap.data() || {};
+      const freshStatus = String(freshLead.status || '').toLowerCase();
+      if (
+        freshLead.isDeleted === true ||
+        !activeStatuses.includes(freshStatus) ||
+        String(freshLead.followUpDate || '').trim() !== followUpDate ||
+        String(freshLead.followUpTime || '').trim() !== followUpTime
+      ) {
+        if (leaseSnap.exists && leaseSnap.data()?.status !== 'sent') {
+          tx.update(leaseRef, { status: 'cancelled', cancelledAt: new Date(nowMs).toISOString() });
+        }
+        return { shouldSend: false };
+      }
+
+      if (leaseSnap.exists) {
+        const leaseData = leaseSnap.data() || {};
+        if (leaseData.status === 'sent' || leaseData.status === 'cancelled') {
+          return { shouldSend: false };
+        }
+        if (leaseData.status === 'processing' && nowMs - Number(leaseData.leasedAtMs || 0) < 5 * 60 * 1000) {
+          return { shouldSend: false };
+        }
+        if (Number(leaseData.retryCount || 0) >= 3) {
+          return { shouldSend: false };
+        }
+      }
+
+      tx.set(
+        leaseRef,
+        {
+          leadId,
+          assignedStaffId: assignedUid,
+          followUpDate,
+          followUpTime,
+          status: 'processing',
+          leasedAtMs: nowMs,
+          retryCount: leaseSnap.exists ? Number(leaseSnap.data()?.retryCount || 0) : 0,
+        },
+        { merge: true }
+      );
+      return { shouldSend: true, freshLead };
+    });
+
+    if (!claimResult.shouldSend) continue;
+
+    const notifId = `notif_followup_due_${reminderKey}`;
+    const leadName = String(claimResult.freshLead?.name || 'Customer');
+    const modelText = [claimResult.freshLead?.interestedBrand, claimResult.freshLead?.interestedModel]
+      .filter(Boolean)
+      .join(' ')
+      .trim();
+    const timeText = followUpTime ? ` at ${followUpTime}` : '';
+    const title = `Follow-Up Reminder: ${leadName}`;
+    const body = modelText
+      ? `Scheduled follow-up for ${modelText} (${followUpDate}${timeText}).`
+      : `Scheduled follow-up due (${followUpDate}${timeText}).`;
+
+    try {
+      const userSnap = await db.collection('users').doc(assignedUid).get();
+      const userDocs = userSnap.exists ? [{ id: userSnap.id, data: userSnap.data() }] : [];
+      const delivery = await dispatchPushToUserDocs({
+        userDocs,
+        notificationId: notifId,
+        title,
+        body,
+        priority: 'high',
+        type: 'follow_up',
+        relatedId: leadId,
+        ttlSeconds: 86400,
+      });
+
+      await db.collection('notifications').doc(notifId).set(
+        {
+          id: notifId,
+          userId: assignedUid,
+          title,
+          body: sanitizePushPreview(body),
+          type: 'follow_up',
+          priority: 'high',
+          relatedId: leadId,
+          timestamp: new Date(nowMs).toISOString(),
+          read: false,
+          pushDelivery: {
+            status: delivery.status,
+            sentAt: delivery.sentAt,
+            totalTokens: delivery.totalTokens,
+            successCount: delivery.successCount,
+            failureCount: delivery.failureCount,
+            invalidTokensRemoved: delivery.invalidTokensRemoved,
+          },
+        },
+        { merge: true }
+      );
+
+      await leaseRef.set(
+        {
+          status: 'sent',
+          sentAt: delivery.sentAt,
+          notificationId: notifId,
+        },
+        { merge: true }
+      );
+      sentReminders++;
+    } catch (err: any) {
+      await leaseRef.set(
+        {
+          status: 'failed',
+          lastError: err?.message || 'Reminder dispatch failed',
+          retryCount: admin.firestore.FieldValue.increment(1),
+        },
+        { merge: true }
+      );
+    }
+  }
+
+  return {
+    checkedLeads: leadsSnap.size,
+    sentReminders,
+    cancelledObsolete,
+  };
+}
+
+export const processDueLeadFollowUpReminders = onSchedule(
+  {
+    schedule: 'every 5 minutes',
+    timeZone: 'Asia/Kolkata',
+    region: 'us-central1',
+    maxInstances: 1,
+  },
+  async () => {
+    await runDueLeadFollowUpReminders();
+  }
+);
+
+/**
+ * Publishes and dispatches scheduled Admin announcements whose startDate (Asia/Kolkata) has arrived.
+ */
+export const dispatchScheduledAnnouncements = onSchedule(
+  {
+    schedule: 'every 15 minutes',
+    timeZone: 'Asia/Kolkata',
+    region: 'us-central1',
+    maxInstances: 1,
+  },
+  async () => {
+    const todayIst = getIstTodayDateString();
+    const snap = await db
+      .collection('notifications')
+      .where('type', '==', 'announcement')
+      .where('status', '==', 'scheduled')
+      .where('startDate', '<=', todayIst)
+      .limit(50)
+      .get();
+
+    for (const docSnap of snap.docs) {
+      const data = docSnap.data() || {};
+      const claimed = await db.runTransaction(async tx => {
+        const fresh = await tx.get(docSnap.ref);
+        if (!fresh.exists || fresh.data()?.status !== 'scheduled') return false;
+        tx.update(docSnap.ref, { status: 'published', _syncedAt: new Date().toISOString() });
+        return true;
+      });
+      if (!claimed) continue;
+
+      try {
+        const userDocs: Array<{ id: string; data: any }> = [];
+        if (data.targetAudience === 'specific_staff' && Array.isArray(data.targetStaffIds)) {
+          const snaps = await Promise.all(
+            data.targetStaffIds.map((uid: string) => db.collection('users').doc(uid).get())
+          );
+          snaps.forEach(s => {
+            if (s.exists) userDocs.push({ id: s.id, data: s.data() });
+          });
+        } else {
+          const staffSnap = await db.collection('users').where('role', '==', 'staff').get();
+          staffSnap.forEach(s => userDocs.push({ id: s.id, data: s.data() }));
+        }
+
+        const delivery = await dispatchPushToUserDocs({
+          userDocs,
+          notificationId: docSnap.id,
+          title: String(data.title || 'Store Announcement'),
+          body: String(data.body || ''),
+          priority: data.priority === 'urgent' || data.priority === 'high' ? data.priority : 'normal',
+          type: 'announcement',
+          ttlSeconds: 86400,
+          expiryDate: typeof data.expiryDate === 'string' ? data.expiryDate : undefined,
+        });
+
+        await docSnap.ref.set({ pushDelivery: delivery }, { merge: true });
+      } catch (err: any) {
+        const safeError = sanitizePushPreview(String(err?.message || 'Scheduled push dispatch failed')).slice(0, 200);
+        console.error('[dispatchScheduledAnnouncements] Push failed:', docSnap.id, safeError);
+        await docSnap.ref
+          .set(
+            {
+              pushDelivery: {
+                status: 'failed',
+                sentAt: new Date().toISOString(),
+                totalTokens: 0,
+                successCount: 0,
+                failureCount: 0,
+                invalidTokensRemoved: 0,
+                error: safeError,
+              },
+            },
+            { merge: true }
+          )
+          .catch(() => {});
+      }
+    }
+  }
+);
+
+export interface WhatsAppFailureInput {
+  eventId: string;
+  leadId: string;
+  assignedStaffId: string;
+  failureCategory: string;
+  attemptCount: number;
+  maxRetries: number;
+  resolved?: boolean;
+}
+
+/**
+ * Future WhatsApp automation integration handler:
+ * - Sends at most ONE initial alert on first failure and ONE escalation alert on retry exhaustion.
+ * - Suppresses alerts on intermediate retries and marks event resolved on retry success.
+ * - Never includes customer phone numbers or message bodies in push payloads.
+ */
+export async function processWhatsAppFailureEvent(input: WhatsAppFailureInput): Promise<{
+  status: 'pending_retry' | 'escalated' | 'resolved';
+  alertDispatched: 'initial' | 'escalation' | 'none';
+}> {
+  const eventRef = db.collection('whatsapp_failure_events').doc(input.eventId);
+  const nowIso = new Date().toISOString();
+
+  if (input.resolved) {
+    await eventRef.set(
+      {
+        eventId: input.eventId,
+        leadId: input.leadId,
+        assignedStaffId: input.assignedStaffId,
+        status: 'resolved',
+        resolvedAt: nowIso,
+        updatedAt: nowIso,
+      },
+      { merge: true }
+    );
+    return { status: 'resolved', alertDispatched: 'none' };
+  }
+
+  const transition = await db.runTransaction(async tx => {
+    const snap = await tx.get(eventRef);
+    const prev = snap.exists ? snap.data() || {} : {};
+    const initialSent = Boolean(prev.initialAlertSent);
+    const escalationSent = Boolean(prev.escalationAlertSent);
+    const exhausted = input.attemptCount >= input.maxRetries;
+
+    let alertType: 'initial' | 'escalation' | 'none' = 'none';
+    if (!initialSent) {
+      alertType = 'initial';
+    } else if (exhausted && !escalationSent) {
+      alertType = 'escalation';
+    }
+
+    const nextStatus: 'pending_retry' | 'escalated' = exhausted ? 'escalated' : 'pending_retry';
+    tx.set(
+      eventRef,
+      {
+        eventId: input.eventId,
+        leadId: input.leadId,
+        assignedStaffId: input.assignedStaffId,
+        failureCategory: input.failureCategory,
+        attemptCount: input.attemptCount,
+        maxRetries: input.maxRetries,
+        status: nextStatus,
+        initialAlertSent: initialSent || alertType === 'initial',
+        escalationAlertSent: escalationSent || alertType === 'escalation',
+        lastAttemptAt: nowIso,
+        updatedAt: nowIso,
+      },
+      { merge: true }
+    );
+
+    return { alertType, nextStatus };
+  });
+
+  if (transition.alertType === 'none') {
+    return { status: transition.nextStatus, alertDispatched: 'none' };
+  }
+
+  const isEscalation = transition.alertType === 'escalation';
+  const notifId = isEscalation
+    ? `notif_wa_fail_final_${input.eventId}`
+    : `notif_wa_fail_init_${input.eventId}`;
+  const title = isEscalation
+    ? 'WhatsApp Delivery Failed (Action Required)'
+    : 'WhatsApp Automation Retry Alert';
+  const body = isEscalation
+    ? `WhatsApp alert failed after ${input.attemptCount} attempts (${input.failureCategory}). Open lead to follow up manually.`
+    : `Initial WhatsApp send failed (${input.failureCategory}). Automatic retries are in progress.`;
+
+  // Notify assigned staff + active Admins (without customer PII)
+  const [staffSnap, adminsSnap] = await Promise.all([
+    db.collection('users').doc(input.assignedStaffId).get(),
+    db.collection('users').where('role', '==', 'admin').get(),
+  ]);
+  const userDocs: Array<{ id: string; data: any }> = [];
+  if (staffSnap.exists) userDocs.push({ id: staffSnap.id, data: staffSnap.data() });
+  adminsSnap.forEach(a => userDocs.push({ id: a.id, data: a.data() }));
+
+  const delivery = await dispatchPushToUserDocs({
+    userDocs,
+    notificationId: notifId,
+    title,
+    body,
+    priority: isEscalation ? 'urgent' : 'high',
+    type: 'whatsapp_failure',
+    relatedId: input.leadId,
+    ttlSeconds: 86400,
+    allowAdminRecipients: true,
+  });
+
+  await db.collection('notifications').doc(notifId).set(
+    {
+      id: notifId,
+      userId: input.assignedStaffId,
+      title,
+      body,
+      type: 'whatsapp_failure',
+      priority: isEscalation ? 'urgent' : 'high',
+      relatedId: input.leadId,
+      timestamp: nowIso,
+      read: false,
+      pushDelivery: delivery,
+    },
+    { merge: true }
+  );
+
+  return { status: transition.nextStatus, alertDispatched: transition.alertType };
+}
+
+/**
+ * Authorized server-side callable entry point for future WhatsApp automation failure reporting.
+ */
+export const reportWhatsAppFailure = onCall(
+  { region: 'us-central1', maxInstances: 5, cors: true },
+  async (request: CallableRequest<WhatsAppFailureInput>) => {
+    if (!request.auth || !request.auth.uid) {
+      throw new HttpsError('unauthenticated', 'Authentication required.');
+    }
+    await verifyCallerIsActiveAdmin(request.auth.uid, request.auth.token);
+    const data = request.data;
+    if (!data?.eventId || !data?.leadId || !data?.assignedStaffId) {
+      throw new HttpsError('invalid-argument', 'eventId, leadId, and assignedStaffId are required.');
+    }
+    return processWhatsAppFailureEvent(data);
+  }
+);
+
+/**
+ * Retention cleanup: purges notification & expired reminder lease records older than 90 days
+ * in bounded paginated batches. Never deletes active/pending reminder leases or WhatsApp audit events.
+ */
+export async function runNotificationRetentionCleanup(nowMs = Date.now()): Promise<{
+  deletedNotifications: number;
+  deletedLeases: number;
+}> {
+  const RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
+  const cutoffMs = nowMs - RETENTION_MS;
+  const cutoffIso = new Date(cutoffMs).toISOString();
+  const MAX_PAGES = 5;
+  const PAGE_SIZE = 200;
+
+  let deletedNotifications = 0;
+  let lastNotifDoc: any = null;
+  for (let page = 0; page < MAX_PAGES; page++) {
+    let q: admin.firestore.Query = db
+      .collection('notifications')
+      .where('timestamp', '<', cutoffIso)
+      .orderBy('timestamp', 'asc')
+      .limit(PAGE_SIZE);
+    if (lastNotifDoc) {
+      q = q.startAfter(lastNotifDoc);
+    }
+    const snap = await q.get();
+    if (snap.empty) break;
+
+    const batch = db.batch();
+    snap.docs.forEach(d => batch.delete(d.ref));
+    await batch.commit();
+    deletedNotifications += snap.docs.length;
+    lastNotifDoc = snap.docs[snap.docs.length - 1];
+    if (snap.docs.length < PAGE_SIZE) break;
+  }
+
+  let deletedLeases = 0;
+  let lastLeaseDoc: any = null;
+  const terminalLeaseStatuses = new Set(['sent', 'cancelled', 'failed']);
+  for (let page = 0; page < MAX_PAGES; page++) {
+    let q: admin.firestore.Query = db
+      .collection('lead_reminder_leases')
+      .where('leasedAtMs', '<', cutoffMs)
+      .orderBy('leasedAtMs', 'asc')
+      .limit(PAGE_SIZE);
+    if (lastLeaseDoc) {
+      q = q.startAfter(lastLeaseDoc);
+    }
+    const snap = await q.get();
+    if (snap.empty) break;
+
+    const deletableDocs = snap.docs.filter(d => {
+      const status = String(d.data()?.status || '').toLowerCase();
+      return terminalLeaseStatuses.has(status);
+    });
+
+    if (deletableDocs.length > 0) {
+      const batch = db.batch();
+      deletableDocs.forEach(d => batch.delete(d.ref));
+      await batch.commit();
+      deletedLeases += deletableDocs.length;
+    }
+
+    lastLeaseDoc = snap.docs[snap.docs.length - 1];
+    if (snap.docs.length < PAGE_SIZE) break;
+  }
+
+  return { deletedNotifications, deletedLeases };
+}
+
+export const cleanupOldNotificationRecords = onSchedule(
+  {
+    schedule: 'every 24 hours',
+    timeZone: 'Asia/Kolkata',
+    region: 'us-central1',
+    maxInstances: 1,
+  },
+  async () => {
+    await runNotificationRetentionCleanup();
   }
 );
 

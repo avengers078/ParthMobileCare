@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Users,
   CalendarCheck,
@@ -15,6 +15,11 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { ApiService } from '../services/api';
+import {
+  calculateSecondHandFinancials,
+  filterEligibleCompletedSales,
+  formatUnverifiedCostNotice,
+} from '../utils/secondHandModule';
 import {
   DateFilterState,
   getISTDateString,
@@ -142,20 +147,78 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ onNavigate }) => {
 
   const todayStr = getISTDateString();
 
-  const activeStaff = users.filter(u => u.isActive !== false && u.role === 'staff');
-  const pendingStaffApprovals = users.filter(
-    u => u.registrationStatus === 'pending' || u.deviceBindingStatus === 'pending_approval' || u.faceEnrollmentStatus === 'pending_approval'
-  );
-  const todayAttendance = attendance.filter(a => a.date === todayStr);
-  const presentToday = todayAttendance.filter(a => a.status === 'present' || a.status === 'late');
-  const absentTodayCount = Math.max(0, activeStaff.length - presentToday.length);
+  const {
+    activeStaff,
+    pendingStaffApprovals,
+    todayAttendance,
+    presentToday,
+    absentTodayCount,
+    filteredSales,
+    filteredLeads,
+    filteredAttendance,
+    presentInPeriod,
+    lateInPeriod,
+    filteredSalesRevenue,
+    filteredGrossProfit,
+    unverifiedCostNotice,
+    pendingFollowups,
+    convertedLeads,
+    openLeads,
+    leadConversionRate,
+    inStockPhones,
+  } = useMemo(() => {
+    const active = users.filter(u => u.isActive !== false && u.role === 'staff');
+    const pendingApprovals = users.filter(
+      u =>
+        u.registrationStatus === 'pending' ||
+        u.deviceBindingStatus === 'pending_approval' ||
+        u.faceEnrollmentStatus === 'pending_approval'
+    );
+    const todayAtt = attendance.filter(a => a.date === todayStr);
+    const presentTod = todayAtt.filter(a => a.status === 'present' || a.status === 'late');
+    const absentCount = Math.max(0, active.length - presentTod.length);
 
-  // Period-filtered datasets (consistent IST window across Sales, Leads, and Attendance)
-  const filteredSales = sales.filter(s => matchesDateFilter(s.saleDate, periodFilter));
-  const filteredLeads = leads.filter(l => matchesDateFilter(l.createdAt, periodFilter));
-  const filteredAttendance = attendance.filter(a => matchesDateFilter(a.date, periodFilter));
-  const presentInPeriod = filteredAttendance.filter(a => a.status === 'present' || a.status === 'late' || a.status === 'half_day');
-  const lateInPeriod = filteredAttendance.filter(a => a.isLate);
+    const fSales = filterEligibleCompletedSales(sales).filter(s =>
+      matchesDateFilter(s.saleDate, periodFilter)
+    );
+    const fLeads = leads.filter(l => matchesDateFilter(l.createdAt, periodFilter));
+    const fAttendance = attendance.filter(a => matchesDateFilter(a.date, periodFilter));
+    const presentPer = fAttendance.filter(a => a.status === 'present' || a.status === 'late' || a.status === 'half_day');
+    const latePer = fAttendance.filter(a => a.isLate);
+
+    const {
+      totalRevenue,
+      grossProfit,
+      unverifiedCostCount,
+    } = calculateSecondHandFinancials(fSales);
+
+    const pFollowups = fLeads.filter(l => l.status === 'follow_up');
+    const convLeads = fLeads.filter(l => l.status === 'purchased');
+    const opLeads = fLeads.filter(l => l.status === 'new' || l.status === 'follow_up' || l.status === 'interested');
+    const convRate = fLeads.length > 0 ? Math.round((convLeads.length / fLeads.length) * 100) : 0;
+    const inStock = purchases.filter(p => p.status === 'in_stock').length;
+
+    return {
+      activeStaff: active,
+      pendingStaffApprovals: pendingApprovals,
+      todayAttendance: todayAtt,
+      presentToday: presentTod,
+      absentTodayCount: absentCount,
+      filteredSales: fSales,
+      filteredLeads: fLeads,
+      filteredAttendance: fAttendance,
+      presentInPeriod: presentPer,
+      lateInPeriod: latePer,
+      filteredSalesRevenue: totalRevenue,
+      filteredGrossProfit: grossProfit,
+      unverifiedCostNotice: formatUnverifiedCostNotice(unverifiedCostCount),
+      pendingFollowups: pFollowups,
+      convertedLeads: convLeads,
+      openLeads: opLeads,
+      leadConversionRate: convRate,
+      inStockPhones: inStock,
+    };
+  }, [users, attendance, sales, leads, purchases, periodFilter, todayStr]);
 
   const activePeriodPreset = resolveActiveDatePreset(periodFilter, ['today', 'week', 'month', 'all']);
   const periodLabel =
@@ -168,16 +231,6 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ onNavigate }) => {
       : activePeriodPreset === 'month'
       ? 'This Month'
       : `${periodFilter.startDate || ''} to ${periodFilter.endDate || ''}`;
-
-  const filteredSalesRevenue = filteredSales.reduce((acc, s) => acc + (s.sellingAmount || 0), 0);
-  const filteredGrossProfit = filteredSales.reduce((acc, s) => acc + (s.profitAmount || 0), 0);
-
-  const pendingFollowups = filteredLeads.filter(l => l.status === 'follow_up');
-  const convertedLeads = filteredLeads.filter(l => l.status === 'purchased');
-  const openLeads = filteredLeads.filter(l => l.status === 'new' || l.status === 'follow_up' || l.status === 'interested');
-  const leadConversionRate = filteredLeads.length > 0 ? Math.round((convertedLeads.length / filteredLeads.length) * 100) : 0;
-
-  const inStockPhones = purchases.filter(p => p.status === 'in_stock').length;
 
   return (
     <div className="space-y-6">
@@ -283,7 +336,11 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ onNavigate }) => {
         <StatCard
           title={`Gross Profit (${periodLabel})`}
           value={`₹${filteredGrossProfit.toLocaleString('en-IN')}`}
-          subtitle={`₹${filteredSalesRevenue.toLocaleString('en-IN')} revenue (${filteredSales.length} sales)`}
+          subtitle={
+            unverifiedCostNotice
+              ? `₹${filteredSalesRevenue.toLocaleString('en-IN')} revenue • ${unverifiedCostNotice}`
+              : `₹${filteredSalesRevenue.toLocaleString('en-IN')} revenue (${filteredSales.length} sales)`
+          }
           icon={TrendingUp}
           color="purple"
           onClick={() => onNavigate('reports')}

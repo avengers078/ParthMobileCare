@@ -21,6 +21,7 @@ import {
   SectionHeader,
   EmptyState,
   AppIcon,
+  CalendarDatePickerField,
 } from '../components';
 import { CheckCircle2, Check } from 'lucide-react-native';
 import { SalarySlip } from '../types';
@@ -423,10 +424,11 @@ export const PayrollScreen: React.FC<PayrollScreenProps> = ({ navigation }) => {
             </Text>
           </View>
 
-          <Input
-            label="Payment Date (YYYY-MM-DD) *"
+          <CalendarDatePickerField
+            label="Payment Date *"
             value={paymentDate}
-            onChangeText={setPaymentDate}
+            onChange={(iso) => setPaymentDate(iso)}
+            testID="payroll-payment-date-picker"
           />
 
           <Text style={[styles.formLabel, { color: colors.textSecondary }]}>Payment Method *</Text>
