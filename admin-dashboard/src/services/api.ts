@@ -29,7 +29,8 @@ import {
   type Query,
   type QueryDocumentSnapshot,
 } from 'firebase/firestore';
-import { db, auth, FIRESTORE_COLLECTIONS } from './firebase';
+import { httpsCallable } from 'firebase/functions';
+import { db, auth, functions, FIRESTORE_COLLECTIONS } from './firebase';
 import {
   User,
   Branch,
@@ -1997,9 +1998,38 @@ export class ApiService {
       read: false,
       readBy: [],
       _syncedAt: nowIso,
+      ...(finalStatus === 'published'
+        ? { pushDelivery: { status: 'pending_deployment', sentAt: nowIso, totalTokens: 0, successCount: 0, failureCount: 0, invalidTokensRemoved: 0 } }
+        : {}),
     };
 
     await setDoc(doc(db, FIRESTORE_COLLECTIONS.NOTIFICATIONS, notifId), notification);
+    if (finalStatus === 'published') {
+      try {
+        const send = httpsCallable(functions, 'sendAdminNotification');
+        const result = await send({
+          notificationId: notifId,
+          title: notification.title,
+          body: notification.body,
+          priority: notification.priority,
+          targetAudience,
+          targetStaffIds,
+          ttlSeconds: 86400,
+          expiryDate: notification.expiryDate,
+        });
+        const delivery = result.data as {
+          status: 'sent' | 'partial' | 'no_tokens' | 'failed';
+          sentAt: string;
+          totalTokens: number;
+          successCount: number;
+          failureCount: number;
+          invalidTokensRemoved: number;
+        };
+        notification.pushDelivery = delivery;
+      } catch (error) {
+        console.warn('[AdminApi] Announcement saved, but push dispatch failed:', error);
+      }
+    }
     this.invalidateCache('notifications');
 
     await this.logAdminAction({

@@ -967,7 +967,7 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({ onNavigate
                               : n.pushDelivery.status === 'no_tokens'
                               ? 'No Registered Staff Devices'
                               : n.pushDelivery.status === 'pending_deployment'
-                              ? 'Push Pending Function Deploy'
+                              ? 'Push Not Attempted'
                               : 'Push Failed'}
                           </span>
                         )}

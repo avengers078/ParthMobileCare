@@ -624,7 +624,7 @@ service cloud.firestore {
     function isValidLead(data) {
       let allowed = [
         'id', 'name', 'phone', 'alternatePhone', 'interestedBrand', 'interestedModel',
-        'budget', 'remarks', 'status', 'followUpDate', 'followUpTime', 'createdBy',
+        'budget', 'remarks', 'status', 'followUpDate', 'followUpTime', 'followUpAtUtc', 'createdBy',
         'createdByName', 'assignedTo', 'assignedToName', 'createdAt', 'updatedAt',
         'history', 'inquiryPhotos', 'repairPhotos', '_syncedAt'
       ];
@@ -643,6 +643,7 @@ service cloud.firestore {
              data.status in ['new', 'follow_up', 'interested', 'purchased', 'lost'] &&
              isValidOptionalString('followUpDate', data, 0, 50) &&
              isValidOptionalString('followUpTime', data, 0, 50) &&
+             isValidOptionalString('followUpAtUtc', data, 0, 50) &&
              isValidString(data.createdBy, 1, 100) &&
              isValidString(data.createdByName, 1, 100) &&
              isValidOptionalString('assignedTo', data, 0, 100) &&
@@ -1033,7 +1034,7 @@ service cloud.firestore {
         'id', 'userId', 'title', 'body', 'type', 'timestamp', 'read',
         'relatedId', 'createdBy', 'authorName', 'priority', 'status',
         'startDate', 'expiryDate', 'targetAudience', 'targetStaffIds',
-        'readBy', '_syncedAt'
+        'readBy', '_syncedAt', 'pushDelivery'
       ];
       let required = ['id', 'userId', 'title', 'body', 'type', 'timestamp', 'read'];
 
@@ -1059,6 +1060,18 @@ service cloud.firestore {
              (!('targetAudience' in data) || data.targetAudience in ['all', 'specific_staff', 'admin']) &&
              (!('targetStaffIds' in data) || (data.targetStaffIds is list && data.targetStaffIds.size() <= 100)) &&
              (!('readBy' in data) || (data.readBy is list && data.readBy.size() <= 1000)) &&
+             (!('pushDelivery' in data) || (
+               data.pushDelivery is map &&
+               data.pushDelivery.keys().hasOnly(['status', 'sentAt', 'attemptedAt', 'totalTokens', 'successCount', 'failureCount', 'invalidTokensRemoved', 'error']) &&
+               data.pushDelivery.status in ['sent', 'partial', 'no_tokens', 'failed', 'pending_deployment', 'in_progress'] &&
+               (!('sentAt' in data.pushDelivery) || isValidOptionalString('sentAt', data.pushDelivery, 1, 50)) &&
+               (!('attemptedAt' in data.pushDelivery) || isValidOptionalString('attemptedAt', data.pushDelivery, 1, 50)) &&
+               (!('totalTokens' in data.pushDelivery) || (data.pushDelivery.totalTokens is int && data.pushDelivery.totalTokens >= 0)) &&
+               (!('successCount' in data.pushDelivery) || (data.pushDelivery.successCount is int && data.pushDelivery.successCount >= 0)) &&
+               (!('failureCount' in data.pushDelivery) || (data.pushDelivery.failureCount is int && data.pushDelivery.failureCount >= 0)) &&
+               (!('invalidTokensRemoved' in data.pushDelivery) || (data.pushDelivery.invalidTokensRemoved is int && data.pushDelivery.invalidTokensRemoved >= 0)) &&
+               (!('error' in data.pushDelivery) || (data.pushDelivery.error is string && data.pushDelivery.error.size() <= 200))
+             )) &&
              // Audience and staff targeting consistency
              (!('targetAudience' in data) || data.targetAudience != 'all' || (!('targetStaffIds' in data) || data.targetStaffIds.size() == 0)) &&
              (!('targetAudience' in data) || data.targetAudience != 'all' || data.userId != 'targeted') &&

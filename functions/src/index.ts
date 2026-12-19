@@ -1618,7 +1618,7 @@ export async function runDueLeadFollowUpReminders(nowMs = Date.now()): Promise<{
 
 export const processDueLeadFollowUpReminders = onSchedule(
   {
-    schedule: 'every 5 minutes',
+    schedule: 'every 1 minutes',
     timeZone: 'Asia/Kolkata',
     region: 'us-central1',
     maxInstances: 1,

@@ -383,6 +383,7 @@ export interface CustomerLead {
   status: LeadStatus;
   followUpDate?: string; // YYYY-MM-DD
   followUpTime?: string; // HH:mm
+  followUpAtUtc?: string;
   createdBy: string;
   createdByName: string;
   assignedTo?: string;
