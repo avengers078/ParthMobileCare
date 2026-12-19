@@ -227,6 +227,8 @@ export const RootNavigator: React.FC = () => {
     const target = NotificationService.resolveNotificationRoute(notif);
     if (target.screen === 'MainTabs') {
       rootNavigationRef.navigate('MainTabs', target.params);
+    } else if (target.screen === 'Notifications' && target.params?.notificationId) {
+      rootNavigationRef.navigate('Notifications', target.params);
     } else {
       rootNavigationRef.navigate(target.screen);
     }
@@ -261,6 +263,7 @@ export const RootNavigator: React.FC = () => {
     }
 
     return () => {
+      policyPromptCancelled = true;
       unsubNotifs();
       unsubFcm();
       sub?.remove();

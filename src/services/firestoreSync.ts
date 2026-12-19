@@ -472,11 +472,11 @@ export class FirestoreSyncService {
       const isStaff = user.role !== 'admin';
       const queries = isStaff
         ? [
-            fLib.query(colRef, fLib.where('userId', '==', user.id)),
-            fLib.query(colRef, fLib.where('userId', '==', 'all')),
-            fLib.query(colRef, fLib.where('targetStaffIds', 'array-contains', user.id)),
+            fLib.query(colRef, fLib.where('userId', '==', user.id), fLib.orderBy('timestamp', 'desc'), fLib.limit(100)),
+            fLib.query(colRef, fLib.where('userId', '==', 'all'), fLib.orderBy('timestamp', 'desc'), fLib.limit(100)),
+            fLib.query(colRef, fLib.where('targetStaffIds', 'array-contains', user.id), fLib.orderBy('timestamp', 'desc'), fLib.limit(100)),
           ]
-        : [colRef];
+        : [fLib.query(colRef, fLib.orderBy('timestamp', 'desc'), fLib.limit(100))];
 
       const buckets: any[][] = queries.map(() => []);
       const initializedBuckets = queries.map(() => false);
@@ -638,18 +638,52 @@ export class FirestoreSyncService {
   /**
    * Fetch scoped collection with a where query
    */
-  static async fetchCollectionWithQuery<T>(collectionName: string, field: string, op: any, value: any): Promise<T[]> {
+  static async fetchCollectionWithQuery<T>(
+    collectionName: string,
+    field: string,
+    op: any,
+    value: any,
+    options?: {
+      orderByField?: string;
+      orderDirection?: 'asc' | 'desc';
+      limitCount?: number;
+    }
+  ): Promise<T[]> {
     try {
       const db = FirebaseService.getFirestore();
       const fLib = getFirestoreLib();
       if (!db || !fLib) return [];
 
       const colRef = fLib.collection(db, collectionName);
-      const q = fLib.query ? fLib.query(colRef, fLib.where(field, op, value)) : colRef;
-      const snapshot: any = await this.withRetry(
-        () => fLib.getDocs(q),
-        `getDocs(${collectionName},${field})`
-      );
+      const buildQuery = (withOrderBy: boolean) => {
+        if (!fLib.query) return colRef;
+        const constraints: any[] = [fLib.where(field, op, value)];
+        if (withOrderBy && options?.orderByField && fLib.orderBy) {
+          constraints.push(fLib.orderBy(options.orderByField, options.orderDirection || 'desc'));
+        }
+        if (typeof options?.limitCount === 'number' && options.limitCount > 0 && fLib.limit) {
+          constraints.push(fLib.limit(options.limitCount));
+        }
+        return fLib.query(colRef, ...constraints);
+      };
+
+      let snapshot: any;
+      try {
+        snapshot = await this.withRetry(
+          () => fLib.getDocs(buildQuery(true)),
+          `getDocs(${collectionName},${field})`
+        );
+      } catch (orderedErr: any) {
+        if (options?.orderByField) {
+          snapshot = await this.withRetry(
+            () => fLib.getDocs(buildQuery(false)),
+            `getDocs(${collectionName},${field},fallback)`
+          );
+        } else {
+          throw orderedErr;
+        }
+      }
+
       const records: T[] = [];
       snapshot.forEach((docSnap: any) => {
         records.push({ ...docSnap.data(), id: docSnap.id } as T);
@@ -701,18 +735,42 @@ export class FirestoreSyncService {
     );
 
     if (currentUser?.id) {
-      // Pull own notifications & broadcast announcements & targeted staff announcements
-      const ownNotifs = await this.fetchCollectionWithQuery<any>(FIRESTORE_COLLECTIONS.NOTIFICATIONS, 'userId', '==', currentUser.id);
-      const broadcastNotifs = await this.fetchCollectionWithQuery<any>(FIRESTORE_COLLECTIONS.NOTIFICATIONS, 'userId', '==', 'all');
-      const targetedNotifs = await this.fetchCollectionWithQuery<any>(FIRESTORE_COLLECTIONS.NOTIFICATIONS, 'targetStaffIds', 'array-contains', currentUser.id).catch(() => []);
-      const combinedNotifs = [...ownNotifs];
-      [...broadcastNotifs, ...targetedNotifs].forEach(n => {
-        // Staff should only receive published or scheduled announcements (not drafts or archived)
-        if (n.status === 'draft' || n.status === 'archived') return;
-        if (!combinedNotifs.some(c => c.id === n.id)) combinedNotifs.push(n);
+      // Pull own notifications & broadcast announcements & targeted staff announcements (bounded to 100 each)
+      // Plus bounded unordered supplement so legacy docs missing `timestamp` (only `createdAt`) are never silently excluded.
+      const notifQueryOpts = { orderByField: 'timestamp', orderDirection: 'desc' as const, limitCount: 100 };
+      const legacyNotifOpts = { limitCount: 50 };
+      const [
+        ownNotifs,
+        broadcastNotifs,
+        targetedNotifs,
+        legacyOwnNotifs,
+        legacyBroadcastNotifs,
+        legacyTargetedNotifs,
+      ] = await Promise.all([
+        this.fetchCollectionWithQuery<any>(FIRESTORE_COLLECTIONS.NOTIFICATIONS, 'userId', '==', currentUser.id, notifQueryOpts),
+        this.fetchCollectionWithQuery<any>(FIRESTORE_COLLECTIONS.NOTIFICATIONS, 'userId', '==', 'all', notifQueryOpts),
+        this.fetchCollectionWithQuery<any>(FIRESTORE_COLLECTIONS.NOTIFICATIONS, 'targetStaffIds', 'array-contains', currentUser.id, notifQueryOpts).catch(() => []),
+        this.fetchCollectionWithQuery<any>(FIRESTORE_COLLECTIONS.NOTIFICATIONS, 'userId', '==', currentUser.id, legacyNotifOpts).catch(() => []),
+        this.fetchCollectionWithQuery<any>(FIRESTORE_COLLECTIONS.NOTIFICATIONS, 'userId', '==', 'all', legacyNotifOpts).catch(() => []),
+        this.fetchCollectionWithQuery<any>(FIRESTORE_COLLECTIONS.NOTIFICATIONS, 'targetStaffIds', 'array-contains', currentUser.id, legacyNotifOpts).catch(() => []),
+      ]);
+      const d = new Date();
+      const todayLocal = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      const combinedMap = new Map<string, any>();
+      [...ownNotifs, ...legacyOwnNotifs].forEach(n => {
+        if (n?.id && !combinedMap.has(n.id)) combinedMap.set(n.id, n);
       });
-      if (combinedNotifs.length) await StorageService.mergeCloudCollection(FIRESTORE_COLLECTIONS.NOTIFICATIONS, combinedNotifs);
-      results.push([FIRESTORE_COLLECTIONS.NOTIFICATIONS, combinedNotifs.length]);
+      [...broadcastNotifs, ...targetedNotifs, ...legacyBroadcastNotifs, ...legacyTargetedNotifs].forEach(n => {
+        // Staff should only receive published announcements whose startDate has arrived
+        if (n.status === 'draft' || n.status === 'archived') return;
+        if (n.startDate && n.startDate > todayLocal) return;
+        if (n?.id && !combinedMap.has(n.id)) combinedMap.set(n.id, n);
+      });
+      const combinedNotifs = Array.from(combinedMap.values());
+      const { sortNotificationsLatestFirst } = require('../utils/notificationUtils');
+      const sortedNotifs = sortNotificationsLatestFirst(combinedNotifs);
+      if (sortedNotifs.length) await StorageService.mergeCloudCollection(FIRESTORE_COLLECTIONS.NOTIFICATIONS, sortedNotifs);
+      results.push([FIRESTORE_COLLECTIONS.NOTIFICATIONS, sortedNotifs.length]);
 
       // Pull own attendance
       const ownAtt = await this.fetchCollectionWithQuery<any>(FIRESTORE_COLLECTIONS.ATTENDANCE, 'userId', '==', currentUser.id);

@@ -255,8 +255,14 @@ export class StorageService {
       }
     }
 
-    const mergedArray = Array.from(merged.values());
+    const mergedArray =
+      collectionName === FIRESTORE_COLLECTIONS.NOTIFICATIONS
+        ? require('../utils/notificationUtils').sortNotificationsLatestFirst([...merged.values()])
+        : Array.from(merged.values());
     StorageService.memoryCache.set(storageKey, mergedArray);
+    if (collectionName === FIRESTORE_COLLECTIONS.NOTIFICATIONS) {
+      this.emitNotificationsChanged(mergedArray);
+    }
     try {
       await AsyncStorage.setItem(storageKey, JSON.stringify(mergedArray));
     } catch (diskErr) {
@@ -1081,12 +1087,34 @@ export class StorageService {
   }
 
   // --- Notifications ---
+  private static notificationListeners = new Set<(notifications: AppNotification[]) => void>();
+
+  static subscribeToNotifications(
+    listener: (notifications: AppNotification[]) => void
+  ): () => void {
+    this.notificationListeners.add(listener);
+    return () => {
+      this.notificationListeners.delete(listener);
+    };
+  }
+
+  private static emitNotificationsChanged(list: AppNotification[]): void {
+    for (const listener of this.notificationListeners) {
+      try {
+        listener(list);
+      } catch {
+        // Ignore subscriber errors
+      }
+    }
+  }
+
   static async getNotifications(): Promise<AppNotification[]> {
     if (StorageService.memoryCache.has(STORAGE_KEYS.NOTIFICATIONS)) {
       return StorageService.memoryCache.get(STORAGE_KEYS.NOTIFICATIONS);
     }
     const data = await AsyncStorage.getItem(STORAGE_KEYS.NOTIFICATIONS);
-    const list = data ? JSON.parse(data) : [];
+    const rawList: AppNotification[] = data ? JSON.parse(data) : [];
+    const list: AppNotification[] = require('../utils/notificationUtils').sortNotificationsLatestFirst(rawList);
     StorageService.memoryCache.set(STORAGE_KEYS.NOTIFICATIONS, list);
     return list;
   }
@@ -1120,6 +1148,7 @@ export class StorageService {
       list.unshift(newItem);
       StorageService.memoryCache.set(STORAGE_KEYS.NOTIFICATIONS, list);
       await AsyncStorage.setItem(STORAGE_KEYS.NOTIFICATIONS, JSON.stringify(list));
+      this.emitNotificationsChanged(list);
 
       // Only sync legitimate client workflow notifications permitted by Firestore rules.
       // Client-reported attendance reminders remain local to prevent forging attendance notifications in Firestore.
@@ -1190,6 +1219,7 @@ export class StorageService {
       list[idx].updatedAt = new Date().toISOString();
       await AsyncStorage.setItem(STORAGE_KEYS.NOTIFICATIONS, JSON.stringify(list));
       StorageService.memoryCache.set(STORAGE_KEYS.NOTIFICATIONS, list);
+      this.emitNotificationsChanged(list);
 
       // Do NOT modify shared Firestore notification documents when a staff member reads a broadcast or announcement.
       // Only personal workflow alerts (leads, purchases, sales, tasks, follow-ups) addressed directly to the user are synced.
@@ -1217,6 +1247,7 @@ export class StorageService {
     await this.saveReadNotificationIds(readIds, uid);
     await AsyncStorage.setItem(STORAGE_KEYS.NOTIFICATIONS, JSON.stringify(updated));
     StorageService.memoryCache.set(STORAGE_KEYS.NOTIFICATIONS, updated);
+    this.emitNotificationsChanged(updated);
 
     // Only sync personal workflow alerts belonging to the current user
     for (const item of updated.filter(n => n.userId === uid && ['lead', 'purchase', 'sale', 'task', 'follow_up'].includes(n.type))) {
@@ -1229,6 +1260,7 @@ export class StorageService {
     const filtered = list.filter(n => n.id !== id);
     await AsyncStorage.setItem(STORAGE_KEYS.NOTIFICATIONS, JSON.stringify(filtered));
     StorageService.memoryCache.set(STORAGE_KEYS.NOTIFICATIONS, filtered);
+    this.emitNotificationsChanged(filtered);
 
     const user = await this.getCurrentUser();
     const uid = user?.id || 'default_user';
