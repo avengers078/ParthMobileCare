@@ -22,8 +22,6 @@ import {
   ModalCard,
 } from '../components';
 import { StorageService } from '../services/storageService';
-import { SecondHandService } from '../services/secondHandService';
-import { StaffPerformanceService } from '../services/staffPerformanceService';
 import { ReportExportService } from '../services/reportExportService';
 import { PayrollService, PayrollSummary } from '../services/payrollService';
 import { formatCurrency, getTodayDateString } from '../utils/format';
@@ -45,7 +43,7 @@ interface StaffLeaderboardItem {
 export const ReportsScreen: React.FC = () => {
   const { colors, isDark } = useTheme();
   const { currentUser, isAdmin } = useAuth();
-  const { showError, showSuccess } = useAlert();
+  const { showError } = useAlert();
 
   const [activeReport, setActiveReport] = useState<
     'sales_profit' | 'attendance' | 'leads' | 'salary' | 'staff_perf'

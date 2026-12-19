@@ -1,4 +1,3 @@
-import React from 'react';
 
 describe('Face Enrollment Camera & Sample Counter Bug Fixes', () => {
   const REQUIRED_SAMPLES = 3;
@@ -37,7 +36,6 @@ describe('Face Enrollment Camera & Sample Counter Bug Fixes', () => {
       let isCapturing = false;
       const samples: string[] = [];
       let sampleCount = 0;
-      let sessionKey = 1;
 
       const handleCapture = async (embedding: string) => {
         // Atomic guard
@@ -57,7 +55,6 @@ describe('Face Enrollment Camera & Sample Counter Bug Fixes', () => {
 
           if (currentCount < REQUIRED_SAMPLES) {
             // Simulated cooldown
-            sessionKey += 1;
             isCapturing = false;
             return;
           }

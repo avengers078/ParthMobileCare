@@ -360,6 +360,7 @@ export interface CustomerLead {
   status: LeadStatus;
   followUpDate?: string; // YYYY-MM-DD
   followUpTime?: string; // HH:mm
+  followUpAtUtc?: string;
   createdBy: string;
   createdByName: string;
   assignedTo?: string;
@@ -608,6 +609,7 @@ export interface AppNotification {
   timestamp: string;
   read: boolean;
   relatedId?: string;
+  deepLink?: string;
   createdBy?: string;
   authorName?: string;
   status?: 'published' | 'draft' | 'scheduled' | 'archived';
@@ -618,6 +620,13 @@ export interface AppNotification {
   readBy?: string[];
   updatedAt?: string;
   _syncedAt?: string;
+  deliveryStatus?: 'queued' | 'attempting' | 'attempted' | 'partial' | 'no_tokens' | 'failed';
+  pushAttemptStartedAt?: string;
+  pushAttemptedAt?: string;
+  pushSuccessCount?: number;
+  pushFailureCount?: number;
+  resolvedRecipientCount?: number;
+  pushError?: string;
 }
 
 export type AdminAuditActionType =

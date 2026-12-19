@@ -1,4 +1,4 @@
-import { AttendanceRecord, GeoPoint, ShopConfig, User, FaceVerificationToken } from '../types';
+import { AttendanceRecord, Branch, GeoPoint, ShopConfig, User, FaceVerificationToken } from '../types';
 import {
   calculateDistanceMeters,
   checkBusinessHours,
@@ -11,7 +11,8 @@ import { StorageService } from './storageService';
 import { FaceRecognitionService } from './faceRecognitionService';
 import { LocationService } from './locationService';
 import { DeviceBindingService } from './deviceBindingService';
-import { PermissionsAndroid, Platform } from 'react-native';
+import { FirestoreSyncService } from './firestoreSync';
+import { resolveAssignedBranchGeofence } from '../utils/staffValidation';
 
 export interface PunchResult {
   success: boolean;
@@ -43,18 +44,81 @@ export class AttendanceService {
     });
   }
 
+  private static async resolveBranchForAttendance(
+    user: User,
+    action: 'punch_in' | 'punch_out',
+    providedBranches?: Branch[]
+  ): Promise<
+    | { valid: true; branch: Branch; coords: GeoPoint; allowedRadiusMeters: number }
+    | { valid: false; message: string }
+  > {
+    if (!user.branchId || !user.branchId.trim()) {
+      const msg = 'No store branch is assigned to your account. Please contact your administrator.';
+      await StorageService.addAttendanceAuditLog({
+        userId: user.id,
+        userName: user.name,
+        action,
+        status: 'blocked',
+        reason: msg,
+      });
+      return { valid: false, message: msg };
+    }
+
+    let branches: Branch[] = [];
+    if (Array.isArray(providedBranches) && providedBranches.length > 0) {
+      branches = providedBranches;
+    } else {
+      try {
+        branches = (await FirestoreSyncService.fetchBranches(
+          user.role === 'admin' ? undefined : { branchId: user.branchId }
+        )) as Branch[];
+      } catch {
+        const msg = 'Unable to verify your assigned store branch. Check your internet connection and retry.';
+        await StorageService.addAttendanceAuditLog({
+          userId: user.id,
+          userName: user.name,
+          action,
+          status: 'blocked',
+          reason: msg,
+        });
+        return { valid: false, message: msg };
+      }
+    }
+
+    const resolution = resolveAssignedBranchGeofence(user.branchId, branches);
+    if (!resolution.valid) {
+      await StorageService.addAttendanceAuditLog({
+        userId: user.id,
+        userName: user.name,
+        action,
+        status: 'blocked',
+        reason: resolution.message,
+      });
+      return { valid: false, message: resolution.message };
+    }
+
+    return {
+      valid: true,
+      branch: resolution.branch,
+      coords: resolution.coords,
+      allowedRadiusMeters: resolution.allowedRadiusMeters,
+    };
+  }
+
   /**
    * Perform Punch In
    * Strictly enforces:
-   * 1. Must be within shop radius (e.g. 30 meters)
-   * 2. Must be within official business hours (after opening time)
-   * 3. Must have valid cryptographic face recognition verification token
+   * 1. Must have an active assigned branch with valid geofence coordinates
+   * 2. Must be within assigned branch radius
+   * 3. Must be within official business hours (after opening time)
+   * 4. Must have valid cryptographic face recognition verification token
    */
   static async punchIn(
     user: User,
     shopConfig: ShopConfig,
     providedCoords?: GeoPoint,
-    verificationToken?: FaceVerificationToken
+    verificationToken?: FaceVerificationToken,
+    providedBranches?: Branch[]
   ): Promise<PunchResult> {
     const today = getTodayDateString();
     const timeNow = getCurrentTimeString();
@@ -95,7 +159,12 @@ export class AttendanceService {
       };
     }
 
-    // 3. Real-Time GPS Coordinates & Geo-Fencing
+    // 3. Assigned Branch Geofence Resolution & Real-Time GPS Geo-Fencing
+    const branchCheck = await this.resolveBranchForAttendance(user, 'punch_in', providedBranches);
+    if (!branchCheck.valid) {
+      return { success: false, message: branchCheck.message };
+    }
+
     let coords: GeoPoint;
     try {
       coords = providedCoords || (await this.getCurrentPosition());
@@ -114,14 +183,12 @@ export class AttendanceService {
       };
     }
 
-    const shopCoords: GeoPoint = {
-      latitude: shopConfig.latitude,
-      longitude: shopConfig.longitude,
-    };
+    const branchCoords: GeoPoint = branchCheck.coords;
+    const allowedRadius = branchCheck.allowedRadiusMeters;
 
-    const distance = calculateDistanceMeters(coords, shopCoords);
+    const distance = calculateDistanceMeters(coords, branchCoords);
     const accuracyTolerance = coords.accuracy ? Math.min(Math.max(coords.accuracy * 0.4, 0), 20) : 10;
-    const effectiveRadius = shopConfig.allowedRadiusMeters + accuracyTolerance;
+    const effectiveRadius = allowedRadius + accuracyTolerance;
 
     if (distance > effectiveRadius) {
       await StorageService.addAttendanceAuditLog({
@@ -129,14 +196,13 @@ export class AttendanceService {
         userName: user.name,
         action: 'punch_in',
         status: 'blocked',
-        reason: `Geo-fence violation (${distance.toFixed(1)}m > ${shopConfig.allowedRadiusMeters}m + ${accuracyTolerance.toFixed(1)}m tol)`,
+        reason: `Branch geofence violation at ${branchCheck.branch.branchName} (${distance.toFixed(1)}m > ${allowedRadius}m + ${accuracyTolerance.toFixed(1)}m tol)`,
         distanceMeters: distance,
       });
       return {
         success: false,
         currentDistanceMeters: distance,
-        userCoords: coords,
-        message: 'You are too far from the shop. Please reach the shop location and refresh GPS.',
+        message: `You are outside your assigned branch (${branchCheck.branch.branchName}) geofence. Please reach the branch location and refresh GPS.`,
       };
     }
 
@@ -178,6 +244,10 @@ export class AttendanceService {
         userCoords: coords,
         message: tokenValidation.reason || 'Face verification failed.',
       };
+    }
+
+    if (!verificationToken?.facePhotoStoragePath?.startsWith(`attendance_face_photos/${user.id}/`)) {
+      return { success: false, message: 'Attendance photo is missing. Please complete face verification and photo capture again.' };
     }
 
     // Single-use token consumption
@@ -236,10 +306,40 @@ export class AttendanceService {
       faceVerificationScore: verificationToken?.similarityScore,
       faceLivenessScore: verificationToken?.livenessScore,
       faceVerificationTokenId: verificationToken?.tokenId,
+      punchInFacePhotoPath: verificationToken?.facePhotoStoragePath,
+      facePhotoReviewStatus: verificationToken?.facePhotoStoragePath ? 'pending' : undefined,
       deviceId: deviceCheck.currentDeviceId,
+      branchId: branchCheck.branch.id,
+      branchName: branchCheck.branch.branchName,
     };
 
-    await StorageService.saveAttendanceRecord(newRecord);
+    const operationId = `op_in_${user.id}_${today}_${Date.now()}`;
+    try {
+      await StorageService.saveAttendanceRecord(newRecord);
+      await StorageService.removePendingAttendanceOp(operationId).catch(() => {});
+    } catch (syncErr: any) {
+      const errCode = String(syncErr?.code || '');
+      const errMsg = String(syncErr?.message || '');
+      const isAuthOrPerm =
+        errCode === 'permission-denied' ||
+        errCode === 'unauthenticated' ||
+        errCode.startsWith('auth/') ||
+        /permission|unauthenticated/i.test(errMsg);
+      if (!isAuthOrPerm) {
+        await StorageService.enqueuePendingAttendanceOp({
+          operationId,
+          recordId: newRecord.id,
+          action: 'punch_in',
+          record: newRecord,
+          lastErrorCode: errCode || 'network_or_write_error',
+          lastErrorMessage: errMsg.slice(0, 200),
+        }).catch(() => {});
+      }
+      return {
+        success: false,
+        message: syncErr?.message || 'Could not save Punch In to server. Please retry.',
+      };
+    }
 
     await StorageService.addAttendanceAuditLog({
       userId: user.id,
@@ -283,7 +383,8 @@ export class AttendanceService {
     user: User,
     shopConfig: ShopConfig,
     providedCoords?: GeoPoint,
-    verificationToken?: FaceVerificationToken
+    verificationToken?: FaceVerificationToken,
+    providedBranches?: Branch[]
   ): Promise<PunchResult> {
     const today = getTodayDateString();
     const timeNow = getCurrentTimeString();
@@ -343,7 +444,12 @@ export class AttendanceService {
       };
     }
 
-    // 4. Real-Time GPS Coordinates & Geo-Fencing
+    // 4. Assigned Branch Geofence Resolution & Real-Time GPS Geo-Fencing
+    const branchCheck = await this.resolveBranchForAttendance(user, 'punch_out', providedBranches);
+    if (!branchCheck.valid) {
+      return { success: false, message: branchCheck.message };
+    }
+
     let coords: GeoPoint;
     try {
       coords = providedCoords || (await this.getCurrentPosition());
@@ -362,14 +468,12 @@ export class AttendanceService {
       };
     }
 
-    const shopCoords: GeoPoint = {
-      latitude: shopConfig.latitude,
-      longitude: shopConfig.longitude,
-    };
+    const branchCoords: GeoPoint = branchCheck.coords;
+    const allowedRadius = branchCheck.allowedRadiusMeters;
 
-    const distance = calculateDistanceMeters(coords, shopCoords);
+    const distance = calculateDistanceMeters(coords, branchCoords);
     const accuracyTolerance = coords.accuracy ? Math.min(Math.max(coords.accuracy * 0.4, 0), 20) : 10;
-    const effectiveRadius = shopConfig.allowedRadiusMeters + accuracyTolerance;
+    const effectiveRadius = allowedRadius + accuracyTolerance;
 
     if (distance > effectiveRadius) {
       await StorageService.addAttendanceAuditLog({
@@ -377,14 +481,13 @@ export class AttendanceService {
         userName: user.name,
         action: 'punch_out',
         status: 'blocked',
-        reason: `Geo-fence violation (${distance.toFixed(1)}m > ${shopConfig.allowedRadiusMeters}m + ${accuracyTolerance.toFixed(1)}m tol)`,
+        reason: `Branch geofence violation at ${branchCheck.branch.branchName} (${distance.toFixed(1)}m > ${allowedRadius}m + ${accuracyTolerance.toFixed(1)}m tol)`,
         distanceMeters: distance,
       });
       return {
         success: false,
         currentDistanceMeters: distance,
-        userCoords: coords,
-        message: 'You are too far from the shop. Please reach the shop location and refresh GPS.',
+        message: `You are outside your assigned branch (${branchCheck.branch.branchName}) geofence. Please reach the branch location and refresh GPS.`,
       };
     }
 
@@ -428,6 +531,10 @@ export class AttendanceService {
       };
     }
 
+    if (!verificationToken?.facePhotoStoragePath?.startsWith(`attendance_face_photos/${user.id}/`)) {
+      return { success: false, message: 'Attendance photo is missing. Please complete face verification and photo capture again.' };
+    }
+
     // Single-use token consumption
     await StorageService.consumeVerificationToken(verificationToken!.tokenId);
     await StorageService.resetVerificationFailures(user.id);
@@ -469,10 +576,40 @@ export class AttendanceService {
       faceVerificationScore: todayRecord.faceVerificationScore,
       faceLivenessScore: todayRecord.faceLivenessScore,
       faceVerificationTokenId: todayRecord.faceVerificationTokenId,
+      punchOutFacePhotoPath: verificationToken?.facePhotoStoragePath,
+      facePhotoReviewStatus: verificationToken?.facePhotoStoragePath ? 'pending' : todayRecord.facePhotoReviewStatus,
       deviceId: todayRecord.deviceId || deviceCheck.currentDeviceId,
+      ...(todayRecord.branchId ? { branchId: todayRecord.branchId } : {}),
+      ...(todayRecord.branchName ? { branchName: todayRecord.branchName } : {}),
     };
 
-    await StorageService.saveAttendanceRecord(updatedRecord);
+    const operationId = `op_out_${user.id}_${today}_${Date.now()}`;
+    try {
+      await StorageService.saveAttendanceRecord(updatedRecord);
+      await StorageService.removePendingAttendanceOp(operationId).catch(() => {});
+    } catch (syncErr: any) {
+      const errCode = String(syncErr?.code || '');
+      const errMsg = String(syncErr?.message || '');
+      const isAuthOrPerm =
+        errCode === 'permission-denied' ||
+        errCode === 'unauthenticated' ||
+        errCode.startsWith('auth/') ||
+        /permission|unauthenticated/i.test(errMsg);
+      if (!isAuthOrPerm) {
+        await StorageService.enqueuePendingAttendanceOp({
+          operationId,
+          recordId: updatedRecord.id,
+          action: 'punch_out',
+          record: updatedRecord,
+          lastErrorCode: errCode || 'network_or_write_error',
+          lastErrorMessage: errMsg.slice(0, 200),
+        }).catch(() => {});
+      }
+      return {
+        success: false,
+        message: syncErr?.message || 'Could not save Punch Out to server. Please retry.',
+      };
+    }
 
     await StorageService.addAttendanceAuditLog({
       userId: user.id,
@@ -500,6 +637,47 @@ export class AttendanceService {
       currentDistanceMeters: distance,
       userCoords: coords,
     };
+  }
+
+  private static pendingSyncPromise: Promise<{ synced: number; failed: number }> | null = null;
+
+  /**
+   * Idempotently retries any locally queued attendance operations after network recovery.
+   * Concurrent calls share one active sync pass so operations are never double-processed.
+   */
+  static async syncPendingAttendanceOperations(): Promise<{ synced: number; failed: number }> {
+    if (this.pendingSyncPromise) {
+      return this.pendingSyncPromise;
+    }
+    this.pendingSyncPromise = (async () => {
+      const ops = await StorageService.getPendingAttendanceOps();
+      if (ops.length === 0) return { synced: 0, failed: 0 };
+      let synced = 0;
+      let failed = 0;
+      for (const op of ops) {
+        try {
+          await StorageService.saveAttendanceRecord(op.record);
+          await StorageService.removePendingAttendanceOp(op.operationId);
+          synced += 1;
+        } catch (err: any) {
+          failed += 1;
+          await StorageService.enqueuePendingAttendanceOp({
+            operationId: op.operationId,
+            recordId: op.recordId,
+            action: op.action,
+            record: op.record,
+            lastErrorCode: String(err?.code || 'sync_retry_failed'),
+            lastErrorMessage: String(err?.message || '').slice(0, 200),
+          }).catch(() => {});
+        }
+      }
+      return { synced, failed };
+    })();
+    try {
+      return await this.pendingSyncPromise;
+    } finally {
+      this.pendingSyncPromise = null;
+    }
   }
 
   /**

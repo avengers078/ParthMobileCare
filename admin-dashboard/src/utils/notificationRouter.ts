@@ -1,5 +1,6 @@
 import { AppNotification } from '../types';
 import { NavTab } from '../layouts/DashboardLayout';
+import { getISTDateString, getISTMonthString } from './dateUtils';
 
 export interface NavigationParams {
   recordId?: string;
@@ -150,9 +151,7 @@ export function resolveNotificationNavigation(
 
   // 7. Staff Attendance & Punch Alerts
   if (rawType === 'attendance' || title.includes('attendance') || title.includes('punch')) {
-    const recordDate = notification.timestamp
-      ? notification.timestamp.slice(0, 10)
-      : new Date().toISOString().slice(0, 10);
+    const recordDate = getISTDateString(notification.timestamp);
 
     return {
       action: 'navigate',
@@ -174,9 +173,7 @@ export function resolveNotificationNavigation(
     title.includes('pay slip') ||
     title.includes('target achieved')
   ) {
-    const recordMonth = notification.timestamp
-      ? notification.timestamp.slice(0, 7)
-      : new Date().toISOString().slice(0, 7);
+    const recordMonth = getISTMonthString(notification.timestamp);
 
     return {
       action: 'navigate',

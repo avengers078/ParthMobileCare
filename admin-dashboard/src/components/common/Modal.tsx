@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useId } from 'react';
 import { X } from 'lucide-react';
 
 export interface ModalProps {
@@ -21,17 +21,19 @@ export const Modal: React.FC<ModalProps> = ({
   size = 'lg',
 }) => {
   const chosenSize = maxWidth || size;
+  const titleId = useId();
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && isOpen) onClose();
     };
+    const previousOverflow = document.body.style.overflow;
     if (isOpen) {
       document.body.style.overflow = 'hidden';
       window.addEventListener('keydown', handleKeyDown);
     }
     return () => {
-      document.body.style.overflow = 'unset';
+      document.body.style.overflow = previousOverflow;
       window.removeEventListener('keydown', handleKeyDown);
     };
   }, [isOpen, onClose]);
@@ -57,12 +59,15 @@ export const Modal: React.FC<ModalProps> = ({
         />
 
         <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby={titleId}
           className={`relative transform overflow-hidden rounded-2xl bg-white dark:bg-[#0F192C] text-left shadow-2xl transition-all my-auto sm:my-8 w-full ${maxWidthClass} border border-slate-200/80 dark:border-[#24344D] animate-in zoom-in-95 duration-200`}
         >
           {/* Header */}
           <div className="flex items-start justify-between p-4 sm:p-6 border-b border-slate-100 dark:border-[#24344D] gap-3">
             <div className="min-w-0 flex-1">
-              <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-[#E8EEF8] leading-snug break-words">
+              <h3 id={titleId} className="text-sm sm:text-base font-bold text-slate-900 dark:text-[#E8EEF8] leading-snug break-words">
                 {title}
               </h3>
               {subtitle && (

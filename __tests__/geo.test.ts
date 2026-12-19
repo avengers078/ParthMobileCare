@@ -166,6 +166,7 @@ describe('Attendance Service Workflow & Sequence Integrity', () => {
     role: 'staff',
     designation: 'Technician',
     joinedDate: '2024-01-01',
+    branchId: 'branch_1',
     basicSalary: 25000,
     monthlyTarget: 200000,
     isActive: true,
@@ -175,6 +176,21 @@ describe('Attendance Service Workflow & Sequence Integrity', () => {
   beforeEach(async () => {
     jest.clearAllMocks();
     StorageService.clearMemoryCache();
+    const { FirestoreSyncService } = require('../src/services/firestoreSync');
+    jest.spyOn(FirestoreSyncService, 'fetchBranches').mockResolvedValue([
+      {
+        id: 'branch_1',
+        branchName: 'Main Branch',
+        completeAddress: 'Shop 1',
+        city: 'Surat',
+        state: 'Gujarat',
+        pinCode: '395001',
+        latitude: mockShopConfig.latitude,
+        longitude: mockShopConfig.longitude,
+        allowedRadiusMeters: mockShopConfig.allowedRadiusMeters,
+        isActive: true,
+      },
+    ]);
     // Set up face template so biometric enrollment check passes
     await StorageService.saveFaceTemplate({
       id: 'tmpl_test_emp_001',
@@ -211,7 +227,7 @@ describe('Attendance Service Workflow & Sequence Integrity', () => {
     );
 
     expect(result.success).toBe(false);
-    expect(result.message).toContain('You are too far from the shop. Please reach the shop location and refresh GPS.');
+    expect(result.message).toContain('outside your assigned branch');
   });
 
   test('blocks Punch Out when outside the permitted radius', async () => {
@@ -248,7 +264,7 @@ describe('Attendance Service Workflow & Sequence Integrity', () => {
     );
 
     expect(result.success).toBe(false);
-    expect(result.message).toContain('You are too far from the shop. Please reach the shop location and refresh GPS.');
+    expect(result.message).toContain('outside your assigned branch');
   });
 
   test('blocks Punch Out without a prior Punch In', async () => {

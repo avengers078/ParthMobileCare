@@ -5,7 +5,6 @@ import {
   Text,
   TouchableOpacity,
   StyleSheet,
-  Dimensions,
   TouchableWithoutFeedback,
   Keyboard,
 } from 'react-native';

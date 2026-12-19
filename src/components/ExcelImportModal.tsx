@@ -438,10 +438,10 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
                     </View>
                     <View style={{ alignItems: 'flex-end' }}>
                       <Text style={[styles.previewItemPrice, { color: colors.accent }]}>
-                        Sell: {formatCurrency(item.sellingPrice)}
+                        Sell: {formatCurrency(item.sellingPrice ?? 0)}
                       </Text>
                       <Text style={[styles.previewItemCost, { color: colors.textMuted }]}>
-                        Buy: {formatCurrency(item.purchasePrice)}
+                        Buy: {formatCurrency(item.purchasePrice ?? 0)}
                       </Text>
                     </View>
                   </View>

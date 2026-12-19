@@ -6,12 +6,14 @@ export const FIRESTORE_COLLECTIONS = {
   ATTENDANCE: 'attendance',
   LEADS: 'leads',
   MOBILE_PRICES: 'mobile_prices',
+  MOBILE_PRICES_PUBLIC: 'mobile_prices_public',
   SECOND_HAND_PURCHASES: 'second_hand_purchases',
   SECOND_HAND_SALES: 'second_hand_sales',
   SALES_TARGETS: 'sales_targets',
   SALARY_SLIPS: 'salary_slips',
   NOTIFICATIONS: 'notifications',
   SHOP_CONFIG: 'shop_config',
+  BRANCHES: 'branches',
   DEVICE_CHANGE_REQUESTS: 'device_change_requests',
   CONNECTION_TEST: '_connection_test',
 } as const;
@@ -36,6 +38,63 @@ export interface SyncResult {
 }
 
 export class FirestoreSyncService {
+  private static inFlightPull: Promise<Record<string, number>> | null = null;
+  private static readonly REQUEST_TIMEOUT_MS = 15000;
+
+  private static isTransientError(err: any): boolean {
+    const code = String(err?.code || '').toLowerCase();
+    const msg = String(err?.message || '').toLowerCase();
+    if (
+      code.includes('permission-denied') ||
+      code.includes('unauthenticated') ||
+      code.includes('invalid-argument') ||
+      code.includes('not-found') ||
+      code.includes('already-exists')
+    ) {
+      return false;
+    }
+    return (
+      code.includes('unavailable') ||
+      code.includes('deadline-exceeded') ||
+      code.includes('resource-exhausted') ||
+      code.includes('aborted') ||
+      code.includes('internal') ||
+      msg.includes('network') ||
+      msg.includes('timeout') ||
+      msg.includes('timed out') ||
+      msg.includes('offline')
+    );
+  }
+
+  private static async withTimeout<T>(promise: Promise<T>, label: string): Promise<T> {
+    let timeoutId: ReturnType<typeof setTimeout>;
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timeoutId = setTimeout(() => reject(new Error(`${label} timed out after ${this.REQUEST_TIMEOUT_MS}ms`)), this.REQUEST_TIMEOUT_MS);
+    });
+    try {
+      return await Promise.race([promise, timeoutPromise]);
+    } finally {
+      clearTimeout(timeoutId!);
+    }
+  }
+
+  static async withRetry<T>(fn: () => Promise<T>, label: string, maxAttempts = 3): Promise<T> {
+    let lastError: any;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        return await this.withTimeout(fn(), label);
+      } catch (err: any) {
+        lastError = err;
+        if (!this.isTransientError(err) || attempt === maxAttempts) {
+          throw err;
+        }
+        const delayMs = 400 * Math.pow(2, attempt - 1) + Math.floor(Math.random() * 200);
+        await new Promise<void>(r => setTimeout(r, delayMs));
+      }
+    }
+    throw lastError;
+  }
+
   /**
    * Run live runtime connectivity diagnostics
    */
@@ -60,7 +119,10 @@ export class FirestoreSyncService {
       delete sanitized._syncPending;
 
       const docRef = fLib.doc(db, collectionName, docId);
-      await fLib.setDoc(docRef, { ...sanitized, _syncedAt: new Date().toISOString() }, { merge: true });
+      await this.withRetry(
+        () => fLib.setDoc(docRef, { ...sanitized, _syncedAt: new Date().toISOString() }, { merge: true }),
+        `setDoc(${collectionName}/${docId})`
+      );
       return true;
     } catch (e: any) {
       console.warn(`[FirestoreSync] Write error for ${collectionName}/${docId}:`, e?.message || e);
@@ -144,6 +206,166 @@ export class FirestoreSyncService {
   }
 
   /**
+   * Fetch owner-scoped second-hand sales from Firestore for the authenticated staff member.
+   */
+  static async fetchMySecondHandSales(
+    staffId: string,
+    options?: { throwOnError?: boolean }
+  ): Promise<any[]> {
+    try {
+      const db = FirebaseService.getFirestore();
+      const fLib = getFirestoreLib();
+      if (!db || !fLib || !staffId) return [];
+      const colRef = fLib.collection(db, FIRESTORE_COLLECTIONS.SECOND_HAND_SALES);
+      const q = fLib.query(colRef, fLib.where('soldByStaffId', '==', staffId));
+      const snap = await this.withTimeout(fLib.getDocs(q), 'fetchMySecondHandSales');
+      const list: any[] = [];
+      (snap as any).forEach((docSnap: any) => {
+        list.push({ ...docSnap.data(), id: docSnap.id });
+      });
+      return list;
+    } catch (e) {
+      if (__DEV__) console.warn('[FirestoreSync] fetchMySecondHandSales error:', e);
+      if (options?.throwOnError) {
+        throw e;
+      }
+      return [];
+    }
+  }
+
+  /**
+   * Admin-only fetch of all second-hand sales across all staff.
+   * Authoritatively enforced by Firestore Rules (`isAdmin()`).
+   */
+  static async fetchAllSecondHandSalesAdmin(
+    options?: { throwOnError?: boolean }
+  ): Promise<any[]> {
+    try {
+      const currentUser = await StorageService.getCurrentUser().catch(() => null);
+      if (currentUser && currentUser.role !== 'admin') {
+        const err: any = new Error('Missing or insufficient permissions.');
+        err.code = 'permission-denied';
+        throw err;
+      }
+
+      const db = FirebaseService.getFirestore();
+      const fLib = getFirestoreLib();
+      if (!db || !fLib) return [];
+      const colRef = fLib.collection(db, FIRESTORE_COLLECTIONS.SECOND_HAND_SALES);
+      const snap = await this.withTimeout(fLib.getDocs(colRef), 'fetchAllSecondHandSalesAdmin');
+      const list: any[] = [];
+      (snap as any).forEach((docSnap: any) => {
+        list.push({ ...docSnap.data(), id: docSnap.id });
+      });
+      return list;
+    } catch (e) {
+      if (__DEV__) console.warn('[FirestoreSync] fetchAllSecondHandSalesAdmin error:', e);
+      if (options?.throwOnError) {
+        throw e;
+      }
+      return [];
+    }
+  }
+
+  /**
+   * Fetch owner-scoped sales targets from Firestore for the authenticated staff member.
+   */
+  static async fetchMySalesTargets(
+    staffId: string,
+    monthKey?: string,
+    options?: { throwOnError?: boolean }
+  ): Promise<any[]> {
+    try {
+      const db = FirebaseService.getFirestore();
+      const fLib = getFirestoreLib();
+      if (!db || !fLib || !staffId) return [];
+      const colRef = fLib.collection(db, FIRESTORE_COLLECTIONS.SALES_TARGETS);
+      const q = monthKey
+        ? fLib.query(colRef, fLib.where('staffId', '==', staffId), fLib.where('month', '==', monthKey))
+        : fLib.query(colRef, fLib.where('staffId', '==', staffId));
+      const snap = await this.withTimeout(fLib.getDocs(q), 'fetchMySalesTargets');
+      const list: any[] = [];
+      (snap as any).forEach((docSnap: any) => {
+        list.push({ ...docSnap.data(), id: docSnap.id });
+      });
+      return list;
+    } catch (e) {
+      if (__DEV__) console.warn('[FirestoreSync] fetchMySalesTargets error:', e);
+      if (options?.throwOnError) {
+        throw e;
+      }
+      return [];
+    }
+  }
+
+  /**
+   * Fetch owner-scoped salary slips from Firestore for the authenticated staff member.
+   */
+  static async fetchMySalarySlips(staffId: string): Promise<any[]> {
+    try {
+      const db = FirebaseService.getFirestore();
+      const fLib = getFirestoreLib();
+      if (!db || !fLib || !staffId) return [];
+      const colRef = fLib.collection(db, FIRESTORE_COLLECTIONS.SALARY_SLIPS);
+      const q = fLib.query(colRef, fLib.where('staffId', '==', staffId));
+      const snap = await this.withTimeout(fLib.getDocs(q), 'fetchMySalarySlips');
+      const list: any[] = [];
+      (snap as any).forEach((docSnap: any) => {
+        list.push({ ...docSnap.data(), id: docSnap.id });
+      });
+      return list;
+    } catch (e) {
+      if (__DEV__) console.warn('[FirestoreSync] fetchMySalarySlips error:', e);
+      return [];
+    }
+  }
+
+  /**
+   * Fetch centralized store branches from Firestore (`branches` collection).
+   * When `branchId` is provided (staff least-privilege mode), fetches only that single assigned branch doc.
+   */
+  static async fetchBranches(options?: { activeOnly?: boolean; branchId?: string }): Promise<any[]> {
+    try {
+      const db = FirebaseService.getFirestore();
+      const fLib = getFirestoreLib();
+      if (!db || !fLib) return [];
+
+      if (options?.branchId) {
+        const docRef = fLib.doc(db, FIRESTORE_COLLECTIONS.BRANCHES, options.branchId);
+        const docSnap = await this.withTimeout(
+          fLib.getDoc(docRef),
+          'fetchBranches:assigned'
+        );
+        if (docSnap && (docSnap as any).exists()) {
+          const branch = { ...(docSnap as any).data(), id: (docSnap as any).id };
+          if (options.activeOnly && branch.isActive !== true) {
+            return [];
+          }
+          return [branch];
+        }
+        return [];
+      }
+
+      const colRef = fLib.collection(db, FIRESTORE_COLLECTIONS.BRANCHES);
+      const q = options?.activeOnly
+        ? fLib.query(colRef, fLib.where('isActive', '==', true))
+        : colRef;
+      const snap = await this.withTimeout(
+        fLib.getDocs(q),
+        'fetchBranches'
+      );
+      const list: any[] = [];
+      (snap as any).forEach((docSnap: any) => {
+        list.push({ ...docSnap.data(), id: docSnap.id });
+      });
+      return list;
+    } catch (e) {
+      if (__DEV__) console.warn('[FirestoreSync] fetchBranches error:', e);
+      throw e;
+    }
+  }
+
+  /**
    * Real-time listener for customer leads
    */
   static subscribeToLeads(
@@ -187,6 +409,127 @@ export class FirestoreSyncService {
   }
 
   /**
+   * Real-time listener for staff/admin notifications and announcements.
+   * Marks initial snapshot IDs as seen so historical notifications do not replay sounds,
+   * and triggers NotificationService.notifyIncoming only for newly added unread records.
+   */
+  static subscribeToNotifications(
+    user: any,
+    onUpdate?: (notifications: any[]) => void,
+    onError?: (error: any) => void
+  ): (() => void) {
+    try {
+      const db = FirebaseService.getFirestore();
+      const fLib = getFirestoreLib();
+      if (!db || !fLib || !fLib.onSnapshot || !user?.id) return () => {};
+
+      const colRef = fLib.collection(db, FIRESTORE_COLLECTIONS.NOTIFICATIONS);
+      const isStaff = user.role !== 'admin';
+      const queries = isStaff
+        ? [
+            fLib.query(colRef, fLib.where('userId', '==', user.id)),
+            fLib.query(colRef, fLib.where('userId', '==', 'all')),
+            fLib.query(colRef, fLib.where('targetStaffIds', 'array-contains', user.id)),
+          ]
+        : [colRef];
+
+      const buckets: any[][] = queries.map(() => []);
+      const initializedBuckets = queries.map(() => false);
+      const unsubscribers: Array<() => void> = [];
+
+      const getLocalToday = () => {
+        const d = new Date();
+        const yyyy = d.getFullYear();
+        const mm = String(d.getMonth() + 1).padStart(2, '0');
+        const dd = String(d.getDate()).padStart(2, '0');
+        return `${yyyy}-${mm}-${dd}`;
+      };
+
+      const mergeAndNotify = async (addedItems: any[], isInitialForBucket: boolean) => {
+        const today = getLocalToday();
+        const combined: any[] = [];
+        const seen = new Set<string>();
+        for (const bucket of buckets) {
+          for (const item of bucket) {
+            if (!item?.id || seen.has(item.id)) continue;
+            if (isStaff && (item.status === 'draft' || item.status === 'archived')) continue;
+            if (isStaff && item.startDate && item.startDate > today) continue;
+            seen.add(item.id);
+            combined.push(item);
+          }
+        }
+
+        if (combined.length > 0) {
+          await StorageService.mergeCloudCollection(FIRESTORE_COLLECTIONS.NOTIFICATIONS, combined).catch(() => {});
+        }
+        onUpdate?.(combined);
+
+        try {
+          const { NotificationService } = require('./notificationService');
+          if (isInitialForBucket) {
+            await NotificationService.markIdsSeen(
+              combined.map(n => n.id),
+              user.id
+            );
+          } else {
+            for (const item of addedItems) {
+              if (!item?.id) continue;
+              if (isStaff && (item.status === 'draft' || item.status === 'archived')) continue;
+              if (isStaff && item.startDate && item.startDate > today) continue;
+              await NotificationService.notifyIncoming(item, user.id);
+            }
+          }
+        } catch {
+          // Ignore if NotificationService is unavailable
+        }
+      };
+
+      queries.forEach((q, idx) => {
+        const unsub = fLib.onSnapshot(
+          q,
+          (snapshot: any) => {
+            const list: any[] = [];
+            snapshot.forEach((docSnap: any) => {
+              list.push({ ...docSnap.data(), id: docSnap.id });
+            });
+            buckets[idx] = list;
+
+            const isInitial = !initializedBuckets[idx];
+            initializedBuckets[idx] = true;
+
+            const addedItems: any[] = [];
+            if (!isInitial && typeof snapshot.docChanges === 'function') {
+              snapshot.docChanges().forEach((change: any) => {
+                if (change.type === 'added') {
+                  addedItems.push({ ...change.doc.data(), id: change.doc.id });
+                }
+              });
+            }
+
+            mergeAndNotify(addedItems, isInitial).catch(() => {});
+          },
+          (error: any) => {
+            console.warn('[FirestoreSync] Notifications real-time subscription error:', error);
+            onError?.(error);
+          }
+        );
+        unsubscribers.push(unsub);
+      });
+
+      return () => {
+        unsubscribers.forEach(u => {
+          try {
+            u();
+          } catch {}
+        });
+      };
+    } catch (e) {
+      console.warn('[FirestoreSync] Failed to initialize notifications subscription:', e);
+      return () => {};
+    }
+  }
+
+  /**
    * Delete document from Cloud Firestore
    */
   static async deleteDocument(collectionName: string, docId: string): Promise<boolean> {
@@ -214,7 +557,10 @@ export class FirestoreSyncService {
       if (!db || !fLib) return [];
 
       const colRef = fLib.collection(db, collectionName);
-      const snapshot = await fLib.getDocs(colRef);
+      const snapshot: any = await this.withRetry(
+        () => fLib.getDocs(colRef),
+        `getDocs(${collectionName})`
+      );
       const records: T[] = [];
       snapshot.forEach((docSnap: any) => {
         // The Firestore document path is the canonical record ID.
@@ -222,7 +568,7 @@ export class FirestoreSyncService {
       });
       return records;
     } catch (e: any) {
-      console.log(`[FirestoreSync] Fetch offline fallback for ${collectionName}:`, e?.message || e);
+      console.warn(`[FirestoreSync] Fetch error for ${collectionName}:`, e?.message || e);
       return [];
     }
   }
@@ -230,11 +576,13 @@ export class FirestoreSyncService {
   /**
    * Pull collection from cloud and merge into local AsyncStorage
    */
-  static async pullCollectionAndMerge(collectionName: string): Promise<number> {
+  static async pullCollectionAndMerge(collectionName: string, pruneDeleted: boolean = false): Promise<number> {
     try {
       const remote = await this.fetchCollection<any>(collectionName);
-      if (!remote || remote.length === 0) return 0;
-      await StorageService.mergeCloudCollection(collectionName, remote);
+      if (!remote) return 0;
+      const shouldPrune = pruneDeleted || collectionName === FIRESTORE_COLLECTIONS.MOBILE_PRICES_PUBLIC;
+      if (remote.length === 0 && !shouldPrune) return 0;
+      await StorageService.mergeCloudCollection(collectionName, remote, shouldPrune);
       return remote.length;
     } catch (e) {
       console.warn(`[FirestoreSync] Pull merge error for ${collectionName}:`, e);
@@ -253,24 +601,37 @@ export class FirestoreSyncService {
 
       const colRef = fLib.collection(db, collectionName);
       const q = fLib.query ? fLib.query(colRef, fLib.where(field, op, value)) : colRef;
-      const snapshot = await fLib.getDocs(q);
+      const snapshot: any = await this.withRetry(
+        () => fLib.getDocs(q),
+        `getDocs(${collectionName},${field})`
+      );
       const records: T[] = [];
       snapshot.forEach((docSnap: any) => {
         records.push({ ...docSnap.data(), id: docSnap.id } as T);
       });
       return records;
     } catch (e: any) {
-      console.log(`[FirestoreSync] Scoped query fallback for ${collectionName}:`, e?.message || e);
+      console.warn(`[FirestoreSync] Scoped query error for ${collectionName}:`, e?.message || e);
       return [];
     }
   }
 
   /** Pull cloud records into the local cache after Firebase authentication, scoped by role. */
   static async pullAllCloudToLocal(currentUser?: any): Promise<Record<string, number>> {
+    if (this.inFlightPull) {
+      return this.inFlightPull;
+    }
+    this.inFlightPull = this._executePullAllCloudToLocal(currentUser).finally(() => {
+      this.inFlightPull = null;
+    });
+    return this.inFlightPull;
+  }
+
+  private static async _executePullAllCloudToLocal(currentUser?: any): Promise<Record<string, number>> {
     const isStaff = currentUser && currentUser.role !== 'admin';
     const collectionsToPull: string[] = [
       FIRESTORE_COLLECTIONS.SHOP_CONFIG,
-      FIRESTORE_COLLECTIONS.MOBILE_PRICES,
+      isStaff ? FIRESTORE_COLLECTIONS.MOBILE_PRICES_PUBLIC : FIRESTORE_COLLECTIONS.MOBILE_PRICES,
       FIRESTORE_COLLECTIONS.SECOND_HAND_PURCHASES,
       FIRESTORE_COLLECTIONS.SECOND_HAND_SALES,
     ];
@@ -320,7 +681,7 @@ export class FirestoreSyncService {
       ownAssignedLeads.forEach(l => {
         if (!combinedLeads.some(c => c.id === l.id)) combinedLeads.push(l);
       });
-      if (combinedLeads.length) await StorageService.mergeCloudCollection(FIRESTORE_COLLECTIONS.LEADS, combinedLeads);
+      await StorageService.mergeCloudCollection(FIRESTORE_COLLECTIONS.LEADS, combinedLeads, true);
       results.push([FIRESTORE_COLLECTIONS.LEADS, combinedLeads.length]);
 
       // Pull own salary slips
@@ -389,18 +750,21 @@ export class FirestoreSyncService {
       }
       details[FIRESTORE_COLLECTIONS.LEADS] = leadCount;
 
-      // 4. Mobile Prices
-      const prices = await StorageService.getPriceList();
-      expectedCount += prices.length;
-      let priceCount = 0;
-      for (const p of prices) {
-        const ok = await this.syncDocument(FIRESTORE_COLLECTIONS.MOBILE_PRICES, p.id, p);
-        if (ok) {
-          syncedCount++;
-          priceCount++;
+      // 4. Mobile Prices (Admin-only write; Staff cannot write mobile_prices)
+      const activeUser = await StorageService.getCurrentUser().catch(() => null);
+      if (activeUser?.role === 'admin') {
+        const prices = await StorageService.getPriceList();
+        expectedCount += prices.length;
+        let priceCount = 0;
+        for (const p of prices) {
+          const ok = await this.syncDocument(FIRESTORE_COLLECTIONS.MOBILE_PRICES, p.id, p);
+          if (ok) {
+            syncedCount++;
+            priceCount++;
+          }
         }
+        details[FIRESTORE_COLLECTIONS.MOBILE_PRICES] = priceCount;
       }
-      details[FIRESTORE_COLLECTIONS.MOBILE_PRICES] = priceCount;
 
       // 5. Second Hand Purchases – sync ONLY inventory-safe parent fields
       const purchases = await StorageService.getPurchases();

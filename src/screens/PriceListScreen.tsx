@@ -23,9 +23,11 @@ import {
 } from '../components';
 import { MobilePriceItem } from '../types';
 import { StorageService } from '../services/storageService';
+import { FIRESTORE_COLLECTIONS, FirestoreSyncService } from '../services/firestoreSync';
 import { formatCurrency, formatDate } from '../utils/format';
+import { formatCatalogProduct } from '../utils/priceCatalogFormat';
 import { BRANDS } from '../constants';
-import { RADIUS, SPACING, TYPOGRAPHY, SHADOWS } from '../theme';
+import { RADIUS, SPACING, TYPOGRAPHY } from '../theme';
 
 export const PriceListScreen: React.FC<{ navigation?: any }> = ({ navigation }) => {
   const { colors, isDark } = useTheme();
@@ -37,6 +39,11 @@ export const PriceListScreen: React.FC<{ navigation?: any }> = ({ navigation }) 
   const [selectedItem, setSelectedItem] = useState<MobilePriceItem | null>(null);
 
   const loadPriceList = useCallback(async () => {
+    try {
+      await FirestoreSyncService.pullCollectionAndMerge(FIRESTORE_COLLECTIONS.MOBILE_PRICES_PUBLIC, true);
+    } catch {
+      // Offline / cache fallback handled below
+    }
     const list = await StorageService.getPriceList();
     setPriceList(list);
   }, []);
@@ -55,12 +62,19 @@ export const PriceListScreen: React.FC<{ navigation?: any }> = ({ navigation }) 
     const query = searchQuery.toLowerCase().trim();
 
     return priceList.filter(item => {
-      const matchesBrand = isAll || item.brand.toLowerCase() === targetBrand;
+      const formatted = formatCatalogProduct(item);
+      const itemBrand = (formatted.brand || item.brand || '').toLowerCase();
+      const matchesBrand = isAll || itemBrand === targetBrand;
       if (!matchesBrand) return false;
       if (!query) return true;
       return (
-        item.brand.toLowerCase().includes(query) ||
-        item.model.toLowerCase().includes(query) ||
+        formatted.productName.toLowerCase().includes(query) ||
+        (formatted.variant && formatted.variant.toLowerCase().includes(query)) ||
+        (formatted.category && formatted.category.toLowerCase().includes(query)) ||
+        (formatted.brand && formatted.brand.toLowerCase().includes(query)) ||
+        (item.itemModel && item.itemModel.toLowerCase().includes(query)) ||
+        (item.brand && item.brand.toLowerCase().includes(query)) ||
+        (item.model && item.model.toLowerCase().includes(query)) ||
         (item.ram && item.ram.toLowerCase().includes(query)) ||
         (item.storage && item.storage.toLowerCase().includes(query))
       );
@@ -70,7 +84,8 @@ export const PriceListScreen: React.FC<{ navigation?: any }> = ({ navigation }) 
   const brandCounts = useMemo(() => {
     const counts: Record<string, number> = { All: priceList.length };
     for (let i = 0; i < priceList.length; i++) {
-      const b = priceList[i].brand;
+      const formatted = formatCatalogProduct(priceList[i]);
+      const b = formatted.brand || priceList[i].brand || 'Other';
       counts[b] = (counts[b] || 0) + 1;
     }
     return counts;
@@ -79,7 +94,17 @@ export const PriceListScreen: React.FC<{ navigation?: any }> = ({ navigation }) 
   const keyExtractor = useCallback((item: MobilePriceItem) => item.id, []);
 
   const renderPriceItem = useCallback(
-    ({ item }: { item: MobilePriceItem }) => (
+    ({ item }: { item: MobilePriceItem }) => {
+      const formatted = formatCatalogProduct(item);
+      const mopValue =
+        item.mopOldPrice !== undefined
+          ? item.mopOldPrice
+          : typeof item.sellingPrice === 'number'
+          ? item.sellingPrice
+          : null;
+      const hasMop = typeof mopValue === 'number' && Number.isFinite(mopValue);
+
+      return (
       <AppCard
         style={styles.priceCard}
         onPress={() => {
@@ -90,16 +115,25 @@ export const PriceListScreen: React.FC<{ navigation?: any }> = ({ navigation }) 
         }}
       >
         <View style={styles.cardHeader}>
-          <View style={{ flex: 1 }}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-              <StatusBadge label={item.brand.toUpperCase()} variant="primary" size="small" />
-              <Text style={[styles.modelName, { color: colors.text }]}>
-                {item.model}
-              </Text>
+          <View style={{ flex: 1, paddingRight: SPACING.sm }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 4, flexWrap: 'wrap' }}>
+              {formatted.brand ? (
+                <StatusBadge label={formatted.brand} variant="primary" size="small" />
+              ) : null}
+              {formatted.category ? (
+                <Text style={[styles.categoryText, { color: colors.textMuted }]}>
+                  {formatted.category}
+                </Text>
+              ) : null}
             </View>
-            <Text style={[styles.variantText, { color: colors.textSecondary }]}>
-              RAM: {item.ram || 'Standard'} • Storage: {item.storage || 'Standard'}
+            <Text style={[styles.modelName, { color: colors.text }]} numberOfLines={2}>
+              {formatted.productName}
             </Text>
+            {formatted.variant ? (
+              <Text style={[styles.variantText, { color: colors.textSecondary }]} numberOfLines={1}>
+                {formatted.variant}
+              </Text>
+            ) : null}
           </View>
 
           {item.priceHistory && item.priceHistory.length > 0 && (
@@ -118,7 +152,7 @@ export const PriceListScreen: React.FC<{ navigation?: any }> = ({ navigation }) 
           )}
         </View>
 
-        {/* Price Details Box - Retail Selling Price & Availability */}
+        {/* Price Details Box - Staff MOP Only (no NLC or purchase cost) */}
         <View
           style={[
             styles.priceBox,
@@ -134,15 +168,15 @@ export const PriceListScreen: React.FC<{ navigation?: any }> = ({ navigation }) 
               numberOfLines={1}
               adjustsFontSizeToFit
             >
-              Selling Price (MOP)
+              MOP (Old Price)
             </Text>
             <Text
-              style={[styles.sellingValue, { color: colors.accent }]}
+              style={[styles.sellingValue, { color: hasMop ? colors.accent : colors.textMuted }]}
               numberOfLines={1}
               adjustsFontSizeToFit
               minimumFontScale={0.7}
             >
-              {formatCurrency(item.sellingPrice)}
+              {hasMop ? formatCurrency(mopValue) : 'Unavailable'}
             </Text>
           </View>
 
@@ -157,20 +191,21 @@ export const PriceListScreen: React.FC<{ navigation?: any }> = ({ navigation }) 
               Availability
             </Text>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-              <CheckCircle2 size={13} color={colors.accent} />
+              <CheckCircle2 size={13} color={item.inStock !== false ? colors.accent : colors.textMuted} />
               <Text
-                style={[styles.availabilityValue, { color: colors.accent }]}
+                style={[styles.availabilityValue, { color: item.inStock !== false ? colors.accent : colors.textMuted }]}
                 numberOfLines={1}
                 adjustsFontSizeToFit
                 minimumFontScale={0.75}
               >
-                In Stock
+                {item.inStock !== false ? 'In Stock' : 'Out of Stock'}
               </Text>
             </View>
           </View>
         </View>
       </AppCard>
-    ),
+      );
+    },
     [colors, isDark]
   );
 
@@ -237,12 +272,17 @@ export const PriceListScreen: React.FC<{ navigation?: any }> = ({ navigation }) 
       />
 
       {/* Price Revision History Modal (Customer Selling Price Only) */}
-      {historyModalVisible && selectedItem && (
+      {historyModalVisible && selectedItem && (() => {
+        const selectedFormatted = formatCatalogProduct(selectedItem);
+        const modalSubtitle = [selectedFormatted.brand, selectedFormatted.productName, selectedFormatted.variant]
+          .filter(Boolean)
+          .join(' • ');
+        return (
         <ModalCard
           visible={historyModalVisible}
           onClose={() => setHistoryModalVisible(false)}
           title="Price Revision History"
-          subtitle={`${selectedItem.brand} ${selectedItem.model}`}
+          subtitle={modalSubtitle}
         >
           {selectedItem.priceHistory && selectedItem.priceHistory.length > 0 ? (
             selectedItem.priceHistory.map((h, i) => (
@@ -257,7 +297,9 @@ export const PriceListScreen: React.FC<{ navigation?: any }> = ({ navigation }) 
                 </View>
                 <View style={{ alignItems: 'flex-end' }}>
                   <Text style={[styles.historySellText, { color: colors.accent }]}>
-                    {formatCurrency(h.sellingPrice)}
+                    {typeof (h.mopOldPrice ?? h.sellingPrice) === 'number'
+                      ? formatCurrency(h.mopOldPrice ?? h.sellingPrice ?? 0)
+                      : 'Unavailable'}
                   </Text>
                 </View>
               </View>
@@ -268,7 +310,8 @@ export const PriceListScreen: React.FC<{ navigation?: any }> = ({ navigation }) 
             </Text>
           )}
         </ModalCard>
-      )}
+        );
+      })()}
     </ScreenContainer>
   );
 };
@@ -315,7 +358,13 @@ const styles = StyleSheet.create({
   },
   variantText: {
     ...TYPOGRAPHY.caption,
-    marginTop: 2,
+    marginTop: 3,
+    fontWeight: '500',
+  },
+  categoryText: {
+    ...TYPOGRAPHY.caption,
+    fontSize: 11,
+    fontWeight: '600',
   },
   historyBtn: {
     paddingHorizontal: 8,

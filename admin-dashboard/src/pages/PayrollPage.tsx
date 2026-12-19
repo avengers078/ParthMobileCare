@@ -25,11 +25,17 @@ import {
   Card,
   ExportDropdown,
   TablePagination,
+  RefreshButton,
+  ISTDateInput,
 } from '../components/common';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
-import { User as StaffUser, SalarySlip, SalesTarget } from '../types';
+import { User as StaffUser, SalarySlip, SalesTarget, Branch } from '../types';
 import { NavigationParams } from '../utils/notificationRouter';
+import { formatDateIST, getISTDateString, getISTMonthString } from '../utils/dateUtils';
+import { DEFAULT_PAGE_SIZE, paginateItems } from '../utils/pagination';
+import { calculateSalesIncentive, calculateNetPayable, getEffectiveSlipStatus, resolvePayableIncentive } from '../utils/payrollUtils';
+import { resolveBranchDetails } from '../utils/staffValidation';
 
 interface PayrollPageProps {
   initialParams?: NavigationParams | null;
@@ -39,57 +45,92 @@ interface PayrollPageProps {
 export const PayrollPage: React.FC<PayrollPageProps> = ({ initialParams, onClearParams }) => {
   const { currentUser } = useAuth();
   const { showSuccess, showError } = useToast();
-  const [users, setUsers] = useState<StaffUser[]>([]);
-  const [slips, setSlips] = useState<SalarySlip[]>([]);
-  const [targets, setTargets] = useState<SalesTarget[]>([]);
-  const [loading, setLoading] = useState(true);
-
   // Month selector YYYY-MM
-  const currentMonthStr = new Date().toISOString().slice(0, 7);
+  const currentMonthStr = getISTMonthString();
+  const cachedUsers = ApiService.getStaleCache<StaffUser[]>('users');
+  const cachedSlips = ApiService.getStaleCache<SalarySlip[]>(`slips_${currentMonthStr}`);
+  const cachedTargets = ApiService.getStaleCache<SalesTarget[]>(`targets_${currentMonthStr}`);
+  const hasCachedPayroll = Boolean(cachedUsers && cachedSlips && cachedTargets);
+
+  const [users, setUsers] = useState<StaffUser[]>(() =>
+    (cachedUsers ?? []).filter(user => user.isActive !== false && user.role === 'staff')
+  );
+  const [branches, setBranches] = useState<Branch[]>(() => ApiService.getStaleCache<Branch[]>('branches') ?? []);
+  const [slips, setSlips] = useState<SalarySlip[]>(() => cachedSlips ?? []);
+  const [targets, setTargets] = useState<SalesTarget[]>(() => cachedTargets ?? []);
+  const [loading, setLoading] = useState(!hasCachedPayroll);
+  const [refreshing, setRefreshing] = useState(false);
+
   const [selectedMonth, setSelectedMonth] = useState(currentMonthStr);
   const [search, setSearch] = useState('');
-  const [filterPayment, setFilterPayment] = useState<'all' | 'paid' | 'pending' | 'unissued'>('all');
+  const [filterBranch, setFilterBranch] = useState<string>('all');
+  const [filterPayment, setFilterPayment] = useState<'all' | 'paid' | 'approved' | 'draft' | 'unissued'>('all');
 
   // Pagination
   const [currentPage, setCurrentPage] = useState(1);
-  const [pageSize, setPageSize] = useState(15);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
 
   // Generate Slip Modal
   const [generateModalOpen, setGenerateModalOpen] = useState(false);
   const [selectedStaff, setSelectedStaff] = useState<StaffUser | null>(null);
-  const [bonus, setBonus] = useState(1500);
-  const [deductions, setDeductions] = useState(0);
+  const [goodWorkBonusInput, setGoodWorkBonusInput] = useState('0');
   const [workingDays, setWorkingDays] = useState(26);
   const [presentDays, setPresentDays] = useState(26);
   const [lateDays, setLateDays] = useState(0);
   const [attendanceLoading, setAttendanceLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
+  // Target & Incentive Config Modal
+  const [targetModalOpen, setTargetModalOpen] = useState(false);
+  const [targetStaff, setTargetStaff] = useState<StaffUser | null>(null);
+  const [targetAmountInput, setTargetAmountInput] = useState('0');
+  const [targetUnitsInput, setTargetUnitsInput] = useState('0');
+  const [achievedAmountInput, setAchievedAmountInput] = useState('0');
+  const [incentivePercentInput, setIncentivePercentInput] = useState('0');
+  const [incentiveStatusInput, setIncentiveStatusInput] = useState<'pending' | 'approved' | 'rejected'>('pending');
+  const [targetSaving, setTargetSaving] = useState(false);
+
+  // Reverse / Unlock Modal
+  const [reverseModalOpen, setReverseModalOpen] = useState(false);
+  const [slipToReverse, setSlipToReverse] = useState<SalarySlip | null>(null);
+  const [reverseReason, setReverseReason] = useState('');
+  const [reversing, setReversing] = useState(false);
+
   // Payment Confirmation Modal
   const [paymentModalOpen, setPaymentModalOpen] = useState(false);
   const [selectedSlipForPayment, setSelectedSlipForPayment] = useState<SalarySlip | null>(null);
   const [paymentMethod, setPaymentMethod] = useState<'Bank Transfer' | 'UPI' | 'Cash'>('Bank Transfer');
   const [transactionRef, setTransactionRef] = useState('');
-  const [paidDate, setPaidDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [paidDate, setPaidDate] = useState(() => getISTDateString());
   const [paymentSubmitting, setPaymentSubmitting] = useState(false);
 
   const loadPayrollData = async (forceRefresh = false) => {
-    if (users.length === 0) {
+    if (forceRefresh && refreshing) return;
+    if (forceRefresh) {
+      setRefreshing(true);
+    } else if (users.length === 0) {
       setLoading(true);
     }
     try {
-      const [u, s, t] = await Promise.all([
+    const [u, s, t, b] = await Promise.all([
         ApiService.getUsers(forceRefresh),
         ApiService.getSalarySlips(selectedMonth, forceRefresh),
         ApiService.getSalesTargets(selectedMonth, forceRefresh),
+        ApiService.getBranches(forceRefresh).catch(() => ApiService.getStaleCache<Branch[]>('branches') ?? []),
       ]);
       setUsers(u.filter(user => user.isActive !== false && user.role === 'staff'));
       setSlips(s);
       setTargets(t);
+      setBranches(b);
+      if (forceRefresh) {
+        showSuccess('Payroll records refreshed successfully.');
+      }
     } catch (err) {
       console.warn('Payroll load error:', err);
+      showError(err, 'We could not load payroll information. Please try again.');
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
   };
 
@@ -115,9 +156,15 @@ export const PayrollPage: React.FC<PayrollPageProps> = ({ initialParams, onClear
       (err) => console.warn('[PayrollPage] Targets listener fallback:', err)
     );
 
+    const unsubBranches = ApiService.subscribeToBranches(
+      (liveBranches) => setBranches(liveBranches),
+      () => {}
+    );
+
     return () => {
       unsubSlips();
       unsubTargets();
+      unsubBranches();
     };
   }, [selectedMonth]);
 
@@ -140,12 +187,17 @@ export const PayrollPage: React.FC<PayrollPageProps> = ({ initialParams, onClear
   }, [initialParams, users, loading]);
 
   const handleOpenGenerate = async (staff: StaffUser) => {
+    const existingSlip = slips.find(s => s.staffId === staff.id);
+    if (existingSlip && (existingSlip.isPaid || existingSlip.status === 'paid' || existingSlip.status === 'approved')) {
+      showError(new Error('Locked slip'), 'Approved or paid salary slips are locked. Reverse/unlock with a reason before editing.');
+      return;
+    }
+
     setSelectedStaff(staff);
     setAttendanceLoading(true);
     setGenerateModalOpen(true);
-    setBonus(1500);
-    setDeductions(0);
-    setWorkingDays(26);
+    setGoodWorkBonusInput(String(Math.max(0, Number(existingSlip?.additions ?? 0) || 0)));
+    setWorkingDays(existingSlip?.totalWorkingDays ?? 26);
 
     try {
       const monthAttendance = await ApiService.getStaffAttendanceForMonth(staff.id, selectedMonth);
@@ -154,14 +206,66 @@ export const PayrollPage: React.FC<PayrollPageProps> = ({ initialParams, onClear
       ).length;
       const computedLate = monthAttendance.filter(r => r.isLate).length;
 
-      setPresentDays(computedPresent > 0 ? computedPresent : 26);
-      setLateDays(computedLate);
+      setPresentDays(existingSlip?.presentDays ?? computedPresent);
+      setLateDays(existingSlip?.lateDays ?? computedLate);
     } catch (e) {
       console.warn('Could not compute attendance stats:', e);
-      setPresentDays(26);
-      setLateDays(0);
+      setPresentDays(existingSlip?.presentDays ?? 0);
+      setLateDays(existingSlip?.lateDays ?? 0);
     } finally {
       setAttendanceLoading(false);
+    }
+  };
+
+  const handleOpenTargetModal = (staff: StaffUser) => {
+    const existingTarget = targets.find(t => t.staffId === staff.id);
+    setTargetStaff(staff);
+    setTargetAmountInput(String(existingTarget?.targetAmount ?? staff.monthlyTarget ?? 0));
+    setTargetUnitsInput(String(existingTarget?.targetUnits ?? 0));
+    setAchievedAmountInput(String(existingTarget?.achievedAmount ?? 0));
+    setIncentivePercentInput(String(existingTarget?.incentivePercent ?? 0));
+    setIncentiveStatusInput(existingTarget?.incentiveStatus ?? 'pending');
+    setTargetModalOpen(true);
+  };
+
+  const handleSaveTarget = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!targetStaff) return;
+    const targetAmt = Math.max(0, Number(targetAmountInput) || 0);
+    const targetUnits = Math.max(0, Number(targetUnitsInput) || 0);
+    const achievedAmt = Math.max(0, Number(achievedAmountInput) || 0);
+    const incPct = Math.max(0, Number(incentivePercentInput) || 0);
+
+    setTargetSaving(true);
+    try {
+      const existing = targets.find(t => t.staffId === targetStaff.id);
+      const calc = calculateSalesIncentive(achievedAmt, incPct, incPct > 0 ? 'percentage_of_sales' : 'unconfigured');
+      await ApiService.saveSalesTarget(
+        {
+          id: existing?.id || `target_${targetStaff.id}_${selectedMonth}`,
+          staffId: targetStaff.id,
+          staffName: targetStaff.name,
+          month: selectedMonth,
+          targetAmount: targetAmt,
+          achievedAmount: achievedAmt,
+          targetUnits,
+          achievedUnits: Number(existing?.achievedUnits) || 0,
+          incentivePercent: incPct,
+          calculatedIncentive: calc.amount,
+          incentiveStatus: incentiveStatusInput,
+          incentiveRuleType: incPct > 0 ? 'percentage_of_sales' : 'unconfigured',
+          ...(targetStaff.branchId ? { branchId: targetStaff.branchId } : {}),
+          ...(incentiveStatusInput === 'approved' ? { approvedBy: currentUser?.id || 'admin', approvedAt: new Date().toISOString() } : {}),
+        },
+        currentUser ? { id: currentUser.id, name: currentUser.name } : undefined
+      );
+      showSuccess(`Target & incentive configuration saved for ${targetStaff.name}.`);
+      setTargetModalOpen(false);
+      await loadPayrollData();
+    } catch (err: any) {
+      showError(err, 'Could not save target & incentive configuration.');
+    } finally {
+      setTargetSaving(false);
     }
   };
 
@@ -172,49 +276,56 @@ export const PayrollPage: React.FC<PayrollPageProps> = ({ initialParams, onClear
     setSubmitting(true);
     try {
       const target = targets.find(t => t.staffId === selectedStaff.id);
-      const salesIncentive = target?.calculatedIncentive || 0;
-      const basic = selectedStaff.basicSalary || 20000;
-      const net = basic + salesIncentive + Number(bonus) - Number(deductions);
+      const incCalc = resolvePayableIncentive(target);
+      const salesIncentive = incCalc.amount;
+      const basic = Number(selectedStaff.basicSalary ?? 0);
+      const parsedGoodWorkBonus = Number(goodWorkBonusInput);
+      const goodWorkBonus = Number.isFinite(parsedGoodWorkBonus) && parsedGoodWorkBonus > 0
+        ? Math.round(parsedGoodWorkBonus)
+        : 0;
+      const net = calculateNetPayable({
+        basicSalary: basic,
+        salesIncentive,
+        attendanceBonus: 0,
+        additions: goodWorkBonus,
+        deductions: 0,
+      });
 
       const monthNames = [
-        'January',
-        'February',
-        'March',
-        'April',
-        'May',
-        'June',
-        'July',
-        'August',
-        'September',
-        'October',
-        'November',
-        'December',
+        'January', 'February', 'March', 'April', 'May', 'June',
+        'July', 'August', 'September', 'October', 'November', 'December',
       ];
       const [year, monthNum] = selectedMonth.split('-');
       const monthLabel = `${monthNames[parseInt(monthNum, 10) - 1]} ${year}`;
+      const branchInfo = resolveBranchDetails(selectedStaff.branchId, branches);
 
       const newSlip: SalarySlip = {
         id: `slip_${selectedStaff.id}_${selectedMonth}`,
         staffId: selectedStaff.id,
         staffName: selectedStaff.name,
         designation: selectedStaff.designation || 'Sales Executive',
+        ...(selectedStaff.branchId ? { branchId: selectedStaff.branchId, branchName: branchInfo.branchName } : {}),
         month: monthLabel,
         monthKey: selectedMonth,
         basicSalary: basic,
         salesIncentive,
-        attendanceBonus: Number(bonus),
-        deductions: Number(deductions),
-        netSalary: Math.max(0, net),
-        totalWorkingDays: Number(workingDays),
-        presentDays: Number(presentDays),
-        lateDays: Number(lateDays),
+        incentivePercent: target?.incentivePercent ?? 0,
+        incentiveBreakdown: incCalc.breakdown,
+        attendanceBonus: 0,
+        additions: goodWorkBonus,
+        deductions: 0,
+        netSalary: net,
+        totalWorkingDays: Math.max(1, Number(workingDays) || 26),
+        presentDays: Math.max(0, Number(presentDays) || 0),
+        lateDays: Math.max(0, Number(lateDays) || 0),
         salesAchieved: target?.achievedAmount || 0,
-        generatedDate: new Date().toISOString().slice(0, 10),
+        generatedDate: getISTDateString(),
+        status: 'draft',
         isPaid: false,
       };
 
-      await ApiService.saveSalarySlip(newSlip);
-      showSuccess(`Salary slip generated for ${selectedStaff.name}.`);
+      await ApiService.saveSalarySlip(newSlip, currentUser ? { id: currentUser.id, name: currentUser.name } : undefined);
+      showSuccess(`Draft salary slip generated for ${selectedStaff.name}.`);
       setGenerateModalOpen(false);
       await loadPayrollData();
     } catch (err: any) {
@@ -224,31 +335,49 @@ export const PayrollPage: React.FC<PayrollPageProps> = ({ initialParams, onClear
     }
   };
 
+  const handleApproveSlip = async (slip: SalarySlip) => {
+    try {
+      await ApiService.approveSalarySlip(slip.id, {
+        id: currentUser?.id || 'admin',
+        name: currentUser?.name || 'Administrator',
+      });
+      showSuccess(`Approved and locked payroll slip for ${slip.staffName}.`);
+      await loadPayrollData();
+    } catch (err) {
+      showError(err, 'Could not approve salary slip.');
+    }
+  };
+
   const handleOpenPaymentModal = (slip: SalarySlip) => {
-    if (slip.isPaid) {
-      handleToggleUnpaid(slip);
+    if (slip.isPaid || slip.status === 'paid') {
+      setSlipToReverse(slip);
+      setReverseReason('');
+      setReverseModalOpen(true);
     } else {
       setSelectedSlipForPayment(slip);
       setPaymentMethod('Bank Transfer');
       setTransactionRef(`TXN-${Date.now().toString().slice(-6)}`);
-      setPaidDate(new Date().toISOString().slice(0, 10));
+      setPaidDate(getISTDateString());
       setPaymentModalOpen(true);
     }
   };
 
-  const handleToggleUnpaid = async (slip: SalarySlip) => {
+  const handleConfirmReverse = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!slipToReverse) return;
+    setReversing(true);
     try {
-      await ApiService.saveSalarySlip({
-        ...slip,
-        isPaid: false,
-        paidDate: undefined,
-        paymentMethod: undefined,
-        transactionRef: undefined,
+      await ApiService.reverseSalarySlip(slipToReverse.id, reverseReason, {
+        id: currentUser?.id || 'admin',
+        name: currentUser?.name || 'Administrator',
       });
-      showSuccess(`Reset salary slip for ${slip.staffName} to pending.`);
+      showSuccess(`Payroll slip for ${slipToReverse.staffName} unlocked to Draft.`);
+      setReverseModalOpen(false);
       await loadPayrollData();
-    } catch (err) {
-      showError(err, 'Could not reset paid status.');
+    } catch (err: any) {
+      showError(err, err?.message || 'Could not reverse payroll slip.');
+    } finally {
+      setReversing(false);
     }
   };
 
@@ -258,13 +387,18 @@ export const PayrollPage: React.FC<PayrollPageProps> = ({ initialParams, onClear
 
     setPaymentSubmitting(true);
     try {
-      await ApiService.saveSalarySlip({
-        ...selectedSlipForPayment,
-        isPaid: true,
-        paidDate,
-        paymentMethod,
-        transactionRef: transactionRef.trim() || undefined,
-      });
+      await ApiService.confirmSalaryPayment(
+        selectedSlipForPayment.id,
+        {
+          paidDate,
+          paymentMethod,
+          transactionRef: transactionRef.trim() || undefined,
+        },
+        {
+          id: currentUser?.id || 'admin',
+          name: currentUser?.name || 'Administrator',
+        }
+      );
       showSuccess(`Disbursed payment recorded for ${selectedSlipForPayment.staffName}.`);
       setPaymentModalOpen(false);
       await loadPayrollData();
@@ -316,19 +450,30 @@ export const PayrollPage: React.FC<PayrollPageProps> = ({ initialParams, onClear
     doc.text('Monthly Sales Target Incentive', 14, 112);
     doc.text(`INR ${slip.salesIncentive.toLocaleString('en-IN')}`, 150, 112);
 
-    doc.text('Attendance & Punctuality Bonus', 14, 122);
-    doc.text(`INR ${slip.attendanceBonus.toLocaleString('en-IN')}`, 150, 122);
+    let nextY = 122;
+    doc.text('Additional Bonus for Good Work', 14, nextY);
+    doc.text(`INR ${(slip.additions ?? 0).toLocaleString('en-IN')}`, 150, nextY);
+    nextY += 10;
 
-    doc.text('Deductions / Penalties', 14, 132);
-    doc.text(`- INR ${slip.deductions.toLocaleString('en-IN')}`, 150, 132);
+    if (slip.attendanceBonus > 0) {
+      doc.text('Attendance & Punctuality Bonus', 14, nextY);
+      doc.text(`INR ${slip.attendanceBonus.toLocaleString('en-IN')}`, 150, nextY);
+      nextY += 10;
+    }
 
-    doc.line(14, 140, 196, 140);
+    if (slip.deductions > 0) {
+      doc.text('Deductions / Penalties', 14, nextY);
+      doc.text(`- INR ${slip.deductions.toLocaleString('en-IN')}`, 150, nextY);
+      nextY += 10;
+    }
+
+    doc.line(14, nextY, 196, nextY);
 
     // Net Salary
     doc.setFontSize(13);
     doc.setTextColor(25, 77, 156);
-    doc.text('NET SALARY PAYABLE:', 14, 152);
-    doc.text(`INR ${slip.netSalary.toLocaleString('en-IN')}`, 150, 152);
+    doc.text('NET SALARY PAYABLE:', 14, nextY + 12);
+    doc.text(`INR ${slip.netSalary.toLocaleString('en-IN')}`, 150, nextY + 12);
 
     // Signature Area
     doc.setTextColor(148, 163, 184);
@@ -349,53 +494,71 @@ export const PayrollPage: React.FC<PayrollPageProps> = ({ initialParams, onClear
         u.designation?.toLowerCase().includes(q);
 
       const slip = slips.find(s => s.staffId === u.id);
+      const effectiveStatus = getEffectiveSlipStatus(slip);
       let matchPayment = true;
-      if (filterPayment === 'paid') matchPayment = Boolean(slip?.isPaid);
-      else if (filterPayment === 'pending') matchPayment = Boolean(slip && !slip.isPaid);
-      else if (filterPayment === 'unissued') matchPayment = !slip;
+      if (filterPayment !== 'all') matchPayment = effectiveStatus === filterPayment;
 
-      return matchSearch && matchPayment;
+      const matchBranch =
+        filterBranch === 'all'
+          ? true
+          : filterBranch === 'unassigned'
+          ? !u.branchId
+          : u.branchId === filterBranch;
+
+      return matchSearch && matchPayment && matchBranch;
     });
-  }, [users, search, filterPayment, slips]);
+  }, [users, search, filterPayment, filterBranch, slips]);
 
-  const paginatedUsers = useMemo(() => {
-    const start = (currentPage - 1) * pageSize;
-    return filteredUsers.slice(start, start + pageSize);
-  }, [filteredUsers, currentPage, pageSize]);
+  const paginatedUsers = useMemo(
+    () => paginateItems(filteredUsers, currentPage, pageSize),
+    [filteredUsers, currentPage, pageSize]
+  );
 
   // Export prepared data
   const exportData = useMemo(() => {
     return filteredUsers.map(staff => {
       const slip = slips.find(s => s.staffId === staff.id);
       const target = targets.find(t => t.staffId === staff.id);
-      const incentive = target?.calculatedIncentive || 0;
-      const net = slip ? slip.netSalary : (staff.basicSalary || 20000) + incentive;
+      const incentive = slip ? slip.salesIncentive : resolvePayableIncentive(target).amount;
+      const basic = slip ? slip.basicSalary : (staff.basicSalary ?? 0);
+      const net = slip ? slip.netSalary : basic + incentive;
+      const branchInfo = resolveBranchDetails(staff.branchId, branches);
+      const status = getEffectiveSlipStatus(slip).toUpperCase();
 
       return {
         Staff_Name: staff.name,
         Designation: staff.designation || 'Sales Executive',
+        Branch: branchInfo.branchName,
         Month: selectedMonth,
-        Basic_Salary: staff.basicSalary || 20000,
+        Basic_Salary: basic,
+        Incentive_Percent: target?.incentivePercent ?? slip?.incentivePercent ?? 0,
         Sales_Incentive: incentive,
         Bonus: slip ? slip.attendanceBonus : 0,
+        Additions: slip ? (slip.additions ?? 0) : 0,
         Deductions: slip ? slip.deductions : 0,
         Net_Payable: net,
-        Slip_Issued: slip ? 'YES' : 'NO',
-        Disbursement_Status: slip?.isPaid ? 'PAID' : 'PENDING',
+        Slip_Status: status,
         Payment_Method: slip?.paymentMethod || '—',
-        Transaction_Ref: slip?.transactionRef || '—',
-        Paid_Date: slip?.paidDate || '—',
+        Transaction_Ref: slip?.transactionRef || slip?.paymentReference || '—',
+        Paid_Date: formatDateIST(slip?.paidDate || slip?.paymentDate),
       };
     });
-  }, [filteredUsers, slips, targets, selectedMonth]);
+  }, [filteredUsers, slips, targets, branches, selectedMonth]);
 
-  const totalMonthlyPayroll = useMemo(() => {
-    return slips.reduce((acc, s) => acc + (s.netSalary || 0), 0);
-  }, [slips]);
+  const payrollTotals = useMemo(() => {
+    const visibleIds = new Set(filteredUsers.map(u => u.id));
+    const visibleSlips = slips.filter(s => visibleIds.has(s.staffId));
+    return {
+      totalBasic: visibleSlips.reduce((acc, s) => acc + (s.basicSalary || 0), 0),
+      totalIncentives: visibleSlips.reduce((acc, s) => acc + (s.salesIncentive || 0), 0),
+      totalDeductions: visibleSlips.reduce((acc, s) => acc + (s.deductions || 0), 0),
+      totalPayable: visibleSlips.reduce((acc, s) => acc + (s.netSalary || 0), 0),
+      totalPaid: visibleSlips.filter(s => s.isPaid || s.status === 'paid').reduce((acc, s) => acc + (s.netSalary || 0), 0),
+    };
+  }, [filteredUsers, slips]);
 
-  const paidMonthlyPayroll = useMemo(() => {
-    return slips.filter(s => s.isPaid).reduce((acc, s) => acc + (s.netSalary || 0), 0);
-  }, [slips]);
+  const totalMonthlyPayroll = payrollTotals.totalPayable;
+  const paidMonthlyPayroll = payrollTotals.totalPaid;
 
   return (
     <div className="space-y-6">
@@ -436,8 +599,8 @@ export const PayrollPage: React.FC<PayrollPageProps> = ({ initialParams, onClear
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-4">
-            <div className="text-right">
+          <div className="flex flex-wrap items-center gap-3 sm:gap-4">
+            <div className="text-left sm:text-right">
               <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
                 Disbursed / Total Payroll
               </span>
@@ -465,42 +628,80 @@ export const PayrollPage: React.FC<PayrollPageProps> = ({ initialParams, onClear
               disabled={filteredUsers.length === 0}
             />
 
-            <Button
-              variant="outline"
-              size="sm"
-              icon={RotateCcw}
-              onClick={() => loadPayrollData(true)}
-              loading={loading}
+            <RefreshButton
+              refreshing={refreshing}
+              onRefresh={() => loadPayrollData(true)}
               title="Refresh Payroll"
-              className="h-8 w-8 p-0 flex items-center justify-center shrink-0"
             />
           </div>
         </div>
 
-        {/* Filter Pills */}
-        <div className="px-5 py-2.5 bg-slate-50/50 dark:bg-slate-800/40 border-b border-slate-100 dark:border-slate-800 flex items-center space-x-2 overflow-x-auto text-xs">
-          <span className="font-bold text-slate-400 text-[10px] uppercase mr-1">Status:</span>
-          {[
-            { id: 'all', label: 'All Staff' },
-            { id: 'paid', label: 'Paid & Disbursed' },
-            { id: 'pending', label: 'Slip Issued (Pending Payment)' },
-            { id: 'unissued', label: 'Slip Not Issued' },
-          ].map(f => (
-            <button
-              key={f.id}
-              onClick={() => {
-                setFilterPayment(f.id as any);
+        {/* Filter Pills & Branch Filter */}
+        <div className="px-5 py-2.5 bg-slate-50/50 dark:bg-slate-800/40 border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex items-center space-x-2 overflow-x-auto">
+            <span className="font-bold text-slate-400 text-[10px] uppercase mr-1">Status:</span>
+            {[
+              { id: 'all', label: 'All Staff' },
+              { id: 'paid', label: 'Paid' },
+              { id: 'approved', label: 'Approved (Pending Pay)' },
+              { id: 'draft', label: 'Draft' },
+              { id: 'unissued', label: 'Not Issued' },
+            ].map(f => (
+              <button
+                key={f.id}
+                onClick={() => {
+                  setFilterPayment(f.id as any);
+                  setCurrentPage(1);
+                }}
+                className={`px-3 py-1 rounded-lg font-semibold transition-all whitespace-nowrap ${
+                  filterPayment === f.id
+                    ? 'bg-brand-500 text-white shadow-sm'
+                    : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-700'
+                }`}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <span className="font-bold text-slate-400 text-[10px] uppercase">Branch:</span>
+            <select
+              aria-label="Filter payroll by branch"
+              value={filterBranch}
+              onChange={e => {
+                setFilterBranch(e.target.value);
                 setCurrentPage(1);
               }}
-              className={`px-3 py-1 rounded-lg font-semibold transition-all ${
-                filterPayment === f.id
-                  ? 'bg-brand-500 text-white shadow-sm'
-                  : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-700'
-              }`}
+              className="px-2.5 py-1 text-xs bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-700 dark:text-slate-200"
             >
-              {f.label}
-            </button>
-          ))}
+              <option value="all">All Branches</option>
+              <option value="unassigned">Unassigned</option>
+              {branches.map(b => (
+                <option key={b.id} value={b.id}>{b.branchName}</option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        {/* Summary KPI Strip */}
+        <div className="px-5 py-3 bg-white dark:bg-[#0F192C] border-b border-slate-100 dark:border-slate-800 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+          <div>
+            <span className="text-[10px] uppercase font-bold text-slate-400">Issued Basic</span>
+            <p className="font-bold text-slate-800 dark:text-slate-200">₹{payrollTotals.totalBasic.toLocaleString('en-IN')}</p>
+          </div>
+          <div>
+            <span className="text-[10px] uppercase font-bold text-slate-400">Issued Incentives</span>
+            <p className="font-bold text-emerald-600 dark:text-emerald-400">+ ₹{payrollTotals.totalIncentives.toLocaleString('en-IN')}</p>
+          </div>
+          <div>
+            <span className="text-[10px] uppercase font-bold text-slate-400">Deductions</span>
+            <p className="font-bold text-rose-600 dark:text-rose-400">- ₹{payrollTotals.totalDeductions.toLocaleString('en-IN')}</p>
+          </div>
+          <div>
+            <span className="text-[10px] uppercase font-bold text-slate-400">Pending Payout</span>
+            <p className="font-bold text-amber-600 dark:text-amber-400">₹{Math.max(0, totalMonthlyPayroll - paidMonthlyPayroll).toLocaleString('en-IN')}</p>
+          </div>
         </div>
 
         {/* Table */}
@@ -536,8 +737,11 @@ export const PayrollPage: React.FC<PayrollPageProps> = ({ initialParams, onClear
                 {paginatedUsers.map(staff => {
                   const slip = slips.find(s => s.staffId === staff.id);
                   const target = targets.find(t => t.staffId === staff.id);
-                  const incentive = target?.calculatedIncentive || 0;
-                  const estimatedNet = (staff.basicSalary || 20000) + incentive;
+                  const incentive = slip ? slip.salesIncentive : resolvePayableIncentive(target).amount;
+                  const basic = slip ? slip.basicSalary : (staff.basicSalary ?? 0);
+                  const estimatedNet = basic + incentive;
+                  const slipStatus = getEffectiveSlipStatus(slip);
+                  const branchInfo = resolveBranchDetails(staff.branchId, branches);
 
                   return (
                     <tr
@@ -549,12 +753,12 @@ export const PayrollPage: React.FC<PayrollPageProps> = ({ initialParams, onClear
                           {staff.name}
                         </p>
                         <p className="text-[10px] text-slate-400">
-                          {staff.designation || 'Sales Executive'}
+                          {staff.designation || 'Sales Executive'} • {branchInfo.branchName}
                         </p>
                       </td>
 
                       <td className="py-3.5 px-4 font-semibold text-slate-700 dark:text-slate-300">
-                        ₹{(staff.basicSalary || 20000).toLocaleString('en-IN')}
+                        ₹{basic.toLocaleString('en-IN')}
                       </td>
 
                       <td className="py-3.5 px-4">
@@ -562,18 +766,27 @@ export const PayrollPage: React.FC<PayrollPageProps> = ({ initialParams, onClear
                           + ₹{incentive.toLocaleString('en-IN')}
                         </div>
                         <span className="text-[10px] text-slate-400">
-                          Achieved: ₹{(target?.achievedAmount || 0).toLocaleString('en-IN')}
+                          Achieved: ₹{(target?.achievedAmount || 0).toLocaleString('en-IN')} ({target?.incentivePercent ?? 0}%)
                         </span>
                       </td>
 
                       <td className="py-3.5 px-4">
-                        <Badge variant={slip ? 'success' : 'neutral'} size="xs" dot>
-                          {slip ? 'Slip Issued' : 'Not Issued'}
+                        <Badge
+                          variant={slipStatus === 'paid' ? 'success' : slipStatus === 'approved' ? 'info' : slipStatus === 'draft' ? 'warning' : 'neutral'}
+                          size="xs"
+                          dot
+                        >
+                          {slipStatus === 'paid' ? 'Paid' : slipStatus === 'approved' ? 'Approved' : slipStatus === 'draft' ? 'Draft' : 'Not Issued'}
                         </Badge>
                       </td>
 
                       <td className="py-3.5 px-4 font-extrabold text-brand-600 dark:text-blue-400 text-sm">
-                        ₹{(slip?.netSalary || estimatedNet).toLocaleString('en-IN')}
+                        <div>₹{(slip?.netSalary ?? estimatedNet).toLocaleString('en-IN')}</div>
+                        {(slip?.additions ?? 0) > 0 && (
+                          <span className="block text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
+                            + ₹{(slip?.additions ?? 0).toLocaleString('en-IN')} good work bonus
+                          </span>
+                        )}
                       </td>
 
                       <td className="py-3.5 px-4">
@@ -581,7 +794,7 @@ export const PayrollPage: React.FC<PayrollPageProps> = ({ initialParams, onClear
                           <button
                             onClick={() => handleOpenPaymentModal(slip)}
                             className="cursor-pointer"
-                            title={slip.isPaid ? 'Click to mark as unpaid' : 'Click to record payment'}
+                            title={slip.isPaid ? 'Click to reverse/unlock with reason' : 'Click to record payment'}
                           >
                             <Badge variant={slip.isPaid ? 'success' : 'warning'} size="xs" dot>
                               {slip.isPaid ? 'PAID' : 'PENDING'}
@@ -593,35 +806,71 @@ export const PayrollPage: React.FC<PayrollPageProps> = ({ initialParams, onClear
                       </td>
 
                       <td className="py-3.5 px-4 text-right space-x-1 whitespace-nowrap sticky right-0 bg-white dark:bg-[#0F192C] z-10 shadow-[-6px_0_10px_-4px_rgba(0,0,0,0.08)]">
-                        {!slip ? (
+                        <div className="inline-flex items-center space-x-1">
                           <Button
-                            variant="primary"
+                            variant="ghost"
                             size="xs"
-                            onClick={() => handleOpenGenerate(staff)}
+                            onClick={() => handleOpenTargetModal(staff)}
+                            title="Configure Sales Target & Incentive"
                           >
-                            Issue Slip
+                            Target
                           </Button>
-                        ) : (
-                          <div className="inline-flex items-center space-x-1">
+                          {!slip ? (
                             <Button
-                              variant="outline"
-                              size="xs"
-                              icon={Download}
-                              onClick={() => downloadSalarySlipPdf(slip)}
-                              title="Download Salary Slip PDF"
-                            >
-                              PDF
-                            </Button>
-                            <Button
-                              variant="ghost"
+                              variant="primary"
                               size="xs"
                               onClick={() => handleOpenGenerate(staff)}
-                              title="Regenerate Slip"
                             >
-                              Edit
+                              Issue Slip
                             </Button>
-                          </div>
-                        )}
+                          ) : (
+                            <>
+                              <Button
+                                variant="outline"
+                                size="xs"
+                                icon={Download}
+                                onClick={() => downloadSalarySlipPdf(slip)}
+                                title="Download Salary Slip PDF"
+                              >
+                                PDF
+                              </Button>
+                              {slipStatus === 'draft' && (
+                                <>
+                                  <Button
+                                    variant="ghost"
+                                    size="xs"
+                                    onClick={() => handleOpenGenerate(staff)}
+                                    title="Edit Draft Slip"
+                                  >
+                                    Edit
+                                  </Button>
+                                  <Button
+                                    variant="primary"
+                                    size="xs"
+                                    onClick={() => handleApproveSlip(slip)}
+                                    title="Approve & Lock Slip"
+                                  >
+                                    Approve
+                                  </Button>
+                                </>
+                              )}
+                              {(slipStatus === 'approved' || slipStatus === 'paid') && (
+                                <Button
+                                  variant="ghost"
+                                  size="xs"
+                                  onClick={() => {
+                                    setSlipToReverse(slip);
+                                    setReverseReason('');
+                                    setReverseModalOpen(true);
+                                  }}
+                                  title="Reverse / Unlock Slip"
+                                >
+                                  Unlock
+                                </Button>
+                              )}
+                            </>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );
@@ -665,31 +914,43 @@ export const PayrollPage: React.FC<PayrollPageProps> = ({ initialParams, onClear
               <Input
                 label="Basic Salary (₹)"
                 disabled
-                value={`₹${(selectedStaff.basicSalary || 20000).toLocaleString('en-IN')}`}
+                value={`₹${(selectedStaff.basicSalary ?? 0).toLocaleString('en-IN')}`}
               />
               <Input
                 label="Sales Target Incentive (₹)"
                 disabled
-                value={`₹${(
-                  targets.find(t => t.staffId === selectedStaff.id)?.calculatedIncentive || 0
-                ).toLocaleString('en-IN')}`}
+                value={`₹${resolvePayableIncentive(
+                  targets.find(t => t.staffId === selectedStaff.id)
+                ).amount.toLocaleString('en-IN')}`}
               />
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <Input
-                label="Attendance / Performance Bonus (₹)"
-                type="number"
-                value={bonus}
-                onChange={e => setBonus(Number(e.target.value))}
-              />
-              <Input
-                label="Deductions / Late Penalty (₹)"
-                type="number"
-                value={deductions}
-                onChange={e => setDeductions(Number(e.target.value))}
-              />
-            </div>
+            <Input
+              label="Additional Bonus for Good Work (₹)"
+              type="number"
+              min="0"
+              step="1"
+              value={goodWorkBonusInput}
+              onChange={e => {
+                const raw = e.target.value;
+                if (raw === '') {
+                  setGoodWorkBonusInput('');
+                  return;
+                }
+                const parsed = Number(raw);
+                if (!Number.isFinite(parsed) || parsed < 0) {
+                  setGoodWorkBonusInput('0');
+                  return;
+                }
+                setGoodWorkBonusInput(raw);
+              }}
+              onBlur={() => {
+                const parsed = Number(goodWorkBonusInput);
+                if (!goodWorkBonusInput || !Number.isFinite(parsed) || parsed < 0) {
+                  setGoodWorkBonusInput('0');
+                }
+              }}
+            />
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <Input
@@ -714,7 +975,7 @@ export const PayrollPage: React.FC<PayrollPageProps> = ({ initialParams, onClear
 
             {attendanceLoading && (
               <p className="text-[11px] text-brand-600 dark:text-blue-400 italic">
-                Synchronizing attendance records from Firestore...
+                Loading attendance records, please wait...
               </p>
             )}
 
@@ -724,12 +985,18 @@ export const PayrollPage: React.FC<PayrollPageProps> = ({ initialParams, onClear
               </span>
               <span className="text-base font-extrabold text-brand-600 dark:text-blue-400">
                 ₹
-                {(
-                  (selectedStaff.basicSalary || 20000) +
-                  (targets.find(t => t.staffId === selectedStaff.id)?.calculatedIncentive || 0) +
-                  Number(bonus) -
-                  Number(deductions)
-                ).toLocaleString('en-IN')}
+                {calculateNetPayable({
+                  basicSalary: selectedStaff.basicSalary ?? 0,
+                  salesIncentive: resolvePayableIncentive(
+                    targets.find(t => t.staffId === selectedStaff.id)
+                  ).amount,
+                  attendanceBonus: 0,
+                  additions:
+                    Number.isFinite(Number(goodWorkBonusInput)) && Number(goodWorkBonusInput) > 0
+                      ? Math.round(Number(goodWorkBonusInput))
+                      : 0,
+                  deductions: 0,
+                }).toLocaleString('en-IN')}
               </span>
             </div>
 
@@ -793,12 +1060,10 @@ export const PayrollPage: React.FC<PayrollPageProps> = ({ initialParams, onClear
             </Select>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <Input
-                label="Payment Date"
-                type="date"
-                required
+              <ISTDateInput
+                label="Payment Date *"
                 value={paidDate}
-                onChange={e => setPaidDate(e.target.value)}
+                onChange={setPaidDate}
               />
               <Input
                 label="Transaction Ref / UTR #"
@@ -825,6 +1090,100 @@ export const PayrollPage: React.FC<PayrollPageProps> = ({ initialParams, onClear
               >
                 Confirm Paid Payout
               </Button>
+            </div>
+          </form>
+        )}
+      </Modal>
+
+      {/* Configure Sales Target & Incentive Modal */}
+      <Modal
+        isOpen={targetModalOpen}
+        onClose={() => setTargetModalOpen(false)}
+        title="Configure Sales Target & Incentive"
+        subtitle={targetStaff ? `${targetStaff.name} • ${selectedMonth}` : ''}
+      >
+        {targetStaff && (
+          <form onSubmit={handleSaveTarget} className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <Input
+                label="Monthly Target Amount (₹)"
+                type="number"
+                min="0"
+                required
+                value={targetAmountInput}
+                onChange={e => setTargetAmountInput(e.target.value)}
+              />
+              <Input
+                label="Target Units"
+                type="number"
+                min="0"
+                value={targetUnitsInput}
+                onChange={e => setTargetUnitsInput(e.target.value)}
+              />
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <Input
+                label="Sales Achieved (₹)"
+                type="number"
+                min="0"
+                value={achievedAmountInput}
+                onChange={e => setAchievedAmountInput(e.target.value)}
+              />
+              <Input
+                label="Incentive Rate (%)"
+                type="number"
+                step="0.1"
+                min="0"
+                max="100"
+                value={incentivePercentInput}
+                onChange={e => setIncentivePercentInput(e.target.value)}
+              />
+            </div>
+            <Select
+              label="Incentive Approval Status"
+              value={incentiveStatusInput}
+              onChange={e => setIncentiveStatusInput(e.target.value as any)}
+            >
+              <option value="pending">Pending Review</option>
+              <option value="approved">Approved</option>
+              <option value="rejected">Rejected</option>
+            </Select>
+            <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800 text-xs flex justify-between items-center">
+              <span className="text-slate-600 dark:text-slate-300">Calculated Incentive:</span>
+              <span className="font-bold text-emerald-600 dark:text-emerald-400">
+                ₹{calculateSalesIncentive(Number(achievedAmountInput) || 0, Number(incentivePercentInput) || 0).amount.toLocaleString('en-IN')}
+              </span>
+            </div>
+            <div className="flex justify-end space-x-2.5 pt-3 border-t border-slate-100 dark:border-slate-800">
+              <Button variant="outline" size="sm" type="button" onClick={() => setTargetModalOpen(false)}>Cancel</Button>
+              <Button variant="primary" size="sm" type="submit" loading={targetSaving}>Save Target & Incentive</Button>
+            </div>
+          </form>
+        )}
+      </Modal>
+
+      {/* Reverse / Unlock Payroll Slip Modal */}
+      <Modal
+        isOpen={reverseModalOpen}
+        onClose={() => setReverseModalOpen(false)}
+        title="Reverse / Unlock Payroll Slip"
+        subtitle={slipToReverse ? `${slipToReverse.staffName} • ${slipToReverse.month}` : ''}
+      >
+        {slipToReverse && (
+          <form onSubmit={handleConfirmReverse} className="space-y-4">
+            <p className="text-xs text-slate-600 dark:text-slate-300">
+              Unlocking an approved or paid salary slip resets it to Draft and records an immutable audit entry. Enter a clear reason (minimum 5 characters).
+            </p>
+            <Input
+              label="Reversal / Unlock Reason"
+              required
+              value={reverseReason}
+              onChange={e => setReverseReason(e.target.value)}
+              placeholder="e.g. Correcting approved incentive calculation"
+            />
+            <div className="flex justify-end space-x-2.5 pt-3 border-t border-slate-100 dark:border-slate-800">
+              <Button variant="outline" size="sm" type="button" onClick={() => setReverseModalOpen(false)}>Cancel</Button>
+              <Button variant="primary" size="sm" type="submit" loading={reversing}>Confirm Unlock</Button>
             </div>
           </form>
         )}

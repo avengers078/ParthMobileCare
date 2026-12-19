@@ -37,6 +37,7 @@ describe('Parth Mobile Care — Staff Registration, Face Enrollment & Approval S
     role: 'staff',
     designation: 'Sales Executive',
     joinedDate: '2026-02-01',
+    branchId: 'branch_1',
     basicSalary: 22000,
     monthlyTarget: 220000,
     isActive: true,
@@ -58,6 +59,21 @@ describe('Parth Mobile Care — Staff Registration, Face Enrollment & Approval S
   beforeEach(async () => {
     await StorageService.deleteFaceTemplate(staffUser.id, adminUser.id);
     await StorageService.saveUser({ ...staffUser, hasFaceRegistered: false, faceEnrollmentStatus: 'not_enrolled' });
+    const { FirestoreSyncService } = require('../src/services/firestoreSync');
+    jest.spyOn(FirestoreSyncService, 'fetchBranches').mockResolvedValue([
+      {
+        id: 'branch_1',
+        branchName: 'Main Branch',
+        completeAddress: 'Shop 1',
+        city: 'Surat',
+        state: 'Gujarat',
+        pinCode: '395001',
+        latitude: DEFAULT_SHOP_CONFIG.latitude,
+        longitude: DEFAULT_SHOP_CONFIG.longitude,
+        allowedRadiusMeters: DEFAULT_SHOP_CONFIG.allowedRadiusMeters,
+        isActive: true,
+      },
+    ]);
   });
 
   describe('A. Face Enrollment & Informed Consent', () => {

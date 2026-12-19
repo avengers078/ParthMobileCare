@@ -944,3 +944,109 @@ const RNKeychainManager = NativeModules.RNKeychainManager || _kcFallback;`
     fs.writeFileSync(filePath, pipeContent);
   }
 });
+
+// ─── 11. Reuse singleton ResizePlugin in frameSource to prevent JNI DirectByteBuffer leaks ─
+const frameSourceTsPath = path.join(packageRoot, 'src', 'frameSource.ts');
+if (fs.existsSync(frameSourceTsPath)) {
+  let src = fs.readFileSync(frameSourceTsPath, 'utf8');
+  if (!src.includes('getSharedResizePlugin')) {
+    src = src.replace(
+      "import { useResizePlugin } from 'vision-camera-resize-plugin';",
+      "import { createResizePlugin, type ResizePlugin } from 'vision-camera-resize-plugin';\n\nlet sharedResizePlugin: ResizePlugin | null = null;\nfunction getSharedResizePlugin(): ResizePlugin {\n  if (!sharedResizePlugin) {\n    sharedResizePlugin = createResizePlugin();\n  }\n  return sharedResizePlugin;\n}"
+    );
+    src = src.replace('useResizePlugin();', 'getSharedResizePlugin();');
+    fs.writeFileSync(frameSourceTsPath, src);
+  }
+}
+
+const frameSourceMjsPath = path.join(packageRoot, 'lib', 'module', 'frameSource.js');
+if (fs.existsSync(frameSourceMjsPath)) {
+  let src = fs.readFileSync(frameSourceMjsPath, 'utf8');
+  if (!src.includes('getSharedResizePlugin')) {
+    src = src.replace(
+      "import { useResizePlugin } from 'vision-camera-resize-plugin';",
+      "import { createResizePlugin } from 'vision-camera-resize-plugin';\nlet sharedResizePlugin = null;\nfunction getSharedResizePlugin() {\n  if (!sharedResizePlugin) {\n    sharedResizePlugin = createResizePlugin();\n  }\n  return sharedResizePlugin;\n}"
+    );
+    src = src.replace('useResizePlugin();', 'getSharedResizePlugin();');
+    fs.writeFileSync(frameSourceMjsPath, src);
+  }
+}
+
+const frameSourceCjsPath = path.join(packageRoot, 'lib', 'commonjs', 'frameSource.js');
+if (fs.existsSync(frameSourceCjsPath)) {
+  let src = fs.readFileSync(frameSourceCjsPath, 'utf8');
+  if (!src.includes('getSharedResizePlugin')) {
+    src = src.replace(
+      'var _visionCameraResizePlugin = require("vision-camera-resize-plugin");',
+      'var _visionCameraResizePlugin = require("vision-camera-resize-plugin");\nvar sharedResizePlugin = null;\nfunction getSharedResizePlugin() {\n  if (!sharedResizePlugin) {\n    sharedResizePlugin = (0, _visionCameraResizePlugin.createResizePlugin)();\n  }\n  return sharedResizePlugin;\n}'
+    );
+    src = src.replace('(0, _visionCameraResizePlugin.useResizePlugin)();', 'getSharedResizePlugin();');
+    fs.writeFileSync(frameSourceCjsPath, src);
+  }
+}
+
+// ─── 12. Harden auditLog, faceAuth.init, and useFaceAuth against "audit log not opened" crashes ─
+const auditLogTsPath = path.join(packageRoot, 'src', 'secure', 'auditLog.ts');
+if (fs.existsSync(auditLogTsPath)) {
+  let src = fs.readFileSync(auditLogTsPath, 'utf8');
+  if (!src.includes('isAuditLogOpened')) {
+    src = src.replace(
+      `let kv: SecureKV | null = null;\nlet signingKey: Uint8Array | null = null;\n\nexport async function openAuditLog(): Promise<void> {\n  const key = await getOrCreateKey();\n  kv = new SecureKV(INSTANCE_ID, key);\n  await kv.open();\n  signingKey = utf8(key);\n}`,
+      `let kv: SecureKV | null = null;\nlet signingKey: Uint8Array | null = null;\nlet openPromise: Promise<void> | null = null;\n\nexport function isAuditLogOpened(): boolean {\n  return Boolean(kv && signingKey);\n}\n\nexport async function openAuditLog(): Promise<void> {\n  if (kv && signingKey) return;\n  if (!openPromise) {\n    openPromise = (async () => {\n      try {\n        const key = await getOrCreateKey();\n        const instance = new SecureKV(INSTANCE_ID, key);\n        await instance.open();\n        kv = instance;\n        signingKey = utf8(key);\n      } catch (err) {\n        kv = null;\n        signingKey = null;\n        throw err;\n      } finally {\n        openPromise = null;\n      }\n    })();\n  }\n  return openPromise;\n}\n\nexport function closeAuditLog(): void {\n  kv = null;\n  signingKey = null;\n  openPromise = null;\n}`
+    );
+    src = src.replace(
+      `export function append(event: AttendanceEvent): StoredEvent {\n  const s = store();\n  const prevHash = s.getString(HEAD_KEY) ?? 'GENESIS';\n  const canonical = canonicalize(event, prevHash);\n  const hash = toHex(sha256(utf8(canonical)));\n  const sig = toHex(hmacSha256(sigKey(), utf8(canonical)));\n  const record: StoredEvent = { ...event, prevHash, hash, sig };\n\n  s.set(event.id, JSON.stringify(record));\n  const queue = readQueue(s);\n  queue.push(event.id);\n  s.set(INDEX_KEY, JSON.stringify(queue));\n  s.set(HEAD_KEY, hash);\n  return record;\n}\n\n/** Oldest-first batch of pending events for upload. */\nexport function pending(limit = 100): StoredEvent[] {\n  const s = store();\n  const ids = readQueue(s).slice(0, limit);\n  const out: StoredEvent[] = [];\n  for (const id of ids) {\n    const raw = s.getString(id);\n    if (raw) out.push(JSON.parse(raw) as StoredEvent);\n  }\n  return out;\n}`,
+      `export function append(event: AttendanceEvent): StoredEvent {\n  const s = store();\n  const queue = readQueue(s);\n  if (queue.includes(event.id)) {\n    const existingRaw = s.getString(event.id);\n    if (existingRaw) {\n      try {\n        return JSON.parse(existingRaw) as StoredEvent;\n      } catch {\n        // Fall through to re-record if existing entry was corrupted\n      }\n    }\n  }\n\n  const prevHash = s.getString(HEAD_KEY) ?? 'GENESIS';\n  const canonical = canonicalize(event, prevHash);\n  const hash = toHex(sha256(utf8(canonical)));\n  const sig = toHex(hmacSha256(sigKey(), utf8(canonical)));\n  const record: StoredEvent = { ...event, prevHash, hash, sig };\n\n  s.set(event.id, JSON.stringify(record));\n  if (!queue.includes(event.id)) {\n    queue.push(event.id);\n    s.set(INDEX_KEY, JSON.stringify(queue));\n  }\n  s.set(HEAD_KEY, hash);\n  return record;\n}\n\n/** Oldest-first batch of pending events for upload. */\nexport function pending(limit = 100): StoredEvent[] {\n  const s = store();\n  const ids = readQueue(s).slice(0, limit);\n  const out: StoredEvent[] = [];\n  for (const id of ids) {\n    const raw = s.getString(id);\n    if (raw) {\n      try {\n        out.push(JSON.parse(raw) as StoredEvent);\n      } catch {\n        // Skip corrupted event entry without crashing the app\n      }\n    }\n  }\n  return out;\n}`
+    );
+    src = src.replace(
+      `    return JSON.parse(raw) as string[];`,
+      `    const parsed = JSON.parse(raw);\n    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [];`
+    );
+    fs.writeFileSync(auditLogTsPath, src);
+  }
+}
+
+const faceAuthTsPath = path.join(packageRoot, 'src', 'faceAuth.ts');
+if (fs.existsSync(faceAuthTsPath)) {
+  let src = fs.readFileSync(faceAuthTsPath, 'utf8');
+  if (!src.includes('isAuditLogOpened')) {
+    src = src.replace(
+      `import {\n  append,\n  openAuditLog,\n  pendingCount,\n  type AttendanceEvent,\n} from './secure/auditLog';`,
+      `import {\n  append,\n  closeAuditLog,\n  isAuditLogOpened,\n  openAuditLog,\n  pendingCount,\n  type AttendanceEvent,\n} from './secure/auditLog';`
+    );
+    src = src.replace(
+      `function emitStatus(patch: Partial<SyncStatus>): void {\n  syncStatus = { ...syncStatus, ...patch, pendingCount: pendingCount() };\n  for (const cb of statusSubs) cb(syncStatus);\n}\n\nasync function init(config: FaceAuthConfig): Promise<void> {\n  // Guard against double-init: tear down cleanly before re-initialising.\n  if (isInitialized()) await dispose();\n  const resolved = setConfig(config);\n  deviceId = config.deviceId ?? 'unknown-device';\n  getAttestationToken = config.getAttestationToken;\n\n  // Hardware-backed key seeds both encrypted stores + the default cancelable key.\n  const dek = await getOrCreateKey();\n  cancelable = {\n    key: config.cancelableKey ?? dek,\n    outputDims: config.cancelableDims ?? 512,\n  };\n\n  await openTemplateStore();\n  await openAuditLog();\n\n  // Boot-time model integrity gate (high-assurance): if the host can read the\n  // bundled model bytes, verify every .tflite SHA-256 against the manifest and\n  // refuse to run on tamper. Prefer the server-signed manifest cached during a\n  // prior provision, falling back to the bundled one.\n  if (config.readModelBytes && (config.modelManifest || getCachedManifest())) {\n    const manifest = getCachedManifest() ?? config.modelManifest!;\n    const result = await verifyModels(manifest, config.readModelBytes);\n    if (!result.ok) {\n      throw new Error(\n        \`[offline-face-auth] model integrity check failed: \${result.failures.join(', ')}\`,\n      );\n    }\n  }\n\n  // Only start the net watcher when a sync URL is configured. In fully-offline\n  // (local-enrollment) mode there is nothing to sync to, so skip it entirely.\n  if (resolved.awsSyncUrl) {\n    watcher = startNetWatcher({\n      intervalMs: resolved.syncIntervalMs,\n      onReconnect: () => {\n        void syncNow();\n      },\n    });\n  }\n\n  emitStatus({ state: 'idle' });\n}`,
+      `function emitStatus(patch: Partial<SyncStatus>): void {\n  const count = isAuditLogOpened() ? pendingCount() : 0;\n  syncStatus = { ...syncStatus, ...patch, pendingCount: count };\n  for (const cb of statusSubs) cb(syncStatus);\n}\n\nasync function init(config: FaceAuthConfig): Promise<void> {\n  if (isInitialized()) await dispose();\n  deviceId = config.deviceId ?? 'unknown-device';\n  getAttestationToken = config.getAttestationToken;\n  try {\n    const dek = await getOrCreateKey();\n    cancelable = {\n      key: config.cancelableKey ?? dek,\n      outputDims: config.cancelableDims ?? 512,\n    };\n    await openTemplateStore();\n    await openAuditLog();\n    const resolved = setConfig(config);\n    if (config.readModelBytes && (config.modelManifest || getCachedManifest())) {\n      const manifest = getCachedManifest() ?? config.modelManifest!;\n      const result = await verifyModels(manifest, config.readModelBytes);\n      if (!result.ok) {\n        throw new Error(\`[offline-face-auth] model integrity check failed: \${result.failures.join(', ')}\`);\n      }\n    }\n    if (resolved.awsSyncUrl) {\n      watcher = startNetWatcher({\n        intervalMs: resolved.syncIntervalMs,\n        onReconnect: () => {\n          void syncNow();\n        },\n      });\n    }\n    emitStatus({ state: 'idle' });\n  } catch (err) {\n    await dispose();\n    throw err;\n  }\n}`
+    );
+    src = src.replace(
+      `async function dispose(): Promise<void> {\n  watcher?.stop();\n  watcher = null;\n  cancelable = null;\n  statusSubs.clear();\n  clearConfig();\n}`,
+      `async function dispose(): Promise<void> {\n  watcher?.stop();\n  watcher = null;\n  cancelable = null;\n  statusSubs.clear();\n  closeAuditLog();\n  clearConfig();\n}`
+    );
+    fs.writeFileSync(faceAuthTsPath, src);
+  }
+}
+
+const useFaceAuthTsPath = path.join(packageRoot, 'src', 'useFaceAuth.ts');
+if (fs.existsSync(useFaceAuthTsPath)) {
+  let src = fs.readFileSync(useFaceAuthTsPath, 'utf8');
+  if (!src.includes('audit_log_unavailable')) {
+    src = src.replace(
+      `        if (args.mode !== 'enroll') FaceAuth.recordAttendance(tick.result);\n        args.onResult?.(tick.result);`,
+      `        if (args.mode !== 'enroll') {\n          try {\n            FaceAuth.recordAttendance(tick.result);\n          } catch (auditErr) {\n            const reason = auditErr instanceof Error ? auditErr.message : 'audit_log_unavailable';\n            args.onResult?.({\n              ...tick.result,\n              ok: false,\n              failureReason: reason,\n            });\n            return;\n          }\n        }\n        args.onResult?.(tick.result);`
+    );
+    fs.writeFileSync(useFaceAuthTsPath, src);
+  }
+}
+
+// ─── 13. Support AsyncStorage v3 getMany() in SecureKV.open() (multiGet was removed in v3) ─
+const secureKvTsPath = path.join(packageRoot, 'src', 'secure', 'secureKv.ts');
+if (fs.existsSync(secureKvTsPath)) {
+  let src = fs.readFileSync(secureKvTsPath, 'utf8');
+  if (!src.includes('storageAny.getMany')) {
+    src = src.replace(
+      `    // multiGet returns [key, value][] (AsyncStorage has no \`getMany\`).\n    // eslint-disable-next-line @typescript-eslint/no-explicit-any\n    const pairs = await (AsyncStorage as any).multiGet(mine) as [string, string | null][];`,
+      `    const storageAny = AsyncStorage as any;\n    let pairs: [string, string | null][];\n    if (typeof storageAny.getMany === 'function') {\n      const record = (await storageAny.getMany(mine)) as Record<string, string | null>;\n      pairs = Object.entries(record || {});\n    } else if (typeof storageAny.multiGet === 'function') {\n      pairs = (await storageAny.multiGet(mine)) as [string, string | null][];\n    } else {\n      pairs = await Promise.all(\n        mine.map(async (k) => [k, await AsyncStorage.getItem(k)] as [string, string | null])\n      );\n    }`
+    );
+    fs.writeFileSync(secureKvTsPath, src);
+  }
+}

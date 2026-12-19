@@ -248,7 +248,7 @@ describe('ProfileScreen UI Improvement', () => {
   });
 
   it('renders prominent red-accented Sign Out card with confirmation alert', async () => {
-    const alertSpy = jest.spyOn(Alert, 'alert');
+    jest.spyOn(Alert, 'alert');
     let renderer: any;
     await ReactTestRenderer.act(async () => {
       renderer = ReactTestRenderer.create(

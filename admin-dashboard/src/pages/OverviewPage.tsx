@@ -15,7 +15,15 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { ApiService } from '../services/api';
-import { StatCard, Badge, Button, Card } from '../components/common';
+import {
+  DateFilterState,
+  getISTDateString,
+  getISTQuickPresetRange,
+  matchesDateFilter,
+  resolveActiveDatePreset,
+} from '../utils/dateUtils';
+import { StatCard, Badge, Button, Card, RefreshButton, DateFilterBar } from '../components/common';
+import { useToast } from '../context/ToastContext';
 import { NavTab } from '../layouts/DashboardLayout';
 import {
   User,
@@ -30,33 +38,59 @@ interface OverviewPageProps {
 }
 
 export const OverviewPage: React.FC<OverviewPageProps> = ({ onNavigate }) => {
-  const [loading, setLoading] = useState(true);
-  const [users, setUsers] = useState<User[]>([]);
-  const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
-  const [leads, setLeads] = useState<CustomerLead[]>([]);
-  const [sales, setSales] = useState<SecondHandSale[]>([]);
-  const [purchases, setPurchases] = useState<SecondHandPurchase[]>([]);
-  const [period, setPeriod] = useState<'today' | 'month' | 'all'>('month');
+  const { showSuccess, showError } = useToast();
+  const cachedUsers = ApiService.getStaleCache<User[]>('users');
+  const cachedAttendance = ApiService.getStaleCache<AttendanceRecord[]>('attendance_100');
+  const cachedLeads = ApiService.getStaleCache<CustomerLead[]>('leads');
+  const cachedSales = ApiService.getStaleCache<SecondHandSale[]>('sales');
+  const cachedPurchases = ApiService.getStaleCache<SecondHandPurchase[]>('purchases');
+  const hasCachedOverview = Boolean(
+    cachedUsers && cachedAttendance && cachedLeads && cachedSales && cachedPurchases
+  );
 
-  const loadAllData = async () => {
-    setLoading(true);
+  const [loading, setLoading] = useState(!hasCachedOverview);
+  const [refreshing, setRefreshing] = useState(false);
+  const [users, setUsers] = useState<User[]>(() => cachedUsers ?? []);
+  const [attendance, setAttendance] = useState<AttendanceRecord[]>(() => cachedAttendance ?? []);
+  const [leads, setLeads] = useState<CustomerLead[]>(() => cachedLeads ?? []);
+  const [sales, setSales] = useState<SecondHandSale[]>(() => cachedSales ?? []);
+  const [purchases, setPurchases] = useState<SecondHandPurchase[]>(() => cachedPurchases ?? []);
+  const [periodFilter, setPeriodFilter] = useState<DateFilterState>(() =>
+    getISTQuickPresetRange('month')
+  );
+
+  const loadAllData = async (isManual = false) => {
+    if (isManual && refreshing) return;
+    if (isManual) {
+      setRefreshing(true);
+    } else if (!hasCachedOverview) {
+      setLoading(true);
+    }
+
     try {
       const [u, a, l, s, p] = await Promise.all([
-        ApiService.getUsers().catch(() => []),
-        ApiService.getAttendanceRecords(100).catch(() => []),
-        ApiService.getLeads().catch(() => []),
-        ApiService.getSecondHandSales().catch(() => []),
-        ApiService.getSecondHandPurchases().catch(() => []),
+        ApiService.getUsers(isManual),
+        ApiService.getAttendanceRecords(100, isManual),
+        ApiService.getLeads(isManual),
+        ApiService.getSecondHandSales(isManual),
+        ApiService.getSecondHandPurchases(isManual),
       ]);
       setUsers(u);
       setAttendance(a);
       setLeads(l);
       setSales(s);
       setPurchases(p);
+      if (isManual) {
+        showSuccess('Dashboard data refreshed successfully.');
+      }
     } catch (err) {
       console.warn('Overview load error:', err);
+      if (isManual) {
+        showError(err, "We couldn't refresh the dashboard data. Please try again.");
+      }
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
   };
 
@@ -106,12 +140,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ onNavigate }) => {
     };
   }, []);
 
-  const now = new Date();
-  const year = now.getFullYear();
-  const month = String(now.getMonth() + 1).padStart(2, '0');
-  const day = String(now.getDate()).padStart(2, '0');
-  const todayStr = `${year}-${month}-${day}`;
-  const currentMonthStr = `${year}-${month}`;
+  const todayStr = getISTDateString();
 
   const activeStaff = users.filter(u => u.isActive !== false && u.role === 'staff');
   const pendingStaffApprovals = users.filter(
@@ -119,25 +148,34 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ onNavigate }) => {
   );
   const todayAttendance = attendance.filter(a => a.date === todayStr);
   const presentToday = todayAttendance.filter(a => a.status === 'present' || a.status === 'late');
-  const lateToday = todayAttendance.filter(a => a.isLate);
   const absentTodayCount = Math.max(0, activeStaff.length - presentToday.length);
 
-  // Period-filtered sales
-  const filteredSales =
-    period === 'today'
-      ? sales.filter(s => s.saleDate === todayStr)
-      : period === 'month'
-      ? sales.filter(s => s.saleDate && s.saleDate.startsWith(currentMonthStr))
-      : sales;
+  // Period-filtered datasets (consistent IST window across Sales, Leads, and Attendance)
+  const filteredSales = sales.filter(s => matchesDateFilter(s.saleDate, periodFilter));
+  const filteredLeads = leads.filter(l => matchesDateFilter(l.createdAt, periodFilter));
+  const filteredAttendance = attendance.filter(a => matchesDateFilter(a.date, periodFilter));
+  const presentInPeriod = filteredAttendance.filter(a => a.status === 'present' || a.status === 'late' || a.status === 'half_day');
+  const lateInPeriod = filteredAttendance.filter(a => a.isLate);
 
-  const periodLabel = period === 'today' ? 'Today' : period === 'month' ? 'This Month' : 'All Time';
+  const activePeriodPreset = resolveActiveDatePreset(periodFilter, ['today', 'week', 'month', 'all']);
+  const periodLabel =
+    activePeriodPreset === 'all'
+      ? 'All Time'
+      : activePeriodPreset === 'today'
+      ? 'Today'
+      : activePeriodPreset === 'week'
+      ? 'This Week'
+      : activePeriodPreset === 'month'
+      ? 'This Month'
+      : `${periodFilter.startDate || ''} to ${periodFilter.endDate || ''}`;
+
   const filteredSalesRevenue = filteredSales.reduce((acc, s) => acc + (s.sellingAmount || 0), 0);
   const filteredGrossProfit = filteredSales.reduce((acc, s) => acc + (s.profitAmount || 0), 0);
 
-  const pendingFollowups = leads.filter(l => l.status === 'follow_up');
-  const convertedLeads = leads.filter(l => l.status === 'purchased');
-  const openLeads = leads.filter(l => l.status === 'new' || l.status === 'follow_up' || l.status === 'interested');
-  const leadConversionRate = leads.length > 0 ? Math.round((convertedLeads.length / leads.length) * 100) : 0;
+  const pendingFollowups = filteredLeads.filter(l => l.status === 'follow_up');
+  const convertedLeads = filteredLeads.filter(l => l.status === 'purchased');
+  const openLeads = filteredLeads.filter(l => l.status === 'new' || l.status === 'follow_up' || l.status === 'interested');
+  const leadConversionRate = filteredLeads.length > 0 ? Math.round((convertedLeads.length / filteredLeads.length) * 100) : 0;
 
   const inStockPhones = purchases.filter(p => p.status === 'in_stock').length;
 
@@ -183,37 +221,28 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ onNavigate }) => {
           >
             Leads
           </Button>
-          <Button
+          <RefreshButton
             variant="secondary"
             size="sm"
-            icon={RefreshCw}
-            onClick={loadAllData}
-            loading={loading}
+            refreshing={refreshing}
+            onRefresh={() => loadAllData(true)}
             title="Refresh All Data"
           />
         </div>
       </div>
 
       {/* Scope Filter Bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 bg-white dark:bg-[#0F192C] px-4 py-2.5 rounded-2xl border border-slate-200/80 dark:border-[#24344D] shadow-sm">
-        <span className="text-xs font-bold text-slate-700 dark:text-[#E8EEF8]">
-          Performance Window:
-        </span>
-        <div className="flex items-center gap-1 bg-slate-100 dark:bg-[#0D1729] p-1 rounded-xl border border-transparent dark:border-[#24344D] self-start sm:self-auto">
-          {(['today', 'month', 'all'] as const).map(p => (
-            <button
-              key={p}
-              onClick={() => setPeriod(p)}
-              className={`px-3 py-1 text-xs font-semibold rounded-lg transition-all ${
-                period === p
-                  ? 'bg-white dark:bg-[#194D9C] text-brand-600 dark:text-white shadow-sm'
-                  : 'text-slate-500 hover:text-slate-900 dark:text-[#94A3B8] dark:hover:text-[#E8EEF8]'
-              }`}
-            >
-              {p === 'today' ? 'Today' : p === 'month' ? 'This Month' : 'All Time'}
-            </button>
-          ))}
-        </div>
+      <div className="bg-white dark:bg-[#0F192C] px-4 py-3 rounded-2xl border border-slate-200/80 dark:border-[#24344D] shadow-sm">
+        <DateFilterBar
+          label="Performance Window"
+          value={periodFilter}
+          onChange={setPeriodFilter}
+          presets={['today', 'week', 'month', 'all']}
+          allowCustomRange
+          showReset={false}
+          compact
+          allDatesHint="Showing all-time business metrics"
+        />
       </div>
 
       {/* KPI Metrics Grid */}
@@ -227,16 +256,24 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ onNavigate }) => {
           onClick={() => onNavigate('staff')}
         />
         <StatCard
-          title="Today's Attendance"
-          value={`${presentToday.length} / ${activeStaff.length || 1}`}
-          subtitle={`${lateToday.length} late • ${absentTodayCount} absent`}
+          title={activePeriodPreset === 'today' ? "Today's Attendance" : `Period Attendance (${periodLabel})`}
+          value={
+            activePeriodPreset === 'today'
+              ? `${presentToday.length} / ${activeStaff.length || 1}`
+              : `${presentInPeriod.length}`
+          }
+          subtitle={
+            activePeriodPreset === 'today'
+              ? `${lateInPeriod.length} late • ${absentTodayCount} absent`
+              : `${lateInPeriod.length} late • ${filteredAttendance.length} logs`
+          }
           icon={CalendarCheck}
           color="green"
           onClick={() => onNavigate('attendance')}
         />
         <StatCard
-          title="Leads Pipeline"
-          value={leads.length}
+          title={`Leads Pipeline (${periodLabel})`}
+          value={filteredLeads.length}
           subtitle={`${openLeads.length} active • ${pendingFollowups.length} follow-ups`}
           icon={UserCheck}
           color="amber"
@@ -244,7 +281,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ onNavigate }) => {
           onClick={() => onNavigate('leads')}
         />
         <StatCard
-          title="Gross Profit"
+          title={`Gross Profit (${periodLabel})`}
           value={`₹${filteredGrossProfit.toLocaleString('en-IN')}`}
           subtitle={`₹${filteredSalesRevenue.toLocaleString('en-IN')} revenue (${filteredSales.length} sales)`}
           icon={TrendingUp}
@@ -257,7 +294,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ onNavigate }) => {
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Lead Funnel Breakdown */}
         <Card
-          title="Lead Funnel Distribution"
+          title={`Lead Funnel (${periodLabel})`}
           actions={
             <Button
               variant="ghost"
@@ -273,13 +310,13 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ onNavigate }) => {
         >
           <div className="space-y-3.5">
             {[
-              { label: 'New Inquiries', count: leads.filter(l => l.status === 'new').length, color: 'bg-brand-500' },
+              { label: 'New Inquiries', count: filteredLeads.filter(l => l.status === 'new').length, color: 'bg-brand-500' },
               { label: 'Follow-ups Required', count: pendingFollowups.length, color: 'bg-amber-500' },
-              { label: 'High Interest', count: leads.filter(l => l.status === 'interested').length, color: 'bg-purple-500' },
+              { label: 'High Interest', count: filteredLeads.filter(l => l.status === 'interested').length, color: 'bg-purple-500' },
               { label: 'Purchased / Converted', count: convertedLeads.length, color: 'bg-emerald-500' },
-              { label: 'Lost', count: leads.filter(l => l.status === 'lost').length, color: 'bg-slate-400' },
+              { label: 'Lost', count: filteredLeads.filter(l => l.status === 'lost').length, color: 'bg-slate-400' },
             ].map(item => {
-              const pct = leads.length > 0 ? Math.round((item.count / leads.length) * 100) : 0;
+              const pct = filteredLeads.length > 0 ? Math.round((item.count / filteredLeads.length) * 100) : 0;
               return (
                 <div key={item.label} className="space-y-1">
                   <div className="flex justify-between text-xs font-medium text-slate-600 dark:text-slate-400">
@@ -328,10 +365,10 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ onNavigate }) => {
             </div>
             <div className="p-3.5 bg-slate-50 dark:bg-[#17243A] rounded-xl border border-slate-100 dark:border-[#24344D]">
               <span className="text-[11px] font-semibold text-slate-500 dark:text-[#94A3B8]">
-                Completed Sales
+                Completed Sales ({periodLabel})
               </span>
               <p className="text-2xl font-extrabold text-emerald-600 dark:text-emerald-400 mt-1">
-                {sales.length}
+                {filteredSales.length}
               </p>
               <span className="text-[10px] text-slate-400 dark:text-[#71839D]">Units delivered</span>
             </div>

@@ -3,6 +3,7 @@ import {
   removePersonnel as nativeRemovePersonnel,
   loadAll as nativeLoadAll,
 } from 'react-native-offline-face-auth/src/secure/templateStore';
+import { isAuditLogOpened, openAuditLog } from 'react-native-offline-face-auth/src/secure/auditLog';
 import { collection, getDocs, query, where } from 'firebase/firestore';
 
 let initialization: Promise<boolean> | null = null;
@@ -10,23 +11,28 @@ let isInitialized = false;
 
 /** Initialize the encrypted, local-only face template store once per app run. */
 export async function initializeOnDeviceFaceAuth(): Promise<boolean> {
-  if (isInitialized) return true;
+  if (isInitialized && isAuditLogOpened()) return true;
   try {
     if (FaceAuth && typeof FaceAuth.isInitialized === 'function' && FaceAuth.isInitialized()) {
-      isInitialized = true;
-      return true;
+      if (!isAuditLogOpened()) {
+        await openAuditLog();
+      }
+      isInitialized = isAuditLogOpened();
+      if (isInitialized) return true;
     }
-  } catch {
-    // Ignore native module check error
+  } catch (checkErr) {
+    console.warn('[FaceAuth] Pre-check audit log open failed:', checkErr);
   }
 
   if (!initialization) {
     initialization = (async () => {
+      let stage = 'sdk_check';
       try {
         if (!FaceAuth || typeof FaceAuth.init !== 'function') {
           console.warn('[FaceAuth] Native FaceAuth module is not present.');
           return false;
         }
+        stage = 'face_auth_init';
         await FaceAuth.init({
           deviceId: 'parth-mobile-care-device',
           debug: false,
@@ -45,11 +51,23 @@ export async function initializeOnDeviceFaceAuth(): Promise<boolean> {
             minSharpness: 40,
           },
         });
-        isInitialized = true;
-        return true;
-      } catch (error) {
-        console.warn('[FaceAuth] FaceAuth initialization note (running in resilient dev mode):', error);
+        stage = 'audit_log_verify';
+        if (!isAuditLogOpened()) {
+          await openAuditLog();
+        }
+        isInitialized = isAuditLogOpened();
+        return isInitialized;
+      } catch (error: any) {
+        console.warn('[FaceAuth] FaceAuth initialization failed:', {
+          stage,
+          message: error?.message || String(error),
+        });
+        isInitialized = false;
         return false;
+      } finally {
+        if (!isInitialized) {
+          initialization = null;
+        }
       }
     })();
   }
@@ -57,9 +75,9 @@ export async function initializeOnDeviceFaceAuth(): Promise<boolean> {
 }
 
 export function isFaceAuthReady(): boolean {
-  if (isInitialized) return true;
   try {
-    return Boolean(FaceAuth && typeof FaceAuth.isInitialized === 'function' && FaceAuth.isInitialized());
+    const sdkReady = Boolean(FaceAuth && typeof FaceAuth.isInitialized === 'function' && FaceAuth.isInitialized());
+    return (isInitialized || sdkReady) && isAuditLogOpened();
   } catch {
     return false;
   }

@@ -40,10 +40,6 @@ describe('ANNOUNCEMENTS & ALERTS SECURITY RULES ACCEPTANCE TESTS', () => {
     return Boolean(auth?.uid);
   }
 
-  function userDocExists(auth: AuthContext | null): boolean {
-    return Boolean(auth?.uid && mockUsers[auth.uid]);
-  }
-
   function getUserData(auth: AuthContext | null): UserDoc | null {
     return auth?.uid ? mockUsers[auth.uid] || null : null;
   }
