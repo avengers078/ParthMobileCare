@@ -202,4 +202,13 @@ describe('Notification Banner, Sound & Deduplication', () => {
     expect(replay).toBe(false);
     expect(playSoundMock).not.toHaveBeenCalled();
   });
+
+  it('checks permission status without prompting and routes whatsapp_failure to LeadsTab', async () => {
+    const perm = await NotificationService.getPermissionStatus();
+    expect(perm).toEqual({ granted: true });
+    expect(NotificationService.resolveNotificationRoute({ type: 'whatsapp_failure' })).toEqual({
+      screen: 'MainTabs',
+      params: { screen: 'LeadsTab' },
+    });
+  });
 });

@@ -415,4 +415,37 @@ export class CloudinaryService {
       quality: 'auto',
     });
   }
+
+  /**
+   * Resolves a short-lived signed delivery URL for an Admin-only authenticated attendance photo
+   * stored as `cloudinary_auth:<public_id>`. Requires VITE_CLOUDINARY_SIGNER_URL.
+   */
+  static async getSignedAttendancePhotoUrl(
+    storageRef: string,
+    adminIdToken: string
+  ): Promise<string> {
+    if (!storageRef || !storageRef.startsWith('cloudinary_auth:') || !adminIdToken) {
+      return '';
+    }
+    const signerBase =
+      (typeof import.meta !== 'undefined' && import.meta.env?.VITE_CLOUDINARY_SIGNER_URL) || '';
+    if (!signerBase.trim()) {
+      return '';
+    }
+    const publicId = storageRef.slice('cloudinary_auth:'.length);
+    try {
+      const res = await fetch(`${signerBase.replace(/\/+$/, '')}/sign-attendance-read`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminIdToken}`,
+        },
+        body: JSON.stringify({ publicId }),
+      });
+      const data = await res.json().catch(() => ({}));
+      return res.ok && typeof data?.signedUrl === 'string' ? data.signedUrl : '';
+    } catch {
+      return '';
+    }
+  }
 }

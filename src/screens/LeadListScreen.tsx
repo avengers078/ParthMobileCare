@@ -29,10 +29,11 @@ import {
   EmptyState,
   AppIcon,
   MultiDeviceInspectionCapture,
+  CalendarDatePickerField,
 } from '../components';
 import { CustomerLead, LeadStatus } from '../types';
 import { StorageService } from '../services/storageService';
-import { LeadService } from '../services/leadService';
+import { LeadService, isPendingFollowUpLead } from '../services/leadService';
 import { CloudinaryService } from '../services/cloudinaryService';
 import { FirestoreSyncService, FIRESTORE_COLLECTIONS } from '../services/firestoreSync';
 import {
@@ -40,6 +41,7 @@ import {
   formatDate,
   toDisplayDate,
   toStorageDate,
+  getTodayDateString,
   getTodayDisplayDate,
   formatTime,
 } from '../utils/format';
@@ -93,7 +95,56 @@ const getStatusVariant = (s: LeadStatus): 'primary' | 'warning' | 'info' | 'succ
   }
 };
 
-export const LeadListScreen: React.FC = () => {
+export type LeadsInitialFilter = 'all' | 'pending_followups' | 'converted';
+
+export function resolveLeadsInitialFilter(initialFilter?: unknown): string {
+  if (initialFilter === 'pending_followups') return 'Pending_FollowUps';
+  if (initialFilter === 'converted' || initialFilter === 'purchased') return 'Purchased';
+  if (initialFilter === 'new') return 'New';
+  if (initialFilter === 'follow_up') return 'Follow_Up';
+  if (initialFilter === 'interested') return 'Interested';
+  if (initialFilter === 'lost') return 'Lost';
+  return 'All';
+}
+
+export function filterLeadsForView(
+  leads: CustomerLead[],
+  filterStatus: string,
+  searchQuery: string = '',
+  todayStr: string = getTodayDateString()
+): CustomerLead[] {
+  const isAll = filterStatus === 'All';
+  const isPendingFollowUps = filterStatus === 'Pending_FollowUps';
+  const targetStatus = filterStatus.toLowerCase();
+  const query = searchQuery.toLowerCase().trim();
+
+  return leads.filter(l => {
+    const matchesFilter = isAll
+      ? true
+      : isPendingFollowUps
+      ? isPendingFollowUpLead(l, todayStr)
+      : l.status === targetStatus;
+    if (!matchesFilter) return false;
+    if (!query) return true;
+    return (
+      l.name.toLowerCase().includes(query) ||
+      l.phone.includes(query) ||
+      l.interestedBrand.toLowerCase().includes(query) ||
+      l.interestedModel.toLowerCase().includes(query)
+    );
+  });
+}
+
+interface LeadListScreenProps {
+  route?: {
+    params?: {
+      initialFilter?: LeadsInitialFilter | string;
+      filterRequestId?: number;
+    };
+  };
+}
+
+export const LeadListScreen: React.FC<LeadListScreenProps> = ({ route }) => {
   const navigation = useNavigation<any>();
   const { currentUser } = useAuth();
   const { colors, isDark } = useTheme();
@@ -103,8 +154,40 @@ export const LeadListScreen: React.FC = () => {
   const fabBottom = SPACING.lg;
 
   const [leads, setLeads] = useState<CustomerLead[]>([]);
-  const [filterStatus, setFilterStatus] = useState<string>('All');
+  const [filterStatus, setFilterStatus] = useState<string>(() =>
+    resolveLeadsInitialFilter(route?.params?.initialFilter)
+  );
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const filterScrollRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
+  const chipLayoutsRef = useRef<Record<string, { x: number; width: number }>>({});
+
+  const scrollToFilterChip = useCallback((status: string, animated: boolean = true) => {
+    const layout = chipLayoutsRef.current[status];
+    if (layout && typeof filterScrollRef.current?.scrollTo === 'function') {
+      filterScrollRef.current.scrollTo({
+        x: Math.max(0, layout.x - 12),
+        animated,
+      });
+    }
+  }, []);
+
+  useEffect(() => {
+    if (route?.params?.initialFilter !== undefined) {
+      setFilterStatus(resolveLeadsInitialFilter(route.params.initialFilter));
+    }
+  }, [route?.params?.initialFilter, route?.params?.filterRequestId]);
+
+  useEffect(() => {
+    scrollToFilterChip(filterStatus, true);
+  }, [filterStatus, scrollToFilterChip]);
+
+  useEffect(() => {
+    const unsubscribeTabPress = navigation?.addListener?.('tabPress', () => {
+      setFilterStatus('All');
+      navigation?.setParams?.({ initialFilter: 'all', filterRequestId: Date.now() });
+    });
+    return unsubscribeTabPress;
+  }, [navigation]);
   const [addModalVisible, setAddModalVisible] = useState(false);
   const [editModalVisible, setEditModalVisible] = useState(false);
   const [selectedLead, setSelectedLead] = useState<CustomerLead | null>(null);
@@ -431,27 +514,16 @@ export const LeadListScreen: React.FC = () => {
     setFollowUpTimeError('');
   };
 
-  const filteredLeads = useMemo(() => {
-    const isAll = filterStatus === 'All';
-    const targetStatus = filterStatus.toLowerCase();
-    const query = searchQuery.toLowerCase().trim();
-
-    return leads.filter(l => {
-      const matchesFilter = isAll || l.status === targetStatus;
-      if (!matchesFilter) return false;
-      if (!query) return true;
-      return (
-        l.name.toLowerCase().includes(query) ||
-        l.phone.includes(query) ||
-        l.interestedBrand.toLowerCase().includes(query) ||
-        l.interestedModel.toLowerCase().includes(query)
-      );
-    });
-  }, [leads, filterStatus, searchQuery]);
+  const filteredLeads = useMemo(
+    () => filterLeadsForView(leads, filterStatus, searchQuery),
+    [leads, filterStatus, searchQuery]
+  );
 
   const stageCounts = useMemo(() => {
+    const todayStr = getTodayDateString();
     const counts: Record<string, number> = {
       all: leads.length,
+      pending_followups: 0,
       new: 0,
       follow_up: 0,
       interested: 0,
@@ -459,9 +531,13 @@ export const LeadListScreen: React.FC = () => {
       lost: 0,
     };
     for (let i = 0; i < leads.length; i++) {
-      const st = leads[i].status;
+      const lead = leads[i];
+      const st = lead.status;
       if (counts[st] !== undefined) {
         counts[st]++;
+      }
+      if (isPendingFollowUpLead(lead, todayStr)) {
+        counts.pending_followups++;
       }
     }
     return counts;
@@ -644,22 +720,34 @@ export const LeadListScreen: React.FC = () => {
 
         {/* LeadIQ CRM Pill Filter Chips */}
         <ScrollView
+          ref={filterScrollRef}
           horizontal
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.filterScroll}
         >
-          {['All', 'New', 'Follow_Up', 'Interested', 'Purchased', 'Lost'].map(f => (
-            <FilterChip
+          {['All', 'Pending_FollowUps', 'Purchased', 'New', 'Follow_Up', 'Interested', 'Lost'].map(f => (
+            <View
               key={f}
-              label={f.replace('_', ' ')}
-              active={filterStatus === f}
-              onPress={() => setFilterStatus(f)}
-              count={
-                f === 'All'
-                  ? stageCounts.all
-                  : (stageCounts[f.toLowerCase()] || 0)
-              }
-            />
+              testID={`lead-filter-chip-${f}`}
+              onLayout={(e) => {
+                const { x, width } = e.nativeEvent.layout;
+                chipLayoutsRef.current[f] = { x, width };
+                if (filterStatus === f) {
+                  scrollToFilterChip(f, false);
+                }
+              }}
+            >
+              <FilterChip
+                label={f === 'Pending_FollowUps' ? 'Pending Follow-Ups' : f === 'Purchased' ? 'Converted' : f.replace('_', ' ')}
+                active={filterStatus === f}
+                onPress={() => setFilterStatus(f)}
+                count={
+                  f === 'All'
+                    ? stageCounts.all
+                    : (stageCounts[f.toLowerCase()] || 0)
+                }
+              />
+            </View>
           ))}
         </ScrollView>
       </View>
@@ -786,24 +874,15 @@ export const LeadListScreen: React.FC = () => {
           value={budget}
           onChangeText={setBudget}
         />
-        <Input
-          ref={followUpDateInputRef}
+        <CalendarDatePickerField
           label="Next Follow-up Date"
-          placeholder="DD-MM-YYYY (e.g. 09-10-2026)"
-          keyboardType="numeric"
-          maxLength={10}
           value={followUpDate}
-          onChangeText={(val) => {
-            setFollowUpDate(val);
-            if (!val.trim()) {
-              setFollowUpDateError('');
-            } else if (!/^\d{2}-\d{2}-\d{4}$/.test(val.trim())) {
-              setFollowUpDateError('Enter date in DD-MM-YYYY format (e.g. 09-10-2026).');
-            } else {
-              setFollowUpDateError('');
-            }
+          onChange={(iso) => {
+            setFollowUpDate(toDisplayDate(iso));
+            setFollowUpDateError('');
           }}
           error={followUpDateError}
+          testID="lead-add-followup-date-picker"
         />
 
         <Text style={[styles.formLabel, { color: colors.textSecondary }]}>
@@ -1147,23 +1226,15 @@ export const LeadListScreen: React.FC = () => {
           value={editBudget}
           onChangeText={setEditBudget}
         />
-        <Input
+        <CalendarDatePickerField
           label="Next Follow-up Date"
-          placeholder="DD-MM-YYYY (e.g. 09-10-2026)"
-          keyboardType="numeric"
-          maxLength={10}
           value={editFollowUpDate}
-          onChangeText={(val) => {
-            setEditFollowUpDate(val);
-            if (!val.trim()) {
-              setEditFollowUpDateError('');
-            } else if (!/^\d{2}-\d{2}-\d{4}$/.test(val.trim())) {
-              setEditFollowUpDateError('Enter date in DD-MM-YYYY format (e.g. 09-10-2026).');
-            } else {
-              setEditFollowUpDateError('');
-            }
+          onChange={(iso) => {
+            setEditFollowUpDate(toDisplayDate(iso));
+            setEditFollowUpDateError('');
           }}
           error={editFollowUpDateError}
+          testID="lead-edit-followup-date-picker"
         />
 
         <Text style={[styles.formLabel, { color: colors.textSecondary }]}>

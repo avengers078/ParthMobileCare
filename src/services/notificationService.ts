@@ -16,7 +16,7 @@ export type NotificationNavigationTarget =
   | { screen: 'MainTabs'; params: { screen: 'LeadsTab' } }
   | { screen: 'Attendance' }
   | { screen: 'BuySell' }
-  | { screen: 'Notifications' };
+  | { screen: 'Notifications'; params?: { notificationId?: string } };
 
 export type BannerListener = (notif: AppNotification) => void;
 
@@ -24,6 +24,25 @@ const ALERTED_IDS_STORAGE_PREFIX = '@pmc_alerted_notif_ids_';
 const MAX_PERSISTED_ALERT_IDS = 250;
 
 export class NotificationService {
+  /**
+   * Check whether Android 13+ notification permission is currently granted without prompting.
+   */
+  static async getPermissionStatus(): Promise<NotificationPermissionResult> {
+    if (Platform.OS !== 'android') {
+      return { granted: true };
+    }
+    try {
+      if (Platform.Version >= 33) {
+        const permission = 'android.permission.POST_NOTIFICATIONS' as any;
+        const hasPermission = await PermissionsAndroid.check(permission);
+        return { granted: hasPermission };
+      }
+      return { granted: true };
+    } catch {
+      return { granted: true };
+    }
+  }
+
   /**
    * Request Android 13+ (API 33+) runtime POST_NOTIFICATIONS permission
    */
@@ -269,14 +288,27 @@ export class NotificationService {
 
     this.ensureNotificationChannel().catch(() => {});
 
-    messagingInstance
-      .getToken()
-      .then((token: string) => {
-        if (!disposed && token) {
-          this.registerDeviceToken(userId, token).catch(() => {});
+    const registerCurrentToken = async (attempt = 0) => {
+      if (disposed) return;
+      try {
+        if (typeof messagingInstance.registerDeviceForRemoteMessages === 'function') {
+          await messagingInstance.registerDeviceForRemoteMessages().catch(() => {});
         }
-      })
-      .catch(() => {});
+        const token = await messagingInstance.getToken();
+        if (!disposed && token) {
+          const ok = await this.registerDeviceToken(userId, token);
+          if (!ok && attempt < 2 && !disposed) {
+            setTimeout(() => {
+              registerCurrentToken(attempt + 1).catch(() => {});
+            }, 3000 * (attempt + 1));
+          }
+        }
+      } catch {
+        // Ignore when messaging is unavailable
+      }
+    };
+
+    registerCurrentToken().catch(() => {});
 
     const unsubRefresh = messagingInstance.onTokenRefresh((newToken: string) => {
       if (!disposed && newToken) {
@@ -360,11 +392,12 @@ export class NotificationService {
    * Map a notification to its destination screen inside RootNavigator.
    */
   static resolveNotificationRoute(
-    notif: Pick<AppNotification, 'type'>
+    notif: Pick<AppNotification, 'type'> & { id?: string }
   ): NotificationNavigationTarget {
     switch (notif.type) {
       case 'follow_up':
       case 'lead':
+      case 'whatsapp_failure':
         return { screen: 'MainTabs', params: { screen: 'LeadsTab' } };
       case 'attendance':
         return { screen: 'Attendance' };
@@ -372,7 +405,9 @@ export class NotificationService {
       case 'sale':
         return { screen: 'BuySell' };
       default:
-        return { screen: 'Notifications' };
+        return notif.id
+          ? { screen: 'Notifications', params: { notificationId: notif.id } }
+          : { screen: 'Notifications' };
     }
   }
 

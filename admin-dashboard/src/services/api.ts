@@ -1,5 +1,6 @@
 import { extractDeviceInspectionPhotos } from '../utils/purchasePhotos';
 import { calculateSalesIncentive } from '../utils/payrollUtils';
+import { computeMonthlySalesPerformance, evaluateTargetIncentive } from '../utils/targetPerformance';
 import {
   buildStaffPublicPriceProjection,
   formatOptionalINR,
@@ -7,6 +8,7 @@ import {
 } from '../utils/priceCatalogExcel';
 import {
   collection,
+  collectionGroup,
   doc,
   getDoc,
   getDocs,
@@ -45,7 +47,11 @@ import {
   StaffInvitation,
   AdminAuditEntry,
   DeviceChangeRequest,
+  LeaveRequest,
+  AdminActivityModule,
+  AdminActivityNotification,
 } from '../types';
+import { normalizeActivityTimestamp } from '../utils/adminActivityUtils';
 
 interface CacheEntry<T> {
   data: T;
@@ -570,6 +576,10 @@ export class ApiService {
     await setDoc(doc(db, FIRESTORE_COLLECTIONS.LEADS, lead.id), payload, { merge: true });
     this.invalidateCache('leads');
 
+    if (lead.status === 'purchased' || lead.status === 'lost') {
+      await this.resolveAdminActivityNotifications([`act_lead_created_${lead.id}`], adminUser?.id);
+    }
+
     if (adminUser) {
       await this.logAdminAction({
         adminId: adminUser.id,
@@ -585,6 +595,8 @@ export class ApiService {
   static async deleteLead(leadId: string, adminUser?: { id: string; name: string }): Promise<void> {
     await deleteDoc(doc(db, FIRESTORE_COLLECTIONS.LEADS, leadId));
     this.invalidateCache('leads');
+
+    await this.resolveAdminActivityNotifications([`act_lead_created_${leadId}`], adminUser?.id);
 
     if (adminUser) {
       await this.logAdminAction({
@@ -990,11 +1002,218 @@ export class ApiService {
     } as SecondHandPurchase;
   }
 
+  private static async getSecondHandFinancialsMap(forceRefresh = false): Promise<{
+    purchases: Map<string, number>;
+    sales: Map<string, { purchaseAmount: number; profitAmount: number; marginPercent: number }>;
+    invalidPurchases: Set<string>;
+    invalidSales: Set<string>;
+  }> {
+    return this.cachedFetch('financial_sensitive', 30000, forceRefresh, async () => {
+      const purchases = new Map<string, number>();
+      const sales = new Map<string, { purchaseAmount: number; profitAmount: number; marginPercent: number }>();
+      const invalidPurchases = new Set<string>();
+      const invalidSales = new Set<string>();
+
+      const purchaseBuckets = new Map<string, { canonical?: Record<string, any>; others: Record<string, any>[] }>();
+      const saleBuckets = new Map<string, { canonical?: Record<string, any>; others: Record<string, any>[] }>();
+
+      try {
+        if (typeof collectionGroup !== 'function') {
+          return { purchases, sales, invalidPurchases, invalidSales };
+        }
+        const snap = await getDocs(collectionGroup(db, 'financial_sensitive'));
+        snap.forEach((docSnap) => {
+          const data = docSnap.data() || {};
+          const docId = docSnap.id;
+          const parentDocId = docSnap.ref?.parent?.parent?.id;
+          const parentColId = docSnap.ref?.parent?.parent?.parent?.id;
+          const purchaseId = typeof data.purchaseId === 'string' && data.purchaseId
+            ? data.purchaseId
+            : parentColId === FIRESTORE_COLLECTIONS.SECOND_HAND_PURCHASES
+            ? parentDocId
+            : undefined;
+          const saleId = typeof data.saleId === 'string' && data.saleId
+            ? data.saleId
+            : parentColId === FIRESTORE_COLLECTIONS.SECOND_HAND_SALES
+            ? parentDocId
+            : undefined;
+
+          if (purchaseId) {
+            const bucket = purchaseBuckets.get(purchaseId) || { others: [] };
+            if (docId === 'record') bucket.canonical = data;
+            else bucket.others.push(data);
+            purchaseBuckets.set(purchaseId, bucket);
+          }
+          if (saleId) {
+            const bucket = saleBuckets.get(saleId) || { others: [] };
+            if (docId === 'record') bucket.canonical = data;
+            else bucket.others.push(data);
+            saleBuckets.set(saleId, bucket);
+          }
+        });
+
+        for (const [purchaseId, bucket] of purchaseBuckets.entries()) {
+          if (bucket.canonical) {
+            const amt = bucket.canonical.purchaseAmount;
+            if (typeof amt === 'number' && Number.isFinite(amt) && amt >= 0) {
+              purchases.set(purchaseId, amt);
+            } else {
+              invalidPurchases.add(purchaseId);
+            }
+          } else if (bucket.others.length === 1) {
+            const amt = bucket.others[0].purchaseAmount;
+            if (typeof amt === 'number' && Number.isFinite(amt) && amt >= 0) {
+              purchases.set(purchaseId, amt);
+            } else {
+              invalidPurchases.add(purchaseId);
+            }
+          } else if (bucket.others.length > 1) {
+            invalidPurchases.add(purchaseId);
+          }
+        }
+
+        for (const [saleId, bucket] of saleBuckets.entries()) {
+          const chosen = bucket.canonical
+            ? bucket.canonical
+            : bucket.others.length === 1
+            ? bucket.others[0]
+            : null;
+          if (!chosen) {
+            if (bucket.others.length > 1) invalidSales.add(saleId);
+            continue;
+          }
+          const pa = chosen.purchaseAmount;
+          const pr = chosen.profitAmount;
+          const mp = chosen.marginPercent;
+          if (
+            typeof pa === 'number' &&
+            Number.isFinite(pa) &&
+            pa >= 0 &&
+            typeof pr === 'number' &&
+            Number.isFinite(pr)
+          ) {
+            sales.set(saleId, {
+              purchaseAmount: pa,
+              profitAmount: pr,
+              marginPercent: typeof mp === 'number' && Number.isFinite(mp) ? mp : 0,
+            });
+          } else {
+            invalidSales.add(saleId);
+          }
+        }
+      } catch (e) {
+        console.warn('[AdminApi] collectionGroup financial_sensitive fetch fallback:', e);
+      }
+      return { purchases, sales, invalidPurchases, invalidSales };
+    });
+  }
+
+  private static hydratePurchaseFinancials(
+    purchases: SecondHandPurchase[],
+    finMap: Map<string, number>
+  ): SecondHandPurchase[] {
+    return purchases.map((p) => {
+      if (typeof p.purchaseAmount === 'number' && Number.isFinite(p.purchaseAmount)) {
+        return p;
+      }
+      const hydratedAmount = finMap.get(p.id);
+      return typeof hydratedAmount === 'number' ? { ...p, purchaseAmount: hydratedAmount } : p;
+    });
+  }
+
+  private static hydrateSaleFinancials(
+    sales: SecondHandSale[],
+    finMap: {
+      purchases: Map<string, number>;
+      sales: Map<string, { purchaseAmount: number; profitAmount: number; marginPercent: number }>;
+      invalidPurchases?: Set<string>;
+      invalidSales?: Set<string>;
+    }
+  ): SecondHandSale[] {
+    return sales.map((s) => {
+      const hasLinkedPurchase = Boolean(s.purchaseRecordId && String(s.purchaseRecordId).trim());
+
+      if (hasLinkedPurchase) {
+        const purchaseId = String(s.purchaseRecordId).trim();
+        const isInvalidPurchase = finMap.invalidPurchases?.has(purchaseId);
+        const canonicalCost = finMap.purchases.get(purchaseId);
+
+        if (!isInvalidPurchase && typeof canonicalCost === 'number' && Number.isFinite(canonicalCost) && canonicalCost >= 0) {
+          const sellingAmount = Number(s.sellingAmount || 0);
+          const profitAmount = sellingAmount - canonicalCost;
+          const marginPercent =
+            canonicalCost > 0 ? Math.round((profitAmount / canonicalCost) * 1000) / 10 : 0;
+          return {
+            ...s,
+            purchaseAmount: canonicalCost,
+            profitAmount,
+            marginPercent,
+          };
+        }
+
+        // Linked sale with missing, malformed, duplicated, or ambiguous canonical purchase cost:
+        // NEVER fall back to Staff-submitted sale financial values.
+        return {
+          ...s,
+          purchaseAmount: undefined as unknown as number,
+          profitAmount: undefined as unknown as number,
+          marginPercent: undefined as unknown as number,
+        };
+      }
+
+      // Standalone sale (no purchaseRecordId): preserve valid legacy parent fields or hydrate from sale/financial_sensitive
+      if (
+        typeof s.purchaseAmount === 'number' &&
+        Number.isFinite(s.purchaseAmount) &&
+        typeof s.profitAmount === 'number' &&
+        Number.isFinite(s.profitAmount)
+      ) {
+        return s;
+      }
+      if (finMap.invalidSales?.has(s.id)) {
+        return {
+          ...s,
+          purchaseAmount: undefined as unknown as number,
+          profitAmount: undefined as unknown as number,
+          marginPercent: undefined as unknown as number,
+        };
+      }
+      const hydrated = finMap.sales.get(s.id);
+      if (!hydrated) return s;
+      return {
+        ...s,
+        purchaseAmount: hydrated.purchaseAmount,
+        profitAmount: hydrated.profitAmount,
+        marginPercent: hydrated.marginPercent,
+      };
+    });
+  }
+
   static async getSecondHandPurchases(forceRefresh = false, pageSize = 300): Promise<SecondHandPurchase[]> {
     return this.cachedFetch('purchases', 30000, forceRefresh, async () => {
       const baseQ = query(collection(db, FIRESTORE_COLLECTIONS.SECOND_HAND_PURCHASES), orderBy('purchaseDate', 'desc'));
-      return this.fetchAllPaginated(baseQ, pageSize, (id, data) => this.mapPurchaseListDoc(id, data));
+      const [purchases, finMap] = await Promise.all([
+        this.fetchAllPaginated(baseQ, pageSize, (id, data) => this.mapPurchaseListDoc(id, data)),
+        this.getSecondHandFinancialsMap(forceRefresh),
+      ]);
+      return this.hydratePurchaseFinancials(purchases, finMap.purchases);
     });
+  }
+
+  static async getSecondHandPurchaseFinancials(purchaseId: string, forceRefresh = false): Promise<{ purchaseAmount: number } | null> {
+    try {
+      return await this.cachedFetch(`purchase_fin_${purchaseId}`, 60000, forceRefresh, async () => {
+        const snap = await getDoc(doc(db, FIRESTORE_COLLECTIONS.SECOND_HAND_PURCHASES, purchaseId, 'financial_sensitive', 'record'));
+        if (snap.exists()) {
+          const data = snap.data();
+          return { purchaseAmount: Number(data.purchaseAmount || 0) };
+        }
+        return null;
+      });
+    } catch (e) {
+      console.warn('[AdminApi] Failed to fetch purchase financial_sensitive:', e);
+      return null;
+    }
   }
 
   static async getSecondHandPurchaseKyc(purchaseId: string, forceRefresh = false): Promise<SecondHandKycRecord | null> {
@@ -1057,6 +1276,7 @@ export class ApiService {
       aadhaarBackPublicId,
       billImageUri,
       digitalSignatureUri,
+      purchaseAmount,
       ...inventoryData
     } = purchase;
 
@@ -1066,7 +1286,22 @@ export class ApiService {
       _syncedAt: new Date().toISOString(),
     });
 
-    await setDoc(doc(db, FIRESTORE_COLLECTIONS.SECOND_HAND_PURCHASES, purchase.id), parentPayload, { merge: true });
+    const batch = writeBatch(db);
+    const parentRef = doc(db, FIRESTORE_COLLECTIONS.SECOND_HAND_PURCHASES, purchase.id);
+    batch.set(parentRef, parentPayload, { merge: true });
+
+    if (typeof purchaseAmount === 'number' && Number.isFinite(purchaseAmount)) {
+      const finDocRef = doc(db, FIRESTORE_COLLECTIONS.SECOND_HAND_PURCHASES, purchase.id, 'financial_sensitive', 'record');
+      batch.set(finDocRef, cleanPayload({
+        id: 'record',
+        purchaseId: purchase.id,
+        purchaseAmount,
+        recordedByStaffId: purchase.purchasedByStaffId || adminUser?.id || 'admin',
+        recordedByStaffName: purchase.purchasedByStaffName || adminUser?.name || 'Admin',
+        createdAt: new Date().toISOString(),
+        _syncedAt: new Date().toISOString(),
+      }), { merge: true });
+    }
 
     // Store sensitive KYC in isolated Admin-only subcollection
     if (customerName || aadhaarNumber || customerPhotoUri) {
@@ -1092,10 +1327,13 @@ export class ApiService {
         recordedByStaffId: purchase.purchasedByStaffId || adminUser?.id || 'admin',
         recordedByStaffName: purchase.purchasedByStaffName || adminUser?.name || 'Admin',
       });
-      await setDoc(kycDocRef, kycPayload, { merge: true });
+      batch.set(kycDocRef, kycPayload, { merge: true });
     }
 
+    await batch.commit();
+
     this.invalidateCache('purchases');
+    this.invalidateCache('financial_sensitive');
     this.invalidateCache(`purchase_kyc_${purchase.id}`);
 
     if (adminUser) {
@@ -1114,8 +1352,35 @@ export class ApiService {
   static async getSecondHandSales(forceRefresh = false, pageSize = 300): Promise<SecondHandSale[]> {
     return this.cachedFetch('sales', 30000, forceRefresh, async () => {
       const baseQ = query(collection(db, FIRESTORE_COLLECTIONS.SECOND_HAND_SALES), orderBy('saleDate', 'desc'));
-      return this.fetchAllPaginated(baseQ, pageSize, (id, data) => ({ ...data, id } as SecondHandSale));
+      const [sales, finMap] = await Promise.all([
+        this.fetchAllPaginated(baseQ, pageSize, (id, data) => ({ ...data, id } as SecondHandSale)),
+        this.getSecondHandFinancialsMap(forceRefresh),
+      ]);
+      return this.hydrateSaleFinancials(sales, finMap);
     });
+  }
+
+  static async getSecondHandSaleFinancials(
+    saleId: string,
+    forceRefresh = false
+  ): Promise<{ purchaseAmount: number; profitAmount: number; marginPercent: number } | null> {
+    try {
+      return await this.cachedFetch(`sale_fin_${saleId}`, 60000, forceRefresh, async () => {
+        const snap = await getDoc(doc(db, FIRESTORE_COLLECTIONS.SECOND_HAND_SALES, saleId, 'financial_sensitive', 'record'));
+        if (snap.exists()) {
+          const data = snap.data();
+          return {
+            purchaseAmount: Number(data.purchaseAmount || 0),
+            profitAmount: Number(data.profitAmount || 0),
+            marginPercent: Number(data.marginPercent || 0),
+          };
+        }
+        return null;
+      });
+    } catch (e) {
+      console.warn('[AdminApi] Failed to fetch sale financial_sensitive:', e);
+      return null;
+    }
   }
 
   static async getSecondHandSaleKyc(saleId: string, forceRefresh = false): Promise<SecondHandSaleKycRecord | null> {
@@ -1144,9 +1409,25 @@ export class ApiService {
     const q = query(collection(db, FIRESTORE_COLLECTIONS.SECOND_HAND_PURCHASES), orderBy('purchaseDate', 'desc'));
     return onSnapshot(q, (snap) => {
       try {
-        const purchases = snap.docs.map(d => this.mapPurchaseListDoc(d.id, d.data()));
+        const rawPurchases = snap.docs.map(d => this.mapPurchaseListDoc(d.id, d.data()));
+        const cachedFin = this.getStaleCache<{ purchases: Map<string, number> }>('financial_sensitive');
+        const purchases = cachedFin
+          ? this.hydratePurchaseFinancials(rawPurchases, cachedFin.purchases)
+          : rawPurchases;
         this.setCache('purchases', purchases, 30000);
         onUpdate(purchases);
+
+        const needsHydration = purchases.some((p) => typeof p.purchaseAmount !== 'number' || !Number.isFinite(p.purchaseAmount));
+        if (needsHydration && !cachedFin) {
+          this.getSecondHandFinancialsMap(true)
+            .then((finMap) => {
+              if (finMap.purchases.size === 0) return;
+              const hydrated = this.hydratePurchaseFinancials(rawPurchases, finMap.purchases);
+              this.setCache('purchases', hydrated, 30000);
+              onUpdate(hydrated);
+            })
+            .catch(() => {});
+        }
       } catch (err) {
         console.warn('[AdminApi] Error processing purchase snapshot:', err);
         onError?.(err);
@@ -1168,9 +1449,36 @@ export class ApiService {
     const q = query(collection(db, FIRESTORE_COLLECTIONS.SECOND_HAND_SALES), orderBy('saleDate', 'desc'));
     return onSnapshot(q, (snap) => {
       try {
-        const sales = snap.docs.map(d => ({ ...d.data(), id: d.id } as SecondHandSale));
+        const rawSales = snap.docs.map(d => ({ ...d.data(), id: d.id } as SecondHandSale));
+        const cachedFin = this.getStaleCache<{
+          purchases: Map<string, number>;
+          sales: Map<string, { purchaseAmount: number; profitAmount: number; marginPercent: number }>;
+          invalidPurchases?: Set<string>;
+          invalidSales?: Set<string>;
+        }>('financial_sensitive');
+        const sales = cachedFin
+          ? this.hydrateSaleFinancials(rawSales, cachedFin)
+          : rawSales;
         this.setCache('sales', sales, 30000);
         onUpdate(sales);
+
+        const needsHydration = sales.some(
+          (s) =>
+            Boolean(s.purchaseRecordId) ||
+            typeof s.purchaseAmount !== 'number' ||
+            !Number.isFinite(s.purchaseAmount) ||
+            typeof s.profitAmount !== 'number' ||
+            !Number.isFinite(s.profitAmount)
+        );
+        if (needsHydration && !cachedFin) {
+          this.getSecondHandFinancialsMap(true)
+            .then((finMap) => {
+              const hydrated = this.hydrateSaleFinancials(rawSales, finMap);
+              this.setCache('sales', hydrated, 30000);
+              onUpdate(hydrated);
+            })
+            .catch(() => {});
+        }
       } catch (err) {
         console.warn('[AdminApi] Error processing sale snapshot:', err);
         onError?.(err);
@@ -1189,6 +1497,9 @@ export class ApiService {
       aadhaarPhotoPublicId,
       buyerPhotoUri,
       alternatePhone,
+      purchaseAmount,
+      profitAmount,
+      marginPercent,
       ...saleInventory
     } = sale;
 
@@ -1206,11 +1517,25 @@ export class ApiService {
       const purchaseRef = doc(db, FIRESTORE_COLLECTIONS.SECOND_HAND_PURCHASES, sale.purchaseRecordId);
       batch.update(purchaseRef, {
         status: 'sold',
+        soldSaleId: sale.id,
         _syncedAt: new Date().toISOString(),
       });
     }
 
-    await batch.commit();
+    if (typeof purchaseAmount === 'number' || typeof profitAmount === 'number') {
+      const finDocRef = doc(db, FIRESTORE_COLLECTIONS.SECOND_HAND_SALES, sale.id, 'financial_sensitive', 'record');
+      batch.set(finDocRef, cleanPayload({
+        id: 'record',
+        saleId: sale.id,
+        purchaseAmount: Number(purchaseAmount || 0),
+        profitAmount: Number(profitAmount || 0),
+        marginPercent: Number(marginPercent || 0),
+        recordedByStaffId: sale.soldByStaffId || adminUser?.id || 'admin',
+        recordedByStaffName: sale.soldByStaffName || adminUser?.name || 'Admin',
+        createdAt: new Date().toISOString(),
+        _syncedAt: new Date().toISOString(),
+      }), { merge: true });
+    }
 
     if (aadhaarNumber || buyerPhotoUri || aadhaarPhotoUri) {
       const kycDocRef = doc(db, FIRESTORE_COLLECTIONS.SECOND_HAND_SALES, sale.id, 'kyc_sensitive', 'record');
@@ -1233,10 +1558,22 @@ export class ApiService {
         recordedByStaffId: sale.soldByStaffId || adminUser?.id || 'admin',
         recordedByStaffName: sale.soldByStaffName || adminUser?.name || 'Admin',
       });
-      await setDoc(kycDocRef, kycPayload, { merge: true });
+      batch.set(kycDocRef, kycPayload, { merge: true });
+    }
+
+    await batch.commit();
+
+    if (sale.purchaseRecordId) {
+      await this.resolveAdminActivityNotifications(
+        [`act_secondhand_purchase_created_${sale.purchaseRecordId}`],
+        adminUser?.id
+      );
     }
 
     this.invalidateCache('sales');
+    this.invalidateCache('purchases');
+    this.invalidateCache('financial_sensitive');
+    this.invalidateCache(`sale_kyc_${sale.id}`);
     this.invalidateCache(`sale_kyc_${sale.id}`);
     this.invalidateCache('purchases');
 
@@ -1288,11 +1625,20 @@ export class ApiService {
   static async saveSalesTarget(target: SalesTarget, adminUser?: { id: string; name: string }): Promise<void> {
     const nowIso = new Date().toISOString();
     const ruleType = target.incentiveRuleType || (target.incentivePercent > 0 ? 'percentage_of_sales' : 'unconfigured');
-    const calc = calculateSalesIncentive(target.achievedAmount, target.incentivePercent, ruleType);
+    const salesPerf = computeMonthlySalesPerformance({
+      sales: [{ id: '__agg__', sellingAmount: target.achievedAmount, soldByStaffId: target.staffId, saleDate: `${target.month}-01` }],
+      target,
+      staffId: target.staffId,
+      monthKey: target.month,
+    });
+    const evalIncentive =
+      target.incentiveThresholdPercent !== undefined
+        ? evaluateTargetIncentive({ target: { ...target, incentiveRuleType: ruleType }, salesPerformance: salesPerf })
+        : calculateSalesIncentive(target.achievedAmount, target.incentivePercent, ruleType);
     const payload = cleanPayload({
       ...target,
       incentiveRuleType: ruleType,
-      calculatedIncentive: calc.amount,
+      calculatedIncentive: evalIncentive.amount,
       updatedAt: nowIso,
       _syncedAt: nowIso,
     });
@@ -1300,7 +1646,20 @@ export class ApiService {
     const prevSnap = await getDoc(targetRef).catch(() => null);
     const prevData = prevSnap && prevSnap.exists() ? prevSnap.data() : null;
 
-    await setDoc(targetRef, payload, { merge: true });
+    try {
+      await setDoc(targetRef, payload, { merge: true });
+    } catch (err: any) {
+      // Backward compatibility if deployed Firestore rules do not yet whitelist incentiveThresholdPercent
+      if (
+        (err?.code === 'permission-denied' || /permission/i.test(String(err?.message || ''))) &&
+        'incentiveThresholdPercent' in payload
+      ) {
+        const { incentiveThresholdPercent: _omit, ...legacyPayload } = payload;
+        await setDoc(targetRef, legacyPayload, { merge: true });
+      } else {
+        throw err;
+      }
+    }
     this.invalidateCache('targets');
 
     if (adminUser) {
@@ -1310,7 +1669,7 @@ export class ApiService {
         actionType: 'sales_target_assigned',
         targetRecordId: target.id,
         targetRecordTitle: `${target.staffName} (${target.month})`,
-        details: `Assigned Target: ₹${target.targetAmount}, Incentive: ${target.incentivePercent}% (${calc.breakdown}) | Status: ${target.incentiveStatus || 'pending'}`,
+        details: `Assigned Target: ₹${target.targetAmount}, Incentive: ${target.incentivePercent}% (${evalIncentive.breakdown}) | Status: ${target.incentiveStatus || 'pending'}`,
         beforeValue: prevData ? { targetAmount: prevData.targetAmount, incentivePercent: prevData.incentivePercent, calculatedIncentive: prevData.calculatedIncentive, incentiveStatus: prevData.incentiveStatus } : undefined,
         afterValue: { targetAmount: payload.targetAmount, incentivePercent: payload.incentivePercent, calculatedIncentive: payload.calculatedIncentive, incentiveStatus: payload.incentiveStatus || 'pending' },
       });
@@ -1586,7 +1945,6 @@ export class ApiService {
       targetStaffIds?: string[];
       startDate?: string;
       expiryDate?: string;
-      deepLink?: string;
     },
     adminUser: { id: string; name: string }
   ): Promise<AppNotification> {
@@ -1633,7 +1991,6 @@ export class ApiService {
       targetStaffIds: targetStaffIds,
       startDate: announcement.startDate || todayLocal,
       expiryDate: announcement.expiryDate || '',
-      deepLink: announcement.deepLink?.trim().slice(0, 300) || '',
       authorName: adminUser.name,
       createdBy: adminUser.id,
       timestamp: nowIso,
@@ -2140,6 +2497,9 @@ export class ApiService {
     this.invalidateCache('users');
     this.invalidateCache('device_requests');
 
+    const eventType = isFaceRecovery ? 'face_recovery_requested' : 'device_change_requested';
+    await this.resolveAdminActivityNotifications([`act_${eventType}_${requestId}`], admin.id);
+
     // 3. Log audit entry
     await this.logAdminAction({
       adminId: admin.id,
@@ -2167,6 +2527,11 @@ export class ApiService {
     });
     this.invalidateCache('device_requests');
     this.invalidateCache('users');
+
+    await this.resolveAdminActivityNotifications(
+      [`act_device_change_requested_${requestId}`, `act_face_recovery_requested_${requestId}`],
+      admin.id
+    );
 
     await this.logAdminAction({
       adminId: admin.id,
@@ -2342,6 +2707,303 @@ export class ApiService {
       targetRecordTitle: `Staff Registration Rejected: ${userData.name || userId}`,
       details: `Admin rejected staff registration for ${userData.name} (${userData.email}). Reason: ${reason.trim()}`,
     });
+  }
+
+  // --- Leave Requests ---
+  static async getLeaveRequests(forceRefresh = false): Promise<LeaveRequest[]> {
+    return this.cachedFetch('leave_requests', 30000, forceRefresh, async () => {
+      const q = query(
+        collection(db, FIRESTORE_COLLECTIONS.LEAVE_REQUESTS),
+        orderBy('createdAt', 'desc')
+      );
+      const snap = await getDocs(q);
+      return snap.docs.map(d => ({ ...d.data(), id: d.id } as LeaveRequest));
+    });
+  }
+
+  static subscribeToLeaveRequests(
+    onData: (requests: LeaveRequest[]) => void,
+    onError?: (err: any) => void
+  ): () => void {
+    const q = query(
+      collection(db, FIRESTORE_COLLECTIONS.LEAVE_REQUESTS),
+      orderBy('createdAt', 'desc')
+    );
+    return onSnapshot(
+      q,
+      snap => {
+        const list = snap.docs.map(d => ({ ...d.data(), id: d.id } as LeaveRequest));
+        memoryCache.set('leave_requests', { data: list, timestamp: Date.now(), ttl: 30000 });
+        onData(list);
+      },
+      err => {
+        console.error('Leave requests subscription error:', err);
+        onError?.(err);
+      }
+    );
+  }
+
+  static async reviewLeaveRequest(
+    requestId: string,
+    decision: 'approved' | 'rejected',
+    admin: { id: string; name: string },
+    rejectionReason?: string
+  ): Promise<LeaveRequest> {
+    if (!requestId) throw new Error('Leave request ID is required.');
+    if (decision !== 'approved' && decision !== 'rejected') {
+      throw new Error('Invalid leave decision.');
+    }
+
+    const reqRef = doc(db, FIRESTORE_COLLECTIONS.LEAVE_REQUESTS, requestId);
+    const actRef = doc(db, this.getAdminActivityCollectionName(), `act_leave_submitted_${requestId}`);
+    const nowIso = new Date().toISOString();
+    const trimmedReason = (rejectionReason || '').trim();
+
+    const updated = await runTransaction(db, async tx => {
+      const snap = await tx.get(reqRef);
+      const actSnap = await tx.get(actRef);
+      if (!snap.exists()) {
+        throw new Error('Leave request not found.');
+      }
+      const existing = { ...snap.data(), id: snap.id } as LeaveRequest;
+      if (existing.status !== 'pending') {
+        throw new Error(`Leave request has already been ${existing.status}.`);
+      }
+
+      const nextRecord: LeaveRequest = cleanPayload({
+        ...existing,
+        status: decision,
+        reviewedBy: admin.id,
+        reviewedByName: admin.name || admin.id,
+        reviewedAt: nowIso,
+        updatedAt: nowIso,
+        _syncedAt: nowIso,
+        ...(decision === 'rejected' && trimmedReason ? { rejectionReason: trimmedReason } : {}),
+      });
+
+      tx.update(reqRef, cleanPayload({
+        status: decision,
+        reviewedBy: admin.id,
+        reviewedByName: admin.name || admin.id,
+        reviewedAt: nowIso,
+        updatedAt: nowIso,
+        _syncedAt: nowIso,
+        ...(decision === 'rejected' && trimmedReason ? { rejectionReason: trimmedReason } : {}),
+      }));
+
+      if (actSnap && actSnap.exists() && actSnap.data()?.read !== true) {
+        tx.update(actRef, {
+          read: true,
+          readAt: nowIso,
+          readBy: admin.id || auth.currentUser?.uid || 'admin',
+        });
+      }
+
+      return nextRecord;
+    });
+
+    this.invalidateCache('leave_requests');
+
+    // Notify staff member via existing PMC notifications collection
+    const notifId = `notif_leave_${requestId}_${decision}`;
+    const title = decision === 'approved' ? 'Leave Request Approved' : 'Leave Request Rejected';
+    const body =
+      decision === 'approved'
+        ? `Your leave request (${updated.fromDate} to ${updated.toDate}) has been approved.`
+        : `Your leave request (${updated.fromDate} to ${updated.toDate}) was rejected.${trimmedReason ? ` Reason: ${trimmedReason}` : ''}`;
+
+    await setDoc(doc(db, FIRESTORE_COLLECTIONS.NOTIFICATIONS, notifId), {
+      id: notifId,
+      userId: updated.staffId,
+      title,
+      body,
+      type: 'attendance',
+      timestamp: nowIso,
+      read: false,
+      relatedId: requestId,
+      createdBy: admin.id,
+      authorName: admin.name || 'Admin',
+      priority: 'normal',
+      status: 'published',
+      targetAudience: 'specific_staff',
+      targetStaffIds: [updated.staffId],
+      _syncedAt: nowIso,
+    }).catch(err => {
+      console.warn('Could not dispatch leave status notification:', err);
+    });
+
+    await this.logAdminAction({
+      adminId: admin.id,
+      adminName: admin.name,
+      actionType: 'attendance',
+      targetRecordId: requestId,
+      targetRecordTitle: `Leave ${decision === 'approved' ? 'Approved' : 'Rejected'}: ${updated.staffName}`,
+      details: `${decision === 'approved' ? 'Approved' : 'Rejected'} ${updated.leaveType} leave (${updated.fromDate} to ${updated.toDate}) for ${updated.staffName}.${trimmedReason ? ` Reason: ${trimmedReason}` : ''}`,
+    });
+
+    return updated;
+  }
+
+  // --- Real-Time Admin Activity Notifications ---
+  static subscribeToAdminActivityNotifications(
+    onData: (items: AdminActivityNotification[]) => void,
+    onError?: (err: any) => void
+  ): () => void {
+    const q = query(
+      collection(db, FIRESTORE_COLLECTIONS.ADMIN_ACTIVITY_NOTIFICATIONS),
+      orderBy('createdAt', 'desc'),
+      limit(200)
+    );
+    return onSnapshot(
+      q,
+      snap => {
+        const items: AdminActivityNotification[] = snap.docs.map(d => {
+          const data = d.data() as any;
+          return {
+            ...data,
+            id: d.id,
+            createdAt: normalizeActivityTimestamp(data.createdAt),
+            ...(data.readAt ? { readAt: normalizeActivityTimestamp(data.readAt) } : {}),
+            read: Boolean(data.read),
+          } as AdminActivityNotification;
+        });
+        onData(items);
+      },
+      err => {
+        console.warn('Admin activity notifications listener note:', err?.message || err);
+        onError?.(err);
+      }
+    );
+  }
+
+  private static getAdminActivityCollectionName(): string {
+    return FIRESTORE_COLLECTIONS.ADMIN_ACTIVITY_NOTIFICATIONS || 'admin_activity_notifications';
+  }
+
+  /**
+   * Marks specific deterministic admin_activity_notifications documents as read after an Admin
+   * completes the corresponding action. Never throws or blocks the already-completed business
+   * action; logs failures so they can be retried safely.
+   * Uses ISO-8601 string for `readAt` so updates are compatible with both deployed rules
+   * (`isValidOptionalString`) and updated rules (`timestamp | string`).
+   */
+  static async resolveAdminActivityNotifications(
+    notificationIds: string[],
+    adminUid?: string
+  ): Promise<{ resolved: string[]; failed: Array<{ id: string; error: string }> }> {
+    const resolved: string[] = [];
+    const failed: Array<{ id: string; error: string }> = [];
+    const uid = adminUid || auth.currentUser?.uid || 'admin';
+    const actCol = this.getAdminActivityCollectionName();
+    const nowIso = new Date().toISOString();
+
+    for (const notifId of notificationIds) {
+      if (!notifId) continue;
+      try {
+        const ref = doc(db, actCol, notifId);
+        const snap = await getDoc(ref);
+        if (!snap || !snap.exists()) {
+          continue;
+        }
+        const data = snap.data() as any;
+        if (data?.read === true) {
+          continue;
+        }
+        await updateDoc(ref, {
+          read: true,
+          readAt: nowIso,
+          readBy: uid,
+        });
+        resolved.push(notifId);
+      } catch (err: any) {
+        const msg = err?.message || String(err);
+        console.warn(`[AdminApi] Could not auto-mark admin activity notification ${notifId} as read:`, msg);
+        failed.push({ id: notifId, error: msg });
+      }
+    }
+
+    return { resolved, failed };
+  }
+
+  /**
+   * Reconciles stale unread `attendance` / `leave_submitted` notifications whose linked
+   * leave request is already `approved` or `rejected` (e.g. processed before auto-clearing
+   * was deployed). Never touches `pending` leave requests, missing records, other
+   * attendance event types, announcements, or other modules.
+   */
+  static async reconcileStaleLeaveNotifications(
+    activityNotifications: AdminActivityNotification[],
+    adminUid?: string,
+    knownLeaveRequests?: LeaveRequest[]
+  ): Promise<{ resolved: string[]; failed: Array<{ id: string; error: string }> }> {
+    const candidates = (activityNotifications || []).filter(
+      item =>
+        item &&
+        !item.read &&
+        item.module === 'attendance' &&
+        item.eventType === 'leave_submitted' &&
+        Boolean(item.recordId)
+    );
+    if (candidates.length === 0) {
+      return { resolved: [], failed: [] };
+    }
+
+    const leaveById = new Map<string, LeaveRequest>();
+    for (const req of knownLeaveRequests || []) {
+      if (req?.id) leaveById.set(req.id, req);
+    }
+
+    const staleIds: string[] = [];
+    for (const item of candidates) {
+      let leaveStatus: string | undefined = leaveById.get(item.recordId)?.status;
+      if (!leaveStatus) {
+        try {
+          const leaveSnap = await getDoc(doc(db, FIRESTORE_COLLECTIONS.LEAVE_REQUESTS, item.recordId));
+          if (leaveSnap && leaveSnap.exists()) {
+            leaveStatus = (leaveSnap.data() as any)?.status;
+          }
+        } catch (err: any) {
+          console.warn(`[AdminApi] Could not inspect leave request ${item.recordId} during reconciliation:`, err?.message || err);
+        }
+      }
+      if (leaveStatus === 'approved' || leaveStatus === 'rejected') {
+        staleIds.push(item.id);
+      }
+    }
+
+    if (staleIds.length === 0) {
+      return { resolved: [], failed: [] };
+    }
+    return this.resolveAdminActivityNotifications(staleIds, adminUid);
+  }
+
+  static async markAdminActivityRead(notificationId: string, adminUid: string): Promise<void> {
+    if (!notificationId) return;
+    await updateDoc(doc(db, this.getAdminActivityCollectionName(), notificationId), {
+      read: true,
+      readAt: new Date().toISOString(),
+      readBy: adminUid || 'admin',
+    });
+  }
+
+  static async markAllModuleActivityRead(
+    module: AdminActivityModule,
+    items: AdminActivityNotification[],
+    adminUid: string
+  ): Promise<number> {
+    const targets = (items || []).filter(i => i.module === module && !i.read);
+    if (targets.length === 0) return 0;
+    const nowIso = new Date().toISOString();
+    const batch = writeBatch(db);
+    for (const item of targets) {
+      batch.update(doc(db, FIRESTORE_COLLECTIONS.ADMIN_ACTIVITY_NOTIFICATIONS, item.id), {
+        read: true,
+        readAt: nowIso,
+        readBy: adminUid || 'admin',
+      });
+    }
+    await batch.commit();
+    return targets.length;
   }
 
   // --- Attendance Analytics Helpers ---

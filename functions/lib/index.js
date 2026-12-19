@@ -33,7 +33,7 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.sendAdminNotification = exports.getServerTime = exports.correctAttendanceRecord = exports.rejectStaffEnrollment = exports.approveStaffEnrollment = exports.repairStaffProfile = exports.setStaffAccountStatus = exports.resendStaffInvitation = exports.createStaffAccount = exports.pushPublishedAnnouncement = exports.dispatchDueLeadFollowUps = void 0;
+exports.sendAdminNotification = exports.getServerTime = exports.correctAttendanceRecord = exports.rejectStaffEnrollment = exports.approveStaffEnrollment = exports.repairStaffProfile = exports.setStaffAccountStatus = exports.resendStaffInvitation = exports.createStaffAccount = void 0;
 exports.normalizePhone = normalizePhone;
 exports.normalizeEmail = normalizeEmail;
 exports.validateCreateStaffInput = validateCreateStaffInput;
@@ -45,161 +45,12 @@ exports.buildFcmMulticastMessage = buildFcmMulticastMessage;
 const admin = __importStar(require("firebase-admin"));
 const https_1 = require("firebase-functions/v2/https");
 const emailService_1 = require("./emailService");
-const scheduler_1 = require("firebase-functions/v2/scheduler");
-const firestore_1 = require("firebase-functions/v2/firestore");
 // Initialize Admin SDK once if not already initialized
 if (!admin.apps.length) {
     admin.initializeApp();
 }
 const db = admin.firestore();
 const auth = admin.auth();
-const OPEN_LEAD_STATUSES = new Set(['new', 'follow_up', 'interested']);
-const istDateTimeToUtc = (date, time) => {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date))
-        return null;
-    const match24 = time.match(/^(\d{2}):(\d{2})$/);
-    const match12 = time.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
-    let hours;
-    let minutes;
-    if (match24) {
-        hours = Number(match24[1]);
-        minutes = Number(match24[2]);
-    }
-    else if (match12) {
-        hours = Number(match12[1]) % 12 + (match12[3].toUpperCase() === 'PM' ? 12 : 0);
-        minutes = Number(match12[2]);
-    }
-    else {
-        return null;
-    }
-    if (hours > 23 || minutes > 59)
-        return null;
-    const normalizedTime = `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
-    // Asia/Kolkata is UTC+05:30; ISO date/time fields in the app are store-local.
-    const result = new Date(`${date}T${normalizedTime}:00+05:30`);
-    return Number.isNaN(result.getTime()) ? null : result;
-};
-async function deliverServerNotification(params) {
-    const ref = db.collection('notifications').doc(params.id);
-    const created = await db.runTransaction(async (tx) => {
-        const snap = await tx.get(ref);
-        const old = snap.data() || {};
-        if (old.deliveryStatus === 'attempted' || old.deliveryStatus === 'partial')
-            return false;
-        const lockUntil = Date.parse(old.pushAttemptStartedAt || '');
-        if (old.deliveryStatus === 'attempting' && lockUntil > Date.now() - 5 * 60 * 1000)
-            return false;
-        const payload = {
-            id: params.id, userId: params.userId, title: params.title, body: params.body,
-            type: params.type, relatedId: params.relatedId, timestamp: new Date().toISOString(),
-            read: old.read === true, deliveryStatus: 'attempting', pushAttemptStartedAt: new Date().toISOString(),
-        };
-        tx.set(ref, payload, { merge: true });
-        return true;
-    });
-    if (!created)
-        return;
-    const staff = await db.collection('users').doc(params.userId).get();
-    const tokens = (staff.data()?.fcmTokens || []).filter((t) => typeof t === 'string' && t.length > 10);
-    if (!tokens.length) {
-        await ref.set({ deliveryStatus: 'no_tokens' }, { merge: true });
-        return;
-    }
-    try {
-        const result = await admin.messaging().sendEachForMulticast({
-            tokens,
-            notification: { title: params.title, body: params.body },
-            data: { notificationId: params.id, type: params.type, relatedId: params.relatedId },
-            android: { priority: 'high', ttl: 24 * 60 * 60 * 1000, notification: { channelId: 'pmc_alerts_v1' } },
-        });
-        await ref.set({ deliveryStatus: result.failureCount ? (result.successCount ? 'partial' : 'failed') : 'attempted',
-            pushAttemptedAt: new Date().toISOString(), pushSuccessCount: result.successCount,
-            pushFailureCount: result.failureCount }, { merge: true });
-    }
-    catch (error) {
-        await ref.set({ deliveryStatus: 'failed', pushError: String(error?.code || 'send-failed'),
-            pushAttemptedAt: new Date().toISOString() }, { merge: true });
-        throw error;
-    }
-}
-/** Durable due-time scan. Current lead state is re-read before each idempotent send. */
-exports.dispatchDueLeadFollowUps = (0, scheduler_1.onSchedule)({
-    schedule: 'every 1 minutes', timeZone: 'Asia/Kolkata', region: 'us-central1', retryCount: 3,
-}, async () => {
-    const now = new Date();
-    const leads = await db.collection('leads').where('followUpDate', '<=', new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(now)).get();
-    for (const leadDoc of leads.docs) {
-        const lead = leadDoc.data();
-        if (!OPEN_LEAD_STATUSES.has(lead.status) || !lead.assignedTo || !lead.followUpDate || !lead.followUpTime)
-            continue;
-        const storedUtc = typeof lead.followUpAtUtc === 'string' ? new Date(lead.followUpAtUtc) : null;
-        const dueAt = storedUtc && !Number.isNaN(storedUtc.getTime())
-            ? storedUtc
-            : istDateTimeToUtc(lead.followUpDate, lead.followUpTime);
-        if (!dueAt || dueAt > now)
-            continue;
-        const scheduleKey = `${lead.followUpDate}_${lead.followUpTime}`;
-        await deliverServerNotification({
-            id: `notif_followup_due_${leadDoc.id}_${scheduleKey}`.replace(/[^a-zA-Z0-9_-]/g, '_'),
-            userId: lead.assignedTo, title: 'Lead follow-up due',
-            body: `A follow-up is due for ${lead.name || 'your lead'}. Open the lead for details.`,
-            type: 'follow_up', relatedId: leadDoc.id,
-        });
-    }
-});
-/** Fan out a published announcement to trusted active staff tokens. */
-exports.pushPublishedAnnouncement = (0, firestore_1.onDocumentCreated)({
-    document: 'notifications/{notificationId}', region: 'us-central1', retry: true,
-}, async (event) => {
-    const data = event.data?.data();
-    if (!data || data.type !== 'announcement' || data.status === 'draft' || data.status === 'archived')
-        return;
-    if (data.startDate && data.startDate > new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date()))
-        return;
-    const claimed = await db.runTransaction(async (tx) => {
-        const live = await tx.get(event.data.ref);
-        const existing = live.data() || {};
-        if (['attempted', 'partial', 'no_tokens'].includes(existing.deliveryStatus))
-            return false;
-        const attemptStarted = Date.parse(existing.pushAttemptStartedAt || '');
-        if (existing.deliveryStatus === 'attempting' && attemptStarted > Date.now() - 5 * 60 * 1000)
-            return false;
-        tx.set(event.data.ref, { deliveryStatus: 'attempting', pushAttemptStartedAt: new Date().toISOString() }, { merge: true });
-        return true;
-    });
-    if (!claimed)
-        return;
-    const targets = data.targetAudience === 'specific_staff' ? (data.targetStaffIds || []) : [];
-    const users = targets.length
-        ? (await Promise.all(targets.map(id => db.collection('users').doc(id).get()))).filter(s => s.exists)
-        : (await db.collection('users').where('role', '==', 'staff').get()).docs;
-    const recipients = users.filter(s => s.data()?.isActive === true && (s.data()?.role || 'staff') === 'staff');
-    const title = sanitizePushPreview(String(data.title || 'Announcement'));
-    const body = sanitizePushPreview(String(data.body || ''));
-    let successes = 0, failures = 0, tokensCount = 0;
-    for (const user of recipients) {
-        const tokens = user.data()?.fcmTokens || [];
-        tokensCount += tokens.length;
-        for (let i = 0; i < tokens.length; i += 500) {
-            const batch = tokens.slice(i, i + 500);
-            if (!batch.length)
-                continue;
-            try {
-                const result = await admin.messaging().sendEachForMulticast({ tokens: batch,
-                    notification: { title, body }, data: { notificationId: event.params.notificationId, type: 'announcement' },
-                    android: { priority: 'high', ttl: 24 * 60 * 60 * 1000, notification: { channelId: 'pmc_alerts_v1' } } });
-                successes += result.successCount;
-                failures += result.failureCount;
-            }
-            catch {
-                failures += batch.length;
-            }
-        }
-    }
-    await event.data?.ref.set({ deliveryStatus: tokensCount === 0 ? 'no_tokens' : failures ? (successes ? 'partial' : 'failed') : 'attempted',
-        pushAttemptedAt: new Date().toISOString(), pushSuccessCount: successes, pushFailureCount: failures,
-        resolvedRecipientCount: recipients.length }, { merge: true });
-});
 /**
  * Validates and normalizes phone number (supports 10-digit Indian numbers or E.164 format)
  */
@@ -969,7 +820,7 @@ exports.sendAdminNotification = (0, https_1.onCall)({
     // Resolve recipient active staff documents securely
     const tokenToUids = new Map();
     const collectTokens = (uid, userData) => {
-        if (!userData || userData.isActive !== true)
+        if (!userData || userData.isActive === false)
             return;
         if (String(userData.role || 'staff').toLowerCase() !== 'staff')
             return;

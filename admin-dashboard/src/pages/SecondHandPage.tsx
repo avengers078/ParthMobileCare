@@ -44,8 +44,13 @@ import {
 import {
   enrichPurchasesWithKycAndSales,
   computeSecondHandStats,
+  filterEligibleCompletedSales,
   filterEnrichedPurchases,
   linkSaleToPurchase,
+  matchesAssigneeFilter,
+  resolveTransactionAttribution,
+  validateAdminPurchaseInput,
+  validateAdminSaleInput,
 } from '../utils/secondHandModule';
 import { buildSafeSaleInvoiceData } from '../utils/saleInvoice';
 import { SaleInvoiceDocument } from '../components/SaleInvoiceDocument';
@@ -68,7 +73,7 @@ import {
 } from '../components/common';
 import { useAuth } from '../context/AuthContext';
 import { generateSaleInvoicePdf } from '../utils/exportUtils';
-import { SecondHandPurchase, SecondHandSale, ShopConfig, SecondHandKycRecord, SecondHandSaleKycRecord } from '../types';
+import { SecondHandPurchase, SecondHandSale, ShopConfig, SecondHandKycRecord, SecondHandSaleKycRecord, User as StaffUser } from '../types';
 import { NavigationParams } from '../utils/notificationRouter';
 import { DEFAULT_PAGE_SIZE, paginateItems } from '../utils/pagination';
 import { getFriendlyAdminErrorMessage } from '../utils/errorHandler';
@@ -103,6 +108,7 @@ export const SecondHandPage: React.FC<SecondHandPageProps> = ({ initialParams, o
     () => initialCache.cachedKycMap
   );
   const [shopConfig, setShopConfig] = useState<ShopConfig | null>(() => initialCache.cachedShopConfig ?? null);
+  const [users, setUsers] = useState<StaffUser[]>([]);
   const [loading, setLoading] = useState(() => !initialCache.allReady);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -111,6 +117,7 @@ export const SecondHandPage: React.FC<SecondHandPageProps> = ({ initialParams, o
   const [statusFilter, setStatusFilter] = useState<'all' | 'in_stock' | 'sold'>('all');
   const [kycFilter, setKycFilter] = useState<'all' | 'complete' | 'incomplete'>('all');
   const [inspectionFilter, setInspectionFilter] = useState<'all' | 'complete' | 'incomplete'>('all');
+  const [assigneeFilter, setAssigneeFilter] = useState<string>('all');
   const [dateFilter, setDateFilter] = useState<DateFilterState>(DEFAULT_DATE_FILTER_STATE);
   const [saleDateFilter, setSaleDateFilter] = useState<DateFilterState>(DEFAULT_DATE_FILTER_STATE);
   const [currentPage, setCurrentPage] = useState(1);
@@ -296,10 +303,11 @@ export const SecondHandPage: React.FC<SecondHandPageProps> = ({ initialParams, o
       setLoading(true);
     }
     try {
-      const [p, s, cfg] = await Promise.all([
+      const [p, s, cfg, u] = await Promise.all([
         ApiService.getSecondHandPurchases(true),
         ApiService.getSecondHandSales(true),
         ApiService.getShopConfig(),
+        ApiService.getUsers(isManual),
       ]);
       const resolvedKyc = await hydrateMissingPurchaseKyc(p);
       if (Object.keys(resolvedKyc).length > 0) {
@@ -308,6 +316,7 @@ export const SecondHandPage: React.FC<SecondHandPageProps> = ({ initialParams, o
       setPurchases(p);
       setSales(s);
       setShopConfig(cfg);
+      setUsers(u);
       if (isManual) {
         showSuccess('Second-hand inventory and sales refreshed successfully.');
       }
@@ -324,9 +333,12 @@ export const SecondHandPage: React.FC<SecondHandPageProps> = ({ initialParams, o
   useEffect(() => {
     let isMounted = true;
 
-    // Load shop config (not real-time, rarely changes)
+    // Load shop config and users (not real-time, rarely changes)
     ApiService.getShopConfig().then(cfg => {
       if (isMounted) setShopConfig(cfg);
+    }).catch(() => {});
+    ApiService.getUsers().then(u => {
+      if (isMounted) setUsers(u);
     }).catch(() => {});
 
     // Subscribe to real-time purchase updates from Firestore and atomically hydrate missing KYC before revealing rows
@@ -465,19 +477,22 @@ export const SecondHandPage: React.FC<SecondHandPageProps> = ({ initialParams, o
 
   const handleCreatePurchase = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!purchaseForm.customerName.trim() || !purchaseForm.model.trim() || !purchaseForm.imei.trim()) {
-      setErrorMsg('Customer name, model, and IMEI are required.');
+    if (currentUser?.role !== 'admin') {
+      setErrorMsg('Only an authenticated Admin can record purchases from the Admin Dashboard.');
       return;
     }
 
-    const cleanImei = purchaseForm.imei.trim().toLowerCase();
-    const duplicate = purchases.find(
-      p => p.imei.trim().toLowerCase() === cleanImei && p.status === 'in_stock'
+    const validationError = validateAdminPurchaseInput(
+      {
+        customerName: purchaseForm.customerName,
+        model: purchaseForm.model,
+        imei: purchaseForm.imei,
+        purchaseAmount: Number(purchaseForm.purchaseAmount),
+      },
+      purchases
     );
-    if (duplicate) {
-      setErrorMsg(
-        `Device with IMEI "${purchaseForm.imei}" is already registered in active inventory (ID: ${duplicate.id}). Duplicate in-stock purchases are prevented.`
-      );
+    if (validationError) {
+      setErrorMsg(validationError);
       return;
     }
 
@@ -547,7 +562,10 @@ export const SecondHandPage: React.FC<SecondHandPageProps> = ({ initialParams, o
         status: 'in_stock',
       };
 
-      await ApiService.saveSecondHandPurchase(payload);
+      await ApiService.saveSecondHandPurchase(payload, {
+        id: currentUser.id,
+        name: currentUser.name,
+      });
       showSuccess(`Recorded purchase of ${purchaseForm.brand} ${purchaseForm.model} into inventory.`);
       setPurchaseFrontFile(null);
       setPurchaseBackFile(null);
@@ -567,8 +585,31 @@ export const SecondHandPage: React.FC<SecondHandPageProps> = ({ initialParams, o
 
   const handleCreateSale = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!saleForm.buyerName.trim() || !saleForm.model.trim() || !saleForm.imei.trim()) {
-      setErrorMsg('Buyer name, model, and IMEI are required.');
+    if (currentUser?.role !== 'admin') {
+      setErrorMsg('Only an authenticated Admin can record sales from the Admin Dashboard.');
+      return;
+    }
+
+    // Identify linked purchase record
+    const inStockMatch = purchases.find(
+      p => p.imei.trim().toLowerCase() === saleForm.imei.trim().toLowerCase() && p.status === 'in_stock'
+    );
+    const purchaseRecordId = saleForm.purchaseRecordId || inStockMatch?.id;
+
+    const saleValidationError = validateAdminSaleInput(
+      {
+        purchaseRecordId,
+        buyerName: saleForm.buyerName,
+        model: saleForm.model,
+        imei: saleForm.imei,
+        purchaseAmount: Number(saleForm.purchaseAmount),
+        sellingAmount: Number(saleForm.sellingAmount),
+      },
+      purchases,
+      sales
+    );
+    if (saleValidationError) {
+      setErrorMsg(saleValidationError);
       return;
     }
 
@@ -581,12 +622,6 @@ export const SecondHandPage: React.FC<SecondHandPageProps> = ({ initialParams, o
         Number(saleForm.purchaseAmount) > 0
           ? Math.round((profit / Number(saleForm.purchaseAmount)) * 100)
           : 0;
-
-      // Identify linked purchase record
-      const inStockMatch = purchases.find(
-        p => p.imei.trim().toLowerCase() === saleForm.imei.trim().toLowerCase() && p.status === 'in_stock'
-      );
-      const purchaseRecordId = saleForm.purchaseRecordId || inStockMatch?.id;
 
       let aadhaarPhotoUri: string | undefined = undefined;
       let aadhaarPhotoPublicId: string | undefined = undefined;
@@ -633,17 +668,11 @@ export const SecondHandPage: React.FC<SecondHandPageProps> = ({ initialParams, o
         warrantyMonths: Number(saleForm.warrantyMonths),
       };
 
-      await ApiService.saveSecondHandSale(payload);
+      await ApiService.saveSecondHandSale(payload, {
+        id: currentUser.id,
+        name: currentUser.name,
+      });
       setSaleAadhaarFile(null);
-
-      // If matched with in_stock purchase, update status to sold
-      const matchedPurchase = purchases.find(p => p.imei === saleForm.imei && p.status === 'in_stock');
-      if (matchedPurchase) {
-        await ApiService.saveSecondHandPurchase({
-          ...matchedPurchase,
-          status: 'sold',
-        });
-      }
 
       showSuccess(`Recorded sale for ${saleForm.brand} ${saleForm.model}. Tax invoice created.`);
       setAddSaleModalOpen(false);
@@ -677,6 +706,16 @@ export const SecondHandPage: React.FC<SecondHandPageProps> = ({ initialParams, o
     [enrichedPurchases, sales]
   );
 
+  const adminUserIds = useMemo(
+    () => new Set(users.filter((u) => u.role === 'admin').map((u) => u.id)),
+    [users]
+  );
+
+  const eligibleStaffUsers = useMemo(
+    () => users.filter((u) => u.isActive !== false && u.role === 'staff'),
+    [users]
+  );
+
   const filteredPurchases = useMemo(
     () =>
       filterEnrichedPurchases(enrichedPurchases, {
@@ -686,15 +725,20 @@ export const SecondHandPage: React.FC<SecondHandPageProps> = ({ initialParams, o
         inspectionStatus: inspectionFilter,
         dateFilter,
         todayIso: getISTDateString(),
+        assigneeFilter,
+        adminUserIds,
       }),
-    [enrichedPurchases, search, statusFilter, kycFilter, inspectionFilter, dateFilter]
+    [enrichedPurchases, search, statusFilter, kycFilter, inspectionFilter, dateFilter, assigneeFilter, adminUserIds]
   );
 
   const filteredSales = useMemo(() => {
     const q = search.toLowerCase().trim();
-    return sales
+    return filterEligibleCompletedSales(sales)
       .filter((s) => {
         if (!matchesDateFilter(s.saleDate, saleDateFilter)) return false;
+        if (!matchesAssigneeFilter(s.soldByStaffId, s.soldByStaffName, assigneeFilter, adminUserIds)) {
+          return false;
+        }
         if (!q) return true;
         const linked = linkSaleToPurchase(s, enrichedPurchases);
         return (
@@ -708,7 +752,7 @@ export const SecondHandPage: React.FC<SecondHandPageProps> = ({ initialParams, o
         );
       })
       .sort((a, b) => String(b.saleDate || b.id || '').localeCompare(String(a.saleDate || a.id || '')));
-  }, [sales, search, enrichedPurchases, saleDateFilter]);
+  }, [sales, search, enrichedPurchases, saleDateFilter, assigneeFilter, adminUserIds]);
 
   const paginatedPurchases = useMemo(
     () => paginateItems(filteredPurchases, currentPage, pageSize),
@@ -735,6 +779,7 @@ export const SecondHandPage: React.FC<SecondHandPageProps> = ({ initialParams, o
         Condition: p.condition || 'Good',
         Purchase_Amount: p.purchaseAmount,
         Purchase_Date: formatDateIST(p.purchaseDate),
+        Purchased_By: resolveTransactionAttribution(p.purchasedByStaffId, p.purchasedByStaffName, adminUserIds).label,
         Inspection_Photos: `${item.inspectionPhotoCount}/4`,
         KYC_Status: item.kycStatusLabel,
         Masked_Aadhaar: maskAadhaar(item.kyc?.rawAadhaarNumber || item.kyc?.aadhaarNumber || p.aadhaarNumber),
@@ -761,10 +806,10 @@ export const SecondHandPage: React.FC<SecondHandPageProps> = ({ initialParams, o
         Payment_Method: s.paymentMethod,
         Warranty_Months: s.warrantyMonths,
         Sale_Date: formatDateIST(s.saleDate),
-        Staff_Name: s.soldByStaffName,
+        Staff_Name: resolveTransactionAttribution(s.soldByStaffId, s.soldByStaffName, adminUserIds).label,
       };
     });
-  }, [filteredSales, enrichedPurchases]);
+  }, [filteredSales, enrichedPurchases, adminUserIds]);
 
   const resolveBuyerKycForInvoice = async (
     sale: SecondHandSale
@@ -1005,7 +1050,28 @@ export const SecondHandPage: React.FC<SecondHandPageProps> = ({ initialParams, o
                 <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400" />
               </div>
 
-              {(statusFilter !== 'all' || kycFilter !== 'all' || inspectionFilter !== 'all' || dateFilter.mode !== 'all' || search) && (
+              <div className="relative inline-flex items-center">
+                <select
+                  aria-label="Filter by assignee"
+                  value={assigneeFilter}
+                  onChange={(e) => {
+                    setAssigneeFilter(e.target.value);
+                    setCurrentPage(1);
+                  }}
+                  className="appearance-none pl-3 pr-8 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-[#194D9C] cursor-pointer"
+                >
+                  <option value="all">All Assignees</option>
+                  <option value="admin">Admin</option>
+                  {eligibleStaffUsers.map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.name}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400" />
+              </div>
+
+              {(statusFilter !== 'all' || kycFilter !== 'all' || inspectionFilter !== 'all' || assigneeFilter !== 'all' || dateFilter.mode !== 'all' || search) && (
                 <button
                   type="button"
                   onClick={() => {
@@ -1013,6 +1079,7 @@ export const SecondHandPage: React.FC<SecondHandPageProps> = ({ initialParams, o
                     setStatusFilter('all');
                     setKycFilter('all');
                     setInspectionFilter('all');
+                    setAssigneeFilter('all');
                     setDateFilter(DEFAULT_DATE_FILTER_STATE);
                     setCurrentPage(1);
                   }}
@@ -1042,20 +1109,60 @@ export const SecondHandPage: React.FC<SecondHandPageProps> = ({ initialParams, o
           )}
 
           {activeTab === 'sales' && (
-            <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
-              <DateFilterBar
-                label="Sale Date"
-                value={saleDateFilter}
-                onChange={(next) => {
-                  setSaleDateFilter(next);
-                  setCurrentPage(1);
-                }}
-                presets={['all', 'today', 'yesterday', 'week', 'month']}
-                allowCustomRange
-                showReset
-                compact
-                allDatesHint="All sale dates (IST)"
-              />
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <div className="relative inline-flex items-center">
+                  <select
+                    aria-label="Filter sales by assignee"
+                    value={assigneeFilter}
+                    onChange={(e) => {
+                      setAssigneeFilter(e.target.value);
+                      setCurrentPage(1);
+                    }}
+                    className="appearance-none pl-3 pr-8 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-[#194D9C] cursor-pointer"
+                  >
+                    <option value="all">All Assignees</option>
+                    <option value="admin">Admin</option>
+                    {eligibleStaffUsers.map((u) => (
+                      <option key={u.id} value={u.id}>
+                        {u.name}
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400" />
+                </div>
+
+                {(assigneeFilter !== 'all' || saleDateFilter.mode !== 'all' || search) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearch('');
+                      setAssigneeFilter('all');
+                      setSaleDateFilter(DEFAULT_DATE_FILTER_STATE);
+                      setCurrentPage(1);
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-brand-600 dark:text-blue-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  >
+                    Clear filters
+                  </button>
+                )}
+              </div>
+
+              <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
+                <DateFilterBar
+                  label="Sale Date"
+                  value={saleDateFilter}
+                  onChange={(next) => {
+                    setSaleDateFilter(next);
+                    setCurrentPage(1);
+                  }}
+                  presets={['all', 'today', 'yesterday', 'week', 'month']}
+                  allowCustomRange
+                  showReset
+                  compact
+                  allDatesHint="All sale dates (IST)"
+                />
+              </div>
             </div>
           )}
         </div>
@@ -1118,10 +1225,15 @@ export const SecondHandPage: React.FC<SecondHandPageProps> = ({ initialParams, o
                         </span>
                       </td>
                       <td className="py-3.5 px-4 font-extrabold text-slate-900 dark:text-white">
-                        ₹{p.purchaseAmount.toLocaleString('en-IN')}
+                        {typeof p.purchaseAmount === 'number' && Number.isFinite(p.purchaseAmount)
+                          ? `₹${p.purchaseAmount.toLocaleString('en-IN')}`
+                          : '—'}
                       </td>
                       <td className="py-3.5 px-4 text-slate-600 dark:text-slate-300">
-                        {formatDateIST(p.purchaseDate)}
+                        <span className="block">{formatDateIST(p.purchaseDate)}</span>
+                        <span className="text-[10px] text-slate-400 block mt-0.5">
+                          By: {resolveTransactionAttribution(p.purchasedByStaffId, p.purchasedByStaffName, adminUserIds).label}
+                        </span>
                       </td>
                       <td className="py-3.5 px-4">
                         <div className="flex flex-col gap-1 items-start">
@@ -1242,14 +1354,20 @@ export const SecondHandPage: React.FC<SecondHandPageProps> = ({ initialParams, o
                       ₹{s.sellingAmount.toLocaleString('en-IN')}
                     </td>
                     <td className="py-3.5 px-4">
-                      <div className="flex items-center space-x-1.5">
-                        <span className="font-bold text-emerald-600 dark:text-emerald-400">
-                          +₹{s.profitAmount.toLocaleString('en-IN')}
-                        </span>
-                        <span className="text-[10px] px-1.5 py-0.5 rounded-full font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-                          {s.marginPercent}%
-                        </span>
-                      </div>
+                      {typeof s.profitAmount === 'number' && Number.isFinite(s.profitAmount) ? (
+                        <div className="flex items-center space-x-1.5">
+                          <span className="font-bold text-emerald-600 dark:text-emerald-400">
+                            +₹{s.profitAmount.toLocaleString('en-IN')}
+                          </span>
+                          {typeof s.marginPercent === 'number' && Number.isFinite(s.marginPercent) && (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded-full font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                              {s.marginPercent}%
+                            </span>
+                          )}
+                        </div>
+                      ) : (
+                        <span className="text-slate-400">—</span>
+                      )}
                     </td>
                     <td className="py-3.5 px-4">
                       <Badge variant="neutral" size="xs">
@@ -1257,7 +1375,10 @@ export const SecondHandPage: React.FC<SecondHandPageProps> = ({ initialParams, o
                       </Badge>
                     </td>
                     <td className="py-3.5 px-4 text-slate-600 dark:text-slate-300">
-                      {formatDateIST(s.saleDate)}
+                      <span className="block">{formatDateIST(s.saleDate)}</span>
+                      <span className="text-[10px] text-slate-400 block mt-0.5">
+                        By: {resolveTransactionAttribution(s.soldByStaffId, s.soldByStaffName, adminUserIds).label}
+                      </span>
                     </td>
                     <td className="py-3.5 px-4 text-right whitespace-nowrap sticky right-0 bg-white dark:bg-[#0F192C] z-10 shadow-[-6px_0_10px_-4px_rgba(0,0,0,0.08)]">
                       <div className="inline-flex items-center justify-end gap-1">
@@ -1464,8 +1585,8 @@ export const SecondHandPage: React.FC<SecondHandPageProps> = ({ initialParams, o
                       brand: matched.brand,
                       model: matched.model,
                       imei: matched.imei,
-                      purchaseAmount: matched.purchaseAmount,
-                      sellingAmount: Math.round(matched.purchaseAmount * 1.15),
+                      purchaseAmount: typeof matched.purchaseAmount === 'number' ? matched.purchaseAmount : 0,
+                      sellingAmount: typeof matched.purchaseAmount === 'number' ? Math.round(matched.purchaseAmount * 1.15) : prev.sellingAmount,
                     }));
                   } else {
                     setSaleForm(prev => ({ ...prev, purchaseRecordId: '' }));
@@ -1478,8 +1599,10 @@ export const SecondHandPage: React.FC<SecondHandPageProps> = ({ initialParams, o
                 .filter(p => p.status === 'in_stock')
                 .map(p => (
                   <option key={p.id} value={p.id}>
-                    {p.brand} {p.model} ({p.storage || '128GB'}) • IMEI: {p.imei} • Cost: ₹
-                    {p.purchaseAmount.toLocaleString('en-IN')}
+                    {p.brand} {p.model} ({p.storage || '128GB'}) • IMEI: {p.imei} • Cost:{' '}
+                    {typeof p.purchaseAmount === 'number' && Number.isFinite(p.purchaseAmount)
+                      ? `₹${p.purchaseAmount.toLocaleString('en-IN')}`
+                      : '—'}
                   </option>
                 ))}
               </select>
@@ -1652,7 +1775,9 @@ export const SecondHandPage: React.FC<SecondHandPageProps> = ({ initialParams, o
               <div className="p-3 bg-slate-50 dark:bg-slate-800/60 rounded-xl">
                 <span className="text-[10px] uppercase font-bold text-slate-400">Purchase Amount</span>
                 <p className="text-base font-extrabold text-brand-600 dark:text-blue-400 mt-0.5">
-                  ₹{viewPurchase.purchaseAmount.toLocaleString('en-IN')}
+                  {typeof viewPurchase.purchaseAmount === 'number' && Number.isFinite(viewPurchase.purchaseAmount)
+                    ? `₹${viewPurchase.purchaseAmount.toLocaleString('en-IN')}`
+                    : '—'}
                 </p>
               </div>
               <div className="p-3 bg-slate-50 dark:bg-slate-800/60 rounded-xl">

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   LayoutDashboard,
   Users,
@@ -21,6 +21,8 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronDown,
+  CheckCheck,
+  ExternalLink,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
@@ -28,6 +30,13 @@ import { useToast } from '../context/ToastContext';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
 import { ApiService } from '../services/api';
 import { getFriendlyAdminErrorMessage } from '../utils/errorHandler';
+import { AdminActivityModule, AdminActivityNotification } from '../types';
+import {
+  ADMIN_ACTIVITY_MODULE_LABELS,
+  computeModuleUnreadCounts,
+  formatBadgeCount,
+} from '../utils/adminActivityUtils';
+import { formatDateTimeIST } from '../utils/dateUtils';
 
 export type NavTab =
   | 'overview'
@@ -55,7 +64,8 @@ interface NavGroup {
     id: NavTab;
     label: string;
     icon: React.ComponentType<{ className?: string }>;
-    badge?: number;
+    badge?: number | string;
+    activityModule?: AdminActivityModule;
   }[];
 }
 
@@ -71,9 +81,13 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [profileDropdownOpen, setProfileDropdownOpen] = useState(false);
   const [unreadNotifications, setUnreadNotifications] = useState(0);
+  const [activityNotifications, setActivityNotifications] = useState<AdminActivityNotification[]>([]);
+  const [activeActivityModule, setActiveActivityModule] = useState<AdminActivityModule | null>(null);
+  const [activityBusy, setActivityBusy] = useState(false);
   const [isLogoutModalOpen, setIsLogoutModalOpen] = useState(false);
   const [logoutLoading, setLogoutLoading] = useState(false);
   const profileDropdownRef = useRef<HTMLDivElement>(null);
+  const checkedStaleLeaveIdsRef = useRef<Set<string>>(new Set());
 
   const handleLogoutClick = () => {
     setIsLogoutModalOpen(true);
@@ -141,10 +155,69 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
       }
     };
     window.addEventListener('pmc-notifications-updated', handleUnreadUpdate);
+
+    const unsubscribeActivity = currentUser?.id
+      ? ApiService.subscribeToAdminActivityNotifications(
+          items => setActivityNotifications(items),
+          () => {}
+        )
+      : () => {};
+
     return () => {
       window.removeEventListener('pmc-notifications-updated', handleUnreadUpdate);
+      unsubscribeActivity();
     };
-  }, []);
+  }, [currentUser?.id]);
+
+  const moduleUnreadCounts = useMemo(
+    () => computeModuleUnreadCounts(activityNotifications),
+    [activityNotifications]
+  );
+
+  useEffect(() => {
+    if (!currentUser?.id || activityNotifications.length === 0) return;
+    const unchecked = activityNotifications.filter(
+      n =>
+        !n.read &&
+        n.module === 'attendance' &&
+        n.eventType === 'leave_submitted' &&
+        Boolean(n.recordId) &&
+        !checkedStaleLeaveIdsRef.current.has(n.id)
+    );
+    if (unchecked.length === 0) return;
+
+    unchecked.forEach(n => checkedStaleLeaveIdsRef.current.add(n.id));
+    ApiService.reconcileStaleLeaveNotifications(unchecked, currentUser.id)
+      .then(({ resolved }) => {
+        if (resolved.length === 0) return;
+        const resolvedSet = new Set(resolved);
+        setActivityNotifications(prev =>
+          prev.map(n => (resolvedSet.has(n.id) ? { ...n, read: true, readBy: currentUser.id } : n))
+        );
+      })
+      .catch(() => {});
+  }, [activityNotifications, currentUser?.id]);
+
+  const handleMarkActivityRead = async (item: AdminActivityNotification) => {
+    if (item.read || !currentUser?.id) return;
+    setActivityNotifications(prev =>
+      prev.map(n => (n.id === item.id ? { ...n, read: true, readBy: currentUser.id } : n))
+    );
+    await ApiService.markAdminActivityRead(item.id, currentUser.id).catch(() => {});
+  };
+
+  const handleMarkAllModuleRead = async (module: AdminActivityModule) => {
+    if (!currentUser?.id || activityBusy) return;
+    setActivityBusy(true);
+    try {
+      await ApiService.markAllModuleActivityRead(module, activityNotifications, currentUser.id);
+      setActivityNotifications(prev =>
+        prev.map(n => (n.module === module ? { ...n, read: true, readBy: currentUser.id } : n))
+      );
+    } finally {
+      setActivityBusy(false);
+    }
+  };
 
   const navGroups: NavGroup[] = [
     {
@@ -156,17 +229,53 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
     {
       name: 'OPERATIONS',
       items: [
-        { id: 'staff', label: 'Staff Management', icon: Users },
-        { id: 'attendance', label: 'Attendance Tracker', icon: CalendarCheck },
-        { id: 'leads', label: 'Leads & Inquiries', icon: UserCheck },
-        { id: 'secondhand', label: 'Second-Hand Devices', icon: Smartphone },
-        { id: 'prices', label: 'Mobile Price Catalog', icon: Tag },
+        {
+          id: 'staff',
+          label: 'Staff Management',
+          icon: Users,
+          activityModule: 'staff',
+          badge: formatBadgeCount(moduleUnreadCounts.staff),
+        },
+        {
+          id: 'attendance',
+          label: 'Attendance Tracker',
+          icon: CalendarCheck,
+          activityModule: 'attendance',
+          badge: formatBadgeCount(moduleUnreadCounts.attendance),
+        },
+        {
+          id: 'leads',
+          label: 'Leads & Inquiries',
+          icon: UserCheck,
+          activityModule: 'leads',
+          badge: formatBadgeCount(moduleUnreadCounts.leads),
+        },
+        {
+          id: 'secondhand',
+          label: 'Second-Hand Devices',
+          icon: Smartphone,
+          activityModule: 'secondhand',
+          badge: formatBadgeCount(moduleUnreadCounts.secondhand),
+        },
+        {
+          id: 'prices',
+          label: 'Mobile Price Catalog',
+          icon: Tag,
+          activityModule: 'prices',
+          badge: formatBadgeCount(moduleUnreadCounts.prices),
+        },
       ],
     },
     {
       name: 'FINANCE',
       items: [
-        { id: 'payroll', label: 'Salary & Payroll', icon: Wallet },
+        {
+          id: 'payroll',
+          label: 'Salary & Payroll',
+          icon: Wallet,
+          activityModule: 'payroll',
+          badge: formatBadgeCount(moduleUnreadCounts.payroll),
+        },
         { id: 'reports', label: 'Reports & Analytics', icon: BarChart3 },
       ],
     },
@@ -208,14 +317,14 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
       {/* Mobile Drawer Backdrop */}
       {sidebarOpen && (
         <div
-          className="fixed inset-0 z-40 bg-slate-900/60 backdrop-blur-sm md:hidden transition-opacity duration-200"
+          className="fixed inset-0 z-40 bg-slate-900/60 md:hidden transition-opacity duration-200"
           onClick={() => setSidebarOpen(false)}
         />
       )}
 
       {/* Navigation Sidebar */}
       <aside
-        className={`fixed inset-y-0 left-0 z-50 bg-white dark:bg-[#0D1729] border-r border-slate-200/80 dark:border-[#24344D] flex flex-col transition-all duration-200 ease-in-out md:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-50 bg-white dark:bg-[#0D1729] border-r border-slate-200/80 dark:border-[#24344D] flex flex-col transition-[width,transform] duration-200 ease-in-out md:translate-x-0 ${
           sidebarOpen ? 'translate-x-0 w-64' : '-translate-x-full md:translate-x-0'
         } ${sidebarCollapsed ? 'md:w-20' : 'md:w-64'}`}
       >
@@ -250,7 +359,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
         </div>
 
         {/* Navigation Menu with Grouped Sections */}
-        <nav className="flex-1 overflow-y-auto px-3 py-3 space-y-4">
+        <nav className="flex-1 overflow-y-auto overscroll-contain px-3 py-3 space-y-4">
           {navGroups.map(group => (
             <div key={group.name} className="space-y-1">
               {!sidebarCollapsed ? (
@@ -289,7 +398,20 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
                     </div>
                     {!sidebarCollapsed && item.badge !== undefined && (
                       <span
-                        className={`text-[10px] font-extrabold px-1.5 py-0.5 rounded-full shrink-0 ${
+                        role={item.activityModule ? 'button' : undefined}
+                        tabIndex={item.activityModule ? 0 : undefined}
+                        title={
+                          item.activityModule
+                            ? `View unread ${item.label} activity`
+                            : undefined
+                        }
+                        onClick={(e) => {
+                          if (item.activityModule) {
+                            e.stopPropagation();
+                            setActiveActivityModule(item.activityModule);
+                          }
+                        }}
+                        className={`text-[10px] font-extrabold px-1.5 py-0.5 rounded-full shrink-0 transition-transform hover:scale-105 ${
                           active
                             ? 'bg-white text-brand-600'
                             : 'bg-brand-50 text-brand-600 dark:bg-[#142D50] dark:text-blue-300'
@@ -363,12 +485,12 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
 
       {/* Main Content Area */}
       <div
-        className={`flex-1 flex flex-col min-w-0 w-full overflow-x-hidden transition-all duration-200 ${
+        className={`flex-1 flex flex-col min-w-0 w-full overflow-x-clip transition-[padding] duration-200 ${
           sidebarCollapsed ? 'md:pl-20' : 'md:pl-64'
         }`}
       >
         {/* Top Header */}
-        <header className="sticky top-0 z-30 h-16 bg-white/90 dark:bg-[#0D1729]/95 backdrop-blur-md border-b border-slate-200/80 dark:border-[#24344D] flex items-center justify-between px-4 sm:px-6 shrink-0">
+        <header className="sticky top-0 z-30 h-16 bg-white/95 dark:bg-[#0D1729]/95 border-b border-slate-200/80 dark:border-[#24344D] flex items-center justify-between px-4 sm:px-6 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
             <button
               onClick={() => setSidebarOpen(true)}
@@ -500,6 +622,117 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
         {/* Main Page Container */}
         <main className="flex-1 p-3.5 sm:p-5 lg:p-8 max-w-7xl w-full mx-auto min-w-0">{children}</main>
       </div>
+
+      {/* Module Activity Notifications Modal */}
+      {activeActivityModule && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`${ADMIN_ACTIVITY_MODULE_LABELS[activeActivityModule]} Notifications`}
+        >
+          <div className="w-full max-w-lg rounded-2xl bg-white dark:bg-[#0F192C] border border-slate-200 dark:border-[#24344D] shadow-2xl overflow-hidden">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100 dark:border-[#24344D]">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                  {ADMIN_ACTIVITY_MODULE_LABELS[activeActivityModule]} Notifications
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {moduleUnreadCounts[activeActivityModule]} unread activity update(s)
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                {moduleUnreadCounts[activeActivityModule] > 0 && (
+                  <button
+                    type="button"
+                    disabled={activityBusy}
+                    onClick={() => handleMarkAllModuleRead(activeActivityModule)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-brand-50 text-brand-600 hover:bg-brand-100 dark:bg-[#142D50] dark:text-blue-300 transition-colors"
+                  >
+                    <CheckCheck className="w-3.5 h-3.5" />
+                    Mark all as read
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setActiveActivityModule(null)}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                  aria-label="Close notifications"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="max-h-96 overflow-y-auto divide-y divide-slate-100 dark:divide-[#1E2E48]">
+              {activityNotifications.filter(n => n.module === activeActivityModule).length === 0 ? (
+                <div className="py-10 text-center text-xs text-slate-500 dark:text-slate-400">
+                  No staff activity notifications for this module yet.
+                </div>
+              ) : (
+                activityNotifications
+                  .filter(n => n.module === activeActivityModule)
+                  .map(item => (
+                    <div
+                      key={item.id}
+                      className={`p-4 transition-colors ${
+                        item.read
+                          ? 'bg-white dark:bg-[#0F192C]'
+                          : 'bg-blue-50/50 dark:bg-[#13223A]'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs font-bold text-slate-900 dark:text-white">
+                              {item.title}
+                            </span>
+                            {!item.read && (
+                              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-brand-500 text-white">
+                                UNREAD
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
+                            {item.description}
+                          </p>
+                          <p className="text-[11px] text-slate-400 dark:text-slate-500 mt-1">
+                            {item.actorName} • Ref: {item.recordId} •{' '}
+                            {item.createdAt ? formatDateTimeIST(item.createdAt) : 'Just now'}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 mt-2.5">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await handleMarkActivityRead(item);
+                            setActiveActivityModule(null);
+                            onTabChange(item.module as NavTab);
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-brand-500 text-white hover:bg-brand-600 transition-colors"
+                        >
+                          <ExternalLink className="w-3 h-3" />
+                          Open {ADMIN_ACTIVITY_MODULE_LABELS[item.module]}
+                        </button>
+                        {!item.read && (
+                          <button
+                            type="button"
+                            onClick={() => handleMarkActivityRead(item)}
+                            className="px-2.5 py-1 rounded-lg text-[11px] font-semibold border border-slate-200 dark:border-[#24344D] text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-[#17243A]"
+                          >
+                            Mark as read
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Logout Confirmation Dialog */}
       <ConfirmDialog

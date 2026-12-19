@@ -18,6 +18,10 @@
     --navy-text-muted: #71839D;
   }
 
+  html {
+    scrollbar-gutter: stable;
+  }
+
   body {
     @apply antialiased selection:bg-brand-500 selection:text-white bg-slate-50 text-slate-800;
     font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';

@@ -86,8 +86,15 @@ const CustomBottomTabBar: React.FC<BottomTabBarProps> = React.memo(({
             canPreventDefault: true,
           });
 
-          if (!isFocused && !event.defaultPrevented) {
-            navigation.navigate(route.name);
+          if (!event.defaultPrevented) {
+            if (route.name === 'LeadsTab') {
+              navigation.navigate('LeadsTab', {
+                initialFilter: 'all',
+                filterRequestId: Date.now(),
+              });
+            } else if (!isFocused) {
+              navigation.navigate(route.name);
+            }
           }
         };
 
@@ -220,6 +227,8 @@ export const RootNavigator: React.FC = () => {
     const target = NotificationService.resolveNotificationRoute(notif);
     if (target.screen === 'MainTabs') {
       rootNavigationRef.navigate('MainTabs', target.params);
+    } else if (target.screen === 'Notifications' && target.params?.notificationId) {
+      rootNavigationRef.navigate('Notifications', target.params);
     } else {
       rootNavigationRef.navigate(target.screen);
     }
@@ -254,6 +263,7 @@ export const RootNavigator: React.FC = () => {
     }
 
     return () => {
+      policyPromptCancelled = true;
       unsubNotifs();
       unsubFcm();
       sub?.remove();
