@@ -25,6 +25,7 @@ import { Card } from '../components/common/Card';
 import { Button } from '../components/common/Button';
 import { Input } from '../components/common/Input';
 import { Badge } from '../components/common/Badge';
+import { getFriendlyAdminErrorMessage } from '../utils/errorHandler';
 
 export const ProfilePage: React.FC = () => {
   const { currentUser, logout } = useAuth();
@@ -132,7 +133,11 @@ export const ProfilePage: React.FC = () => {
       clearUnsavedChanges();
       setTimeout(() => setSuccessMsg(''), 6000);
     } catch (err: any) {
-      let msg = err?.message || 'Password change failed. Verify your current password.';
+      let msg = getFriendlyAdminErrorMessage(
+        err,
+        'We could not update your password. Please verify your current password and try again.',
+        { module: 'ProfilePage', action: 'changePassword' }
+      );
       if (err?.code === 'auth/wrong-password' || err?.code === 'auth/invalid-credential') {
         msg = 'Incorrect current password. Please re-enter your current password.';
       }
@@ -433,7 +438,7 @@ export const ProfilePage: React.FC = () => {
                   <div className="w-4 h-4 rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0 mt-0.5">
                     <Check className="w-2.5 h-2.5" />
                   </div>
-                  <span>Stored securely via Firebase Authentication</span>
+                  <span>Secured with encrypted sign-in protection</span>
                 </li>
               </ul>
             </div>

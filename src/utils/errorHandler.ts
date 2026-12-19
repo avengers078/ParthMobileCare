@@ -34,9 +34,19 @@ export function getFriendlyErrorMessage(error: any, fallback: string = 'Operatio
 
   const rawCode = String(error?.code || '').toLowerCase();
   const rawMessage = String(error?.message || '').trim();
+  const lowerMessage = rawMessage.toLowerCase();
 
-  // Log detailed technical error in development console for debugging
-  console.warn('[ErrorHandler] Captured error:', { code: rawCode, message: rawMessage, details: error?.details });
+  // Log detailed technical error in development console for debugging (redact sensitive keys)
+  const safeDetails =
+    error?.details && typeof error.details === 'object'
+      ? Object.fromEntries(
+          Object.entries(error.details).map(([k, v]) => [
+            k,
+            /password|token|secret|credential|aadhaar|pin|key/i.test(k) ? '[REDACTED]' : v,
+          ])
+        )
+      : error?.details;
+  console.warn('[ErrorHandler] Captured error:', { code: rawCode, message: rawMessage, details: safeDetails });
 
   // 1. Serverless Deployment & Endpoint Not Found Errors
   if (
@@ -54,7 +64,12 @@ export function getFriendlyErrorMessage(error: any, fallback: string = 'Operatio
   }
 
   // 3. Authorization & Permissions
-  if (rawCode.includes('permission-denied') || rawMessage.includes('permission-denied')) {
+  if (
+    rawCode.includes('permission-denied') ||
+    lowerMessage.includes('permission-denied') ||
+    lowerMessage.includes('missing or insufficient permissions') ||
+    lowerMessage.includes('insufficient permissions')
+  ) {
     return "You don't have permission to perform this action. Only active store administrators are authorized.";
   }
 

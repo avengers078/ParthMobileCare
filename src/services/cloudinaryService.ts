@@ -296,50 +296,71 @@ export class CloudinaryService {
         formData.append('file', fileUriOrBase64);
       }
 
-      // Execute direct-to-cloud upload with abort controller timeout
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 20000);
+      // Execute direct-to-cloud upload with retry (exponential backoff + jitter) & 20s timeout per attempt
+      const maxAttempts = 3;
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 20000);
 
-      try {
-        const response = await fetch(endpoint, {
-          method: 'POST',
-          body: formData,
-          signal: controller.signal,
-        });
-        clearTimeout(timeoutId);
-
-        let data: any;
         try {
-          data = await response.json();
-        } catch (jsonErr) {
+          const response = await fetch(endpoint, {
+            method: 'POST',
+            body: formData,
+            signal: controller.signal,
+          });
+          clearTimeout(timeoutId);
+
+          let data: any;
+          try {
+            data = await response.json();
+          } catch {
+            if (response.status >= 500 && attempt < maxAttempts) {
+              const delay = 400 * Math.pow(2, attempt - 1) + Math.floor(Math.random() * 200);
+              await new Promise<void>(r => setTimeout(r, delay));
+              continue;
+            }
+            return {
+              success: false,
+              error: `Failed to parse Cloudinary response (HTTP ${response.status}).`,
+            };
+          }
+
+          if (!response.ok || data.error) {
+            const errMsg = data?.error?.message || `Cloudinary upload failed with HTTP status ${response.status}`;
+            const isTransientStatus = response.status >= 500 || response.status === 429;
+            if (isTransientStatus && attempt < maxAttempts) {
+              const delay = 400 * Math.pow(2, attempt - 1) + Math.floor(Math.random() * 200);
+              await new Promise<void>(r => setTimeout(r, delay));
+              continue;
+            }
+            return { success: false, error: errMsg };
+          }
+
           return {
-            success: false,
-            error: `Failed to parse Cloudinary response (HTTP ${response.status}).`,
+            success: true,
+            secureUrl: data.secure_url,
+            publicId: data.public_id,
+            format: data.format,
+            bytes: data.bytes,
+            width: data.width,
+            height: data.height,
+            createdAt: data.created_at,
           };
+        } catch (fetchErr: any) {
+          clearTimeout(timeoutId);
+          // Do NOT automatically retry AbortError timeouts or unknown post-dispatch network drops,
+          // because unsigned Cloudinary uploads without server-side idempotency could create duplicate assets
+          // if the upload succeeded before the response was lost.
+          if (fetchErr?.name === 'AbortError') {
+            return {
+              success: false,
+              error: 'Upload timed out before confirmation. Please tap Retry to upload again.',
+            };
+          }
+          throw fetchErr;
         }
-
-        if (!response.ok || data.error) {
-          const errMsg = data?.error?.message || `Cloudinary upload failed with HTTP status ${response.status}`;
-          return { success: false, error: errMsg };
-        }
-
-        return {
-          success: true,
-          secureUrl: data.secure_url,
-          publicId: data.public_id,
-          format: data.format,
-          bytes: data.bytes,
-          width: data.width,
-          height: data.height,
-          createdAt: data.created_at,
-        };
-      } catch (fetchErr: any) {
-        clearTimeout(timeoutId);
-        if (fetchErr.name === 'AbortError') {
-          return { success: false, error: 'Upload timed out. Please check your network connection.' };
-        }
-        throw fetchErr;
       }
+      return { success: false, error: 'Upload failed after retries.' };
     } catch (err: any) {
       console.warn('[CloudinaryService] Upload error:', err);
       return {

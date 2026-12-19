@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
 import { useAuth } from './AuthContext';
 
@@ -252,17 +252,21 @@ export const ExitConfirmationProvider: React.FC<{ children: React.ReactNode }> =
     }
   };
 
+  const value = useMemo(
+    () => ({
+      hasUnsavedChanges,
+      setHasUnsavedChanges,
+      registerUnsavedChanges,
+      clearUnsavedChanges,
+      requestExit,
+      guardedNavigate,
+    }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [hasUnsavedChanges, setHasUnsavedChanges, registerUnsavedChanges, clearUnsavedChanges, requestExit]
+  );
+
   return (
-    <ExitConfirmationContext.Provider
-      value={{
-        hasUnsavedChanges,
-        setHasUnsavedChanges,
-        registerUnsavedChanges,
-        clearUnsavedChanges,
-        requestExit,
-        guardedNavigate,
-      }}
-    >
+    <ExitConfirmationContext.Provider value={value}>
       {children}
 
       <ConfirmDialog

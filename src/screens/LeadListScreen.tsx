@@ -10,9 +10,8 @@ import {
   Image,
   ActivityIndicator,
 } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
-import { Plus, Check, ArrowUpRight, Pencil, Trash2, Camera, X } from 'lucide-react-native';
+import { Plus, Check, ArrowUpRight, Pencil, Trash2, X } from 'lucide-react-native';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import { useAlert } from '../context/AlertContext';
@@ -29,7 +28,7 @@ import {
   SectionHeader,
   EmptyState,
   AppIcon,
-  DocumentCapture,
+  MultiDeviceInspectionCapture,
 } from '../components';
 import { CustomerLead, LeadStatus } from '../types';
 import { StorageService } from '../services/storageService';
@@ -96,7 +95,7 @@ const getStatusVariant = (s: LeadStatus): 'primary' | 'warning' | 'info' | 'succ
 
 export const LeadListScreen: React.FC = () => {
   const navigation = useNavigation<any>();
-  const { currentUser, isAdmin } = useAuth();
+  const { currentUser } = useAuth();
   const { colors, isDark } = useTheme();
   const { showSuccess, showError, showWarning, showConfirm } = useAlert();
   // Since LeadListScreen is rendered inside Tab.Navigator, the screen ends right at the top
@@ -120,14 +119,12 @@ export const LeadListScreen: React.FC = () => {
   const [selectedBrand, setSelectedBrand] = useState('Vivo');
   const [model, setModel] = useState('');
   const [budget, setBudget] = useState('');
-  const [remarks, setRemarks] = useState('');
-  const [inquiryPhotos, setInquiryPhotos] = useState<string[]>([]);
-  const [isUploadingInquiryPhoto, setIsUploadingInquiryPhoto] = useState(false);
   const [followUpDate, setFollowUpDate] = useState(getTodayDisplayDate());
   const [followUpDateError, setFollowUpDateError] = useState('');
   const [followUpTime, setFollowUpTime] = useState('05:00 PM');
   const [followUpTimeError, setFollowUpTimeError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const isSubmittingRef = useRef(false);
 
   // Field refs for error autofocus
   const nameInputRef = useRef<any>(null);
@@ -175,14 +172,18 @@ export const LeadListScreen: React.FC = () => {
   }, [navigation, loadLeads]);
 
   // Real-time synchronization with Cloud Firestore
+  const currentUserRef = React.useRef(currentUser);
+  currentUserRef.current = currentUser;
+
   useEffect(() => {
-    if (!currentUser) return;
+    const activeUser = currentUserRef.current;
+    if (!activeUser?.id) return;
     const unsubscribeSnapshot = FirestoreSyncService.subscribeToLeads(
-      currentUser,
+      activeUser,
       async (remoteLeads) => {
-        if (remoteLeads && remoteLeads.length > 0) {
+        if (remoteLeads && remoteLeads.length > 0 && currentUserRef.current) {
           await StorageService.mergeCloudCollection(FIRESTORE_COLLECTIONS.LEADS, remoteLeads);
-          const list = await LeadService.getLeadsForUser(currentUser);
+          const list = await LeadService.getLeadsForUser(currentUserRef.current);
           setLeads(list);
         }
       },
@@ -193,9 +194,10 @@ export const LeadListScreen: React.FC = () => {
     return () => {
       if (unsubscribeSnapshot) unsubscribeSnapshot();
     };
-  }, [currentUser]);
+  }, [currentUser?.id, currentUser?.role]);
 
   const handleCreateLead = async () => {
+    if (isSubmitting || isSubmittingRef.current) return;
     if (!name.trim()) {
       nameInputRef.current?.focus();
       showWarning('Validation Error', 'Customer name is required.');
@@ -219,7 +221,7 @@ export const LeadListScreen: React.FC = () => {
     }
     setAltPhoneError('');
 
-    let finalStorageDate: string | undefined = undefined;
+    let finalStorageDate: string | undefined;
     if (followUpDate.trim()) {
       if (!/^\d{2}-\d{2}-\d{4}$/.test(followUpDate.trim())) {
         setFollowUpDateError('Enter date in DD-MM-YYYY format (e.g. 09-10-2026).');
@@ -241,6 +243,7 @@ export const LeadListScreen: React.FC = () => {
 
     if (!currentUser) return;
 
+    isSubmittingRef.current = true;
     setIsSubmitting(true);
     try {
       await LeadService.createLead(
@@ -251,9 +254,7 @@ export const LeadListScreen: React.FC = () => {
           interestedBrand: selectedBrand,
           interestedModel: model.trim() || 'General Inquiry',
           budget: parseFloat(budget) || 0,
-          remarks: remarks.trim(),
-          inquiryPhotos: inquiryPhotos.length > 0 ? inquiryPhotos : undefined,
-          repairPhotos: inquiryPhotos.length > 0 ? inquiryPhotos : undefined,
+          remarks: '',
           followUpDate: finalStorageDate,
           followUpTime: followUpTime || undefined,
           createdBy: currentUser.id,
@@ -279,6 +280,7 @@ export const LeadListScreen: React.FC = () => {
       showError('Error', e.message || 'Failed to save lead.');
       // Form fields and modal remain open so data is preserved for retry
     } finally {
+      isSubmittingRef.current = false;
       setIsSubmitting(false);
     }
   };
@@ -345,7 +347,7 @@ export const LeadListScreen: React.FC = () => {
     }
     setEditAltPhoneError('');
 
-    let finalStorageDate: string | undefined = undefined;
+    let finalStorageDate: string | undefined;
     if (editFollowUpDate.trim()) {
       if (!/^\d{2}-\d{2}-\d{4}$/.test(editFollowUpDate.trim())) {
         setEditFollowUpDateError('Enter date in DD-MM-YYYY format (e.g. 09-10-2026).');
@@ -374,8 +376,8 @@ export const LeadListScreen: React.FC = () => {
           interestedModel: editModel.trim() || 'General Inquiry',
           budget: parseFloat(editBudget) || 0,
           remarks: editRemarks.trim(),
-          inquiryPhotos: editInquiryPhotos,
-          repairPhotos: editInquiryPhotos,
+          inquiryPhotos: editInquiryPhotos.filter(Boolean),
+          repairPhotos: editInquiryPhotos.filter(Boolean),
           followUpDate: finalStorageDate,
           followUpTime: editFollowUpTime || undefined,
         },
@@ -423,9 +425,6 @@ export const LeadListScreen: React.FC = () => {
     setSelectedBrand('Vivo');
     setModel('');
     setBudget('');
-    setRemarks('');
-    setInquiryPhotos([]);
-    setIsUploadingInquiryPhoto(false);
     setFollowUpDate(getTodayDisplayDate());
     setFollowUpDateError('');
     setFollowUpTime('05:00 PM');
@@ -840,116 +839,6 @@ export const LeadListScreen: React.FC = () => {
           }}
           error={followUpTimeError}
         />
-        <Input
-          label="Notes / Remarks"
-          placeholder="Customer requirements, exchange offer..."
-          multiline
-          numberOfLines={3}
-          value={remarks}
-          onChangeText={setRemarks}
-        />
-
-        {/* Device Repair / Issue Photos */}
-        <View style={{ marginTop: SPACING.sm, marginBottom: SPACING.sm }}>
-          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-            <Text style={[styles.formLabel, { color: colors.textSecondary }]}>
-              Device Issue / Repair Photos ({inquiryPhotos.length}/3)
-            </Text>
-            {isUploadingInquiryPhoto && (
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                <ActivityIndicator size="small" color={colors.primary} />
-                <Text style={{ fontSize: 11, color: colors.primary }}>Uploading to CDN...</Text>
-              </View>
-            )}
-          </View>
-
-          {inquiryPhotos.length > 0 && (
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 8 }}>
-              {inquiryPhotos.map((url, idx) => (
-                <View key={idx} style={{ position: 'relative', marginRight: 8 }}>
-                  <Image
-                    source={{ uri: CloudinaryService.getDeviceThumbnailUrl(url) }}
-                    style={{ width: 68, height: 68, borderRadius: 8, backgroundColor: '#E2E8F0' }}
-                  />
-                  <TouchableOpacity
-                    onPress={() => setInquiryPhotos(prev => prev.filter((_, i) => i !== idx))}
-                    style={{
-                      position: 'absolute',
-                      top: 2,
-                      right: 2,
-                      backgroundColor: 'rgba(0,0,0,0.6)',
-                      borderRadius: 10,
-                      width: 20,
-                      height: 20,
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                    }}
-                  >
-                    <X size={12} color="#FFFFFF" />
-                  </TouchableOpacity>
-                </View>
-              ))}
-            </ScrollView>
-          )}
-
-          {inquiryPhotos.length < 3 && (
-            <DocumentCapture
-              label="Add Device Photo (Damage / Screen / Issue)"
-              hint={
-                CloudinaryService.isConfigured()
-                  ? "Uploads repair photo to secure Cloud CDN"
-                  : "Cloud photo upload is paused until storage is connected"
-              }
-              maxSelection={3 - inquiryPhotos.length}
-              onCaptureMany={async (uris) => {
-                if (!CloudinaryService.isConfigured()) return;
-                setIsUploadingInquiryPhoto(true);
-                try {
-                  const uploaded: string[] = [];
-                  for (const uri of uris.slice(0, 3 - inquiryPhotos.length)) {
-                    const result = await CloudinaryService.uploadImage(uri, {
-                      folder: 'leads',
-                      tags: ['repair_inquiry', selectedBrand],
-                    });
-                    if (result.success && result.secureUrl) uploaded.push(result.secureUrl);
-                    else showError('Upload Failed', result.error || 'Could not upload one of the selected photos.');
-                  }
-                  setInquiryPhotos(prev => [...prev, ...uploaded].slice(0, 3));
-                } catch (err: any) {
-                  showError('Upload Error', err?.message || 'Network error.');
-                } finally {
-                  setIsUploadingInquiryPhoto(false);
-                }
-              }}
-              onCapture={async (uri) => {
-                if (!uri) return;
-                if (!CloudinaryService.isConfigured()) {
-                  showError(
-                    'Cloud Storage Disconnected',
-                    'Cloud image upload is temporarily paused until a new storage provider is connected. Lead can still be saved normally.'
-                  );
-                  return;
-                }
-                setIsUploadingInquiryPhoto(true);
-                try {
-                  const uploadRes = await CloudinaryService.uploadImage(uri, {
-                    folder: 'leads',
-                    tags: ['repair_inquiry', selectedBrand],
-                  });
-                  if (uploadRes.success && uploadRes.secureUrl) {
-                    setInquiryPhotos(prev => [...prev, uploadRes.secureUrl!]);
-                  } else {
-                    showError('Upload Failed', uploadRes.error || 'Could not upload photo.');
-                  }
-                } catch (err: any) {
-                  showError('Upload Error', err?.message || 'Network error.');
-                } finally {
-                  setIsUploadingInquiryPhoto(false);
-                }
-              }}
-            />
-          )}
-        </View>
 
         <PrimaryButton
           title={isSubmitting ? 'Saving...' : 'Save Customer'}
@@ -957,7 +846,7 @@ export const LeadListScreen: React.FC = () => {
           onPress={handleCreateLead}
           loading={isSubmitting}
           size="large"
-          style={{ marginTop: SPACING.lg }}
+          style={{ marginTop: SPACING.md }}
         />
       </ModalCard>
       )}
@@ -1319,107 +1208,19 @@ export const LeadListScreen: React.FC = () => {
           onChangeText={setEditRemarks}
         />
 
-        {/* Device Repair / Issue Photos */}
-        <View style={{ marginTop: SPACING.sm, marginBottom: SPACING.sm }}>
-          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-            <Text style={[styles.formLabel, { color: colors.textSecondary }]}>
-              Device Issue / Repair Photos ({editInquiryPhotos.length}/3)
-            </Text>
-            {isUploadingEditInquiryPhoto && (
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                <ActivityIndicator size="small" color={colors.primary} />
-                <Text style={{ fontSize: 11, color: colors.primary }}>Uploading to CDN...</Text>
-              </View>
-            )}
-          </View>
-
-          {editInquiryPhotos.length > 0 && (
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 8 }}>
-              {editInquiryPhotos.map((url, idx) => (
-                <View key={idx} style={{ position: 'relative', marginRight: 8 }}>
-                  <Image
-                    source={{ uri: CloudinaryService.getDeviceThumbnailUrl(url) }}
-                    style={{ width: 68, height: 68, borderRadius: 8, backgroundColor: '#E2E8F0' }}
-                  />
-                  <TouchableOpacity
-                    onPress={() => setEditInquiryPhotos(prev => prev.filter((_, i) => i !== idx))}
-                    style={{
-                      position: 'absolute',
-                      top: 2,
-                      right: 2,
-                      backgroundColor: 'rgba(0,0,0,0.6)',
-                      borderRadius: 10,
-                      width: 20,
-                      height: 20,
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                    }}
-                  >
-                    <X size={12} color="#FFFFFF" />
-                  </TouchableOpacity>
-                </View>
-              ))}
-            </ScrollView>
-          )}
-
-          {editInquiryPhotos.length < 3 && (
-            <DocumentCapture
-              label="Add Device Photo (Damage / Screen / Issue)"
-              hint={
-                CloudinaryService.isConfigured()
-                  ? "Uploads repair photo to secure Cloud CDN"
-                  : "Cloud photo upload is paused until storage is connected"
-              }
-              maxSelection={3 - editInquiryPhotos.length}
-              onCaptureMany={async (uris) => {
-                if (!CloudinaryService.isConfigured()) return;
-                setIsUploadingEditInquiryPhoto(true);
-                try {
-                  const uploaded: string[] = [];
-                  for (const uri of uris.slice(0, 3 - editInquiryPhotos.length)) {
-                    const result = await CloudinaryService.uploadImage(uri, {
-                      folder: 'leads',
-                      tags: ['repair_inquiry', editBrand],
-                    });
-                    if (result.success && result.secureUrl) uploaded.push(result.secureUrl);
-                    else showError('Upload Failed', result.error || 'Could not upload one of the selected photos.');
-                  }
-                  setEditInquiryPhotos(prev => [...prev, ...uploaded].slice(0, 3));
-                } catch (err: any) {
-                  showError('Upload Error', err?.message || 'Network error.');
-                } finally {
-                  setIsUploadingEditInquiryPhoto(false);
-                }
-              }}
-              onCapture={async (uri) => {
-                if (!uri) return;
-                if (!CloudinaryService.isConfigured()) {
-                  showError(
-                    'Cloud Storage Disconnected',
-                    'Cloud image upload is temporarily paused until a new storage provider is connected.'
-                  );
-                  return;
-                }
-                setIsUploadingEditInquiryPhoto(true);
-                try {
-                  const uploadRes = await CloudinaryService.uploadImage(uri, {
-                    folder: 'leads',
-                    tags: ['repair_inquiry', editBrand],
-                  });
-                  if (uploadRes.success && uploadRes.secureUrl) {
-                    setEditInquiryPhotos(prev => [...prev, uploadRes.secureUrl!]);
-                  } else {
-                    showError('Upload Failed', uploadRes.error || 'Could not upload photo.');
-                  }
-                } catch (err: any) {
-                  showError('Upload Error', err?.message || 'Network error.');
-                } finally {
-                  setIsUploadingEditInquiryPhoto(false);
-                }
-              }}
-            />
-          )}
-        </View>
+        {/* Device Repair / Issue Photos (3 Independent Slots) */}
+        <MultiDeviceInspectionCapture
+          photos={editInquiryPhotos}
+          onChange={setEditInquiryPhotos}
+          brand={editBrand}
+          maxPhotos={3}
+          title="Device Issue / Repair Photos"
+          subtitle="Capture up to 3 photos: Damage, Screen, or Issue"
+          slotLabels={['Device Issue Photo 1', 'Device Issue Photo 2', 'Device Issue Photo 3']}
+          folder="leads"
+          tags={['repair_inquiry', editBrand]}
+          independentSlots={true}
+        />
 
         <PrimaryButton
           title="Update Customer"

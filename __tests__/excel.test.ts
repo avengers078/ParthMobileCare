@@ -38,9 +38,9 @@ OnePlus,Nord 4,8GB,256GB,28000,32999`;
     expect(updatedVivo).toBeDefined();
     expect(updatedVivo?.purchasePrice).toBe(21500);
     expect(updatedVivo?.sellingPrice).toBe(24499);
-    expect(updatedVivo?.priceHistory.length).toBe(1);
-    expect(updatedVivo?.priceHistory[0].purchasePrice).toBe(22000);
-    expect(updatedVivo?.priceHistory[0].sellingPrice).toBe(24999);
+    expect(updatedVivo?.priceHistory?.length).toBe(1);
+    expect(updatedVivo?.priceHistory?.[0]?.purchasePrice).toBe(22000);
+    expect(updatedVivo?.priceHistory?.[0]?.sellingPrice).toBe(24999);
 
     // Verify new item created
     const newOnePlus = result.validItems.find(i => i.model === 'Nord 4');

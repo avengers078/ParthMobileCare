@@ -1,6 +1,8 @@
 import * as admin from 'firebase-admin';
 import { onCall, HttpsError, CallableRequest } from 'firebase-functions/v2/https';
 import { sendPasswordSetupEmail } from './emailService';
+import { onSchedule } from 'firebase-functions/v2/scheduler';
+import { onDocumentCreated } from 'firebase-functions/v2/firestore';
 
 // Initialize Admin SDK once if not already initialized
 if (!admin.apps.length) {
@@ -10,6 +12,140 @@ if (!admin.apps.length) {
 const db = admin.firestore();
 const auth = admin.auth();
 
+const OPEN_LEAD_STATUSES = new Set(['new', 'follow_up', 'interested']);
+const istDateTimeToUtc = (date: string, time: string): Date | null => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
+  const match24 = time.match(/^(\d{2}):(\d{2})$/);
+  const match12 = time.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
+  let hours: number;
+  let minutes: number;
+  if (match24) {
+    hours = Number(match24[1]);
+    minutes = Number(match24[2]);
+  } else if (match12) {
+    hours = Number(match12[1]) % 12 + (match12[3].toUpperCase() === 'PM' ? 12 : 0);
+    minutes = Number(match12[2]);
+  } else {
+    return null;
+  }
+  if (hours > 23 || minutes > 59) return null;
+  const normalizedTime = `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
+  // Asia/Kolkata is UTC+05:30; ISO date/time fields in the app are store-local.
+  const result = new Date(`${date}T${normalizedTime}:00+05:30`);
+  return Number.isNaN(result.getTime()) ? null : result;
+};
+
+async function deliverServerNotification(params: {
+  id: string; userId: string; title: string; body: string; type: string; relatedId: string;
+}) {
+  const ref = db.collection('notifications').doc(params.id);
+  const created = await db.runTransaction(async tx => {
+    const snap = await tx.get(ref);
+    const old: any = snap.data() || {};
+    if (old.deliveryStatus === 'attempted' || old.deliveryStatus === 'partial') return false;
+    const lockUntil = Date.parse(old.pushAttemptStartedAt || '');
+    if (old.deliveryStatus === 'attempting' && lockUntil > Date.now() - 5 * 60 * 1000) return false;
+    const payload = {
+      id: params.id, userId: params.userId, title: params.title, body: params.body,
+      type: params.type, relatedId: params.relatedId, timestamp: new Date().toISOString(),
+      read: old.read === true, deliveryStatus: 'attempting', pushAttemptStartedAt: new Date().toISOString(),
+    };
+    tx.set(ref, payload, { merge: true });
+    return true;
+  });
+  if (!created) return;
+  const staff = await db.collection('users').doc(params.userId).get();
+  const tokens = (staff.data()?.fcmTokens || []).filter((t: unknown) => typeof t === 'string' && t.length > 10);
+  if (!tokens.length) {
+    await ref.set({ deliveryStatus: 'no_tokens' }, { merge: true });
+    return;
+  }
+  try {
+    const result = await admin.messaging().sendEachForMulticast({
+      tokens,
+      notification: { title: params.title, body: params.body },
+      data: { notificationId: params.id, type: params.type, relatedId: params.relatedId },
+      android: { priority: 'high', ttl: 24 * 60 * 60 * 1000, notification: { channelId: 'pmc_alerts_v1' } },
+    });
+    await ref.set({ deliveryStatus: result.failureCount ? (result.successCount ? 'partial' : 'failed') : 'attempted',
+      pushAttemptedAt: new Date().toISOString(), pushSuccessCount: result.successCount,
+      pushFailureCount: result.failureCount }, { merge: true });
+  } catch (error: any) {
+    await ref.set({ deliveryStatus: 'failed', pushError: String(error?.code || 'send-failed'),
+      pushAttemptedAt: new Date().toISOString() }, { merge: true });
+    throw error;
+  }
+}
+
+/** Durable due-time scan. Current lead state is re-read before each idempotent send. */
+export const dispatchDueLeadFollowUps = onSchedule({
+  schedule: 'every 1 minutes', timeZone: 'Asia/Kolkata', region: 'us-central1', retryCount: 3,
+}, async () => {
+  const now = new Date();
+  const leads = await db.collection('leads').where('followUpDate', '<=',
+    new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(now)).get();
+  for (const leadDoc of leads.docs) {
+    const lead: any = leadDoc.data();
+    if (!OPEN_LEAD_STATUSES.has(lead.status) || !lead.assignedTo || !lead.followUpDate || !lead.followUpTime) continue;
+    const storedUtc = typeof lead.followUpAtUtc === 'string' ? new Date(lead.followUpAtUtc) : null;
+    const dueAt = storedUtc && !Number.isNaN(storedUtc.getTime())
+      ? storedUtc
+      : istDateTimeToUtc(lead.followUpDate, lead.followUpTime);
+    if (!dueAt || dueAt > now) continue;
+    const scheduleKey = `${lead.followUpDate}_${lead.followUpTime}`;
+    await deliverServerNotification({
+      id: `notif_followup_due_${leadDoc.id}_${scheduleKey}`.replace(/[^a-zA-Z0-9_-]/g, '_'),
+      userId: lead.assignedTo, title: 'Lead follow-up due',
+      body: `A follow-up is due for ${lead.name || 'your lead'}. Open the lead for details.`,
+      type: 'follow_up', relatedId: leadDoc.id,
+    });
+  }
+});
+
+/** Fan out a published announcement to trusted active staff tokens. */
+export const pushPublishedAnnouncement = onDocumentCreated({
+  document: 'notifications/{notificationId}', region: 'us-central1', retry: true,
+}, async event => {
+  const data: any = event.data?.data();
+  if (!data || data.type !== 'announcement' || data.status === 'draft' || data.status === 'archived') return;
+  if (data.startDate && data.startDate > new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date())) return;
+  const claimed = await db.runTransaction(async tx => {
+    const live = await tx.get(event.data!.ref);
+    const existing: any = live.data() || {};
+    if (['attempted', 'partial', 'no_tokens'].includes(existing.deliveryStatus)) return false;
+    const attemptStarted = Date.parse(existing.pushAttemptStartedAt || '');
+    if (existing.deliveryStatus === 'attempting' && attemptStarted > Date.now() - 5 * 60 * 1000) return false;
+    tx.set(event.data!.ref, { deliveryStatus: 'attempting', pushAttemptStartedAt: new Date().toISOString() }, { merge: true });
+    return true;
+  });
+  if (!claimed) return;
+  const targets: string[] = data.targetAudience === 'specific_staff' ? (data.targetStaffIds || []) : [];
+  const users = targets.length
+    ? (await Promise.all(targets.map(id => db.collection('users').doc(id).get()))).filter(s => s.exists)
+    : (await db.collection('users').where('role', '==', 'staff').get()).docs;
+  const recipients = users.filter(s => s.data()?.isActive === true && (s.data()?.role || 'staff') === 'staff');
+  const title = sanitizePushPreview(String(data.title || 'Announcement'));
+  const body = sanitizePushPreview(String(data.body || ''));
+  let successes = 0, failures = 0, tokensCount = 0;
+  for (const user of recipients) {
+    const tokens: string[] = user.data()?.fcmTokens || [];
+    tokensCount += tokens.length;
+    for (let i = 0; i < tokens.length; i += 500) {
+      const batch = tokens.slice(i, i + 500);
+      if (!batch.length) continue;
+      try {
+        const result = await admin.messaging().sendEachForMulticast({ tokens: batch,
+          notification: { title, body }, data: { notificationId: event.params.notificationId, type: 'announcement' },
+          android: { priority: 'high', ttl: 24 * 60 * 60 * 1000, notification: { channelId: 'pmc_alerts_v1' } } });
+        successes += result.successCount; failures += result.failureCount;
+      } catch { failures += batch.length; }
+    }
+  }
+  await event.data?.ref.set({ deliveryStatus: tokensCount === 0 ? 'no_tokens' : failures ? (successes ? 'partial' : 'failed') : 'attempted',
+    pushAttemptedAt: new Date().toISOString(), pushSuccessCount: successes, pushFailureCount: failures,
+    resolvedRecipientCount: recipients.length }, { merge: true });
+});
+
 export interface CreateStaffInput {
   name: string;
   email: string;
@@ -18,6 +154,9 @@ export interface CreateStaffInput {
   designation?: string;
   basicSalary?: number;
   monthlyTarget?: number;
+  currentAddress?: string;
+  dateOfBirth?: string;
+  branchId?: string;
 }
 
 export interface CreateStaffResponse {
@@ -81,6 +220,9 @@ export function validateCreateStaffInput(data: any): {
   designation: string;
   basicSalary: number;
   monthlyTarget: number;
+  currentAddress?: string;
+  dateOfBirth?: string;
+  branchId?: string;
 } {
   if (!data || typeof data !== 'object') {
     throw new HttpsError('invalid-argument', 'Request payload must be an object.');
@@ -125,6 +267,37 @@ export function validateCreateStaffInput(data: any): {
     monthlyTarget = Math.round(parsedTarget * 100) / 100;
   }
 
+  let currentAddress: string | undefined;
+  if (data.currentAddress !== undefined && data.currentAddress !== null && String(data.currentAddress).trim() !== '') {
+    const trimmedAddr = String(data.currentAddress).replace(/\s+/g, ' ').trim();
+    if (trimmedAddr.length < 5 || trimmedAddr.length > 300) {
+      throw new HttpsError('invalid-argument', 'Current residential address must be between 5 and 300 characters.');
+    }
+    currentAddress = trimmedAddr;
+  }
+
+  let dateOfBirth: string | undefined;
+  if (data.dateOfBirth !== undefined && data.dateOfBirth !== null && String(data.dateOfBirth).trim() !== '') {
+    const dob = String(data.dateOfBirth).trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dob)) {
+      throw new HttpsError('invalid-argument', 'Date of Birth must be in YYYY-MM-DD format.');
+    }
+    const todayIso = new Date().toISOString().slice(0, 10);
+    if (dob > todayIso) {
+      throw new HttpsError('invalid-argument', 'Date of Birth cannot be in the future.');
+    }
+    dateOfBirth = dob;
+  }
+
+  let branchId: string | undefined;
+  if (data.branchId !== undefined && data.branchId !== null && String(data.branchId).trim() !== '') {
+    const trimmedBranch = String(data.branchId).trim();
+    if (trimmedBranch.length > 64) {
+      throw new HttpsError('invalid-argument', 'Invalid branch ID.');
+    }
+    branchId = trimmedBranch;
+  }
+
   return {
     name,
     email,
@@ -133,6 +306,9 @@ export function validateCreateStaffInput(data: any): {
     designation,
     basicSalary,
     monthlyTarget,
+    ...(currentAddress ? { currentAddress } : {}),
+    ...(dateOfBirth ? { dateOfBirth } : {}),
+    ...(branchId ? { branchId } : {}),
   };
 }
 
@@ -151,7 +327,9 @@ export async function verifyCallerIsActiveAdmin(callerUid: string, authUserToken
     }
   }
 
-  const isSuperAdminEmail = authUserToken?.email === 'admin@parthmobile.com';
+  const isSuperAdminEmail =
+    authUserToken?.email_verified === true &&
+    String(authUserToken?.email || '').trim().toLowerCase() === 'parthmobilecare07@gmail.com';
   const hasAdminClaim = authUserToken?.role === 'admin';
 
   if (!callerData && !isSuperAdminEmail && !hasAdminClaim) {
@@ -278,6 +456,9 @@ export const createStaffAccount = onCall(
         phone: validated.phone,
         role: validated.role,
         designation: validated.designation,
+        ...(validated.currentAddress ? { currentAddress: validated.currentAddress } : {}),
+        ...(validated.dateOfBirth ? { dateOfBirth: validated.dateOfBirth } : {}),
+        ...(validated.branchId ? { branchId: validated.branchId } : {}),
         joinedDate,
         basicSalary: validated.basicSalary,
         monthlyTarget: validated.monthlyTarget,
@@ -352,7 +533,7 @@ export const createStaffAccount = onCall(
 
     return {
       success: true,
-      uid: newUid,
+      uid: newUid!,
       email: validated.email,
       name: validated.name,
       role: validated.role,
@@ -880,6 +1061,314 @@ export const getServerTime = onCall(
     return {
       serverTime: new Date().toISOString(),
       timestamp: Date.now(),
+    };
+  }
+);
+
+export type PushPriority = 'normal' | 'high' | 'urgent';
+
+export interface SendAdminNotificationInput {
+  notificationId: string;
+  title: string;
+  body: string;
+  priority?: PushPriority;
+  targetAudience?: 'all' | 'specific_staff';
+  targetStaffIds?: string[];
+  ttlSeconds?: number;
+  expiryDate?: string;
+}
+
+export interface SendAdminNotificationResponse {
+  success: boolean;
+  notificationId: string;
+  status: 'sent' | 'partial' | 'no_tokens' | 'failed';
+  totalTokens: number;
+  successCount: number;
+  failureCount: number;
+  invalidTokensRemoved: number;
+  sentAt: string;
+}
+
+const DEFAULT_FCM_TTL_SECONDS = 86400; // 24 hours
+const MAX_FCM_TTL_SECONDS = 2419200; // 28 days (FCM limit)
+const MIN_FCM_TTL_SECONDS = 60;
+
+export function sanitizePushPreview(text: string): string {
+  if (!text) return '';
+  return text
+    .replace(/\b\d{4}[\s-]?\d{4}[\s-]?\d{4}\b/g, '•••• •••• ••••')
+    .replace(/\b(\+?91[\s-]?)?[6-9]\d{9}\b/g, '••••••');
+}
+
+export function isUnregisteredTokenError(errorCode?: string): boolean {
+  return (
+    errorCode === 'messaging/registration-token-not-registered' ||
+    errorCode === 'messaging/invalid-registration-token'
+  );
+}
+
+export function validatePushNotificationInput(data: any): {
+  notificationId: string;
+  title: string;
+  body: string;
+  priority: PushPriority;
+  targetAudience: 'all' | 'specific_staff';
+  targetStaffIds: string[];
+  ttlSeconds: number;
+  expiryDate: string;
+} {
+  if (!data || typeof data !== 'object') {
+    throw new HttpsError('invalid-argument', 'Notification payload must be an object.');
+  }
+  const notificationId = String(data.notificationId || '').trim();
+  if (!notificationId || notificationId.length > 128) {
+    throw new HttpsError('invalid-argument', 'Valid notificationId is required.');
+  }
+  const rawTitle = String(data.title || '').trim();
+  if (!rawTitle || rawTitle.length > 120) {
+    throw new HttpsError('invalid-argument', 'Notification title is required (max 120 characters).');
+  }
+  const rawBody = String(data.body || '').trim();
+  if (!rawBody || rawBody.length > 1000) {
+    throw new HttpsError('invalid-argument', 'Notification message is required (max 1000 characters).');
+  }
+
+  const priority: PushPriority =
+    data.priority === 'urgent' || data.priority === 'high' ? data.priority : 'normal';
+  const targetAudience: 'all' | 'specific_staff' =
+    data.targetAudience === 'specific_staff' ? 'specific_staff' : 'all';
+
+  const targetStaffIds: string[] = Array.isArray(data.targetStaffIds)
+    ? Array.from(
+        new Set<string>(data.targetStaffIds.map((id: any) => String(id || '').trim()).filter(Boolean))
+      )
+    : [];
+
+  if (targetAudience === 'specific_staff' && targetStaffIds.length === 0) {
+    throw new HttpsError('invalid-argument', 'At least one target staff UID is required for targeted notifications.');
+  }
+
+  const rawTtl = Number(data.ttlSeconds);
+  const ttlSeconds = Number.isFinite(rawTtl)
+    ? Math.min(Math.max(Math.floor(rawTtl), MIN_FCM_TTL_SECONDS), MAX_FCM_TTL_SECONDS)
+    : DEFAULT_FCM_TTL_SECONDS;
+
+  const expiryDate = typeof data.expiryDate === 'string' ? data.expiryDate.trim() : '';
+
+  return {
+    notificationId,
+    title: sanitizePushPreview(rawTitle),
+    body: sanitizePushPreview(rawBody),
+    priority,
+    targetAudience,
+    targetStaffIds,
+    ttlSeconds,
+    expiryDate,
+  };
+}
+
+export function buildFcmMulticastMessage(params: {
+  tokens: string[];
+  notificationId: string;
+  title: string;
+  body: string;
+  priority: PushPriority;
+  ttlSeconds: number;
+  sentAt: string;
+  expiresAt: string;
+}): admin.messaging.MulticastMessage {
+  const isUrgent = params.priority === 'urgent' || params.priority === 'high';
+  return {
+    tokens: params.tokens,
+    notification: {
+      title: params.title,
+      body: params.body,
+    },
+    data: {
+      notificationId: params.notificationId,
+      type: 'announcement',
+      priority: params.priority,
+      sentAt: params.sentAt,
+      expiresAt: params.expiresAt,
+      title: params.title,
+      body: params.body,
+    },
+    android: {
+      priority: isUrgent ? 'high' : 'normal',
+      ttl: params.ttlSeconds * 1000,
+      collapseKey: params.notificationId,
+      notification: {
+        channelId: 'pmc_alerts_v1',
+        sound: 'default',
+        defaultSound: true,
+      },
+    },
+  };
+}
+
+/**
+ * Callable Cloud Function v2 for authorized Admins to dispatch FCM push notifications
+ * to all active staff or specific staff UIDs, with TTL, priority, and invalid-token cleanup.
+ */
+export const sendAdminNotification = onCall(
+  {
+    region: 'us-central1',
+    maxInstances: 10,
+    cors: true,
+  },
+  async (request: CallableRequest<SendAdminNotificationInput>): Promise<SendAdminNotificationResponse> => {
+    if (!request.auth || !request.auth.uid) {
+      throw new HttpsError('unauthenticated', 'Authentication required to send staff notifications.');
+    }
+
+    await verifyCallerIsActiveAdmin(request.auth.uid, request.auth.token);
+    const input = validatePushNotificationInput(request.data);
+
+    // Resolve recipient active staff documents securely
+    const tokenToUids = new Map<string, Set<string>>();
+    const collectTokens = (uid: string, userData: any) => {
+      if (!userData || userData.isActive !== true) return;
+      if (String(userData.role || 'staff').toLowerCase() !== 'staff') return;
+      const tokens: unknown[] = Array.isArray(userData.fcmTokens) ? userData.fcmTokens : [];
+      for (const rawTok of tokens) {
+        if (typeof rawTok === 'string' && rawTok.trim().length > 10) {
+          const tok = rawTok.trim();
+          if (!tokenToUids.has(tok)) tokenToUids.set(tok, new Set());
+          tokenToUids.get(tok)!.add(uid);
+        }
+      }
+    };
+
+    if (input.targetAudience === 'all') {
+      const snap = await db.collection('users').where('role', '==', 'staff').get();
+      snap.forEach(docSnap => collectTokens(docSnap.id, docSnap.data()));
+    } else {
+      const snaps = await Promise.all(
+        input.targetStaffIds.map(uid => db.collection('users').doc(uid).get())
+      );
+      snaps.forEach(docSnap => {
+        if (docSnap.exists) collectTokens(docSnap.id, docSnap.data());
+      });
+    }
+
+    const allTokens = Array.from(tokenToUids.keys());
+    const sentAt = new Date().toISOString();
+    const expiresAt = input.expiryDate
+      ? `${input.expiryDate}T23:59:59.999Z`
+      : new Date(Date.now() + input.ttlSeconds * 1000).toISOString();
+
+    if (allTokens.length === 0) {
+      await db
+        .collection('notifications')
+        .doc(input.notificationId)
+        .set(
+          {
+            pushDelivery: {
+              status: 'no_tokens',
+              sentAt,
+              totalTokens: 0,
+              successCount: 0,
+              failureCount: 0,
+              invalidTokensRemoved: 0,
+            },
+          },
+          { merge: true }
+        );
+      return {
+        success: true,
+        notificationId: input.notificationId,
+        status: 'no_tokens',
+        totalTokens: 0,
+        successCount: 0,
+        failureCount: 0,
+        invalidTokensRemoved: 0,
+        sentAt,
+      };
+    }
+
+    let successCount = 0;
+    let failureCount = 0;
+    const invalidTokensByUid = new Map<string, string[]>();
+
+    // FCM sendEachForMulticast supports up to 500 tokens per batch
+    for (let i = 0; i < allTokens.length; i += 500) {
+      const chunk = allTokens.slice(i, i + 500);
+      const msg = buildFcmMulticastMessage({
+        tokens: chunk,
+        notificationId: input.notificationId,
+        title: input.title,
+        body: input.body,
+        priority: input.priority,
+        ttlSeconds: input.ttlSeconds,
+        sentAt,
+        expiresAt,
+      });
+
+      const batchResp = await admin.messaging().sendEachForMulticast(msg);
+      successCount += batchResp.successCount;
+      failureCount += batchResp.failureCount;
+
+      batchResp.responses.forEach((resp, idx) => {
+        if (!resp.success && isUnregisteredTokenError(resp.error?.code)) {
+          const badToken = chunk[idx];
+          const uids = tokenToUids.get(badToken);
+          uids?.forEach(uid => {
+            if (!invalidTokensByUid.has(uid)) invalidTokensByUid.set(uid, []);
+            invalidTokensByUid.get(uid)!.push(badToken);
+          });
+        }
+      });
+    }
+
+    let invalidTokensRemoved = 0;
+    if (invalidTokensByUid.size > 0) {
+      await Promise.all(
+        Array.from(invalidTokensByUid.entries()).map(([uid, badTokens]) => {
+          invalidTokensRemoved += badTokens.length;
+          return db
+            .collection('users')
+            .doc(uid)
+            .update({
+              fcmTokens: admin.firestore.FieldValue.arrayRemove(...badTokens),
+            })
+            .catch(() => {});
+        })
+      );
+    }
+
+    const status: SendAdminNotificationResponse['status'] =
+      successCount === allTokens.length
+        ? 'sent'
+        : successCount > 0
+        ? 'partial'
+        : 'failed';
+
+    await db
+      .collection('notifications')
+      .doc(input.notificationId)
+      .set(
+        {
+          pushDelivery: {
+            status,
+            sentAt,
+            totalTokens: allTokens.length,
+            successCount,
+            failureCount,
+            invalidTokensRemoved,
+          },
+        },
+        { merge: true }
+      );
+
+    return {
+      success: successCount > 0 || failureCount === 0,
+      notificationId: input.notificationId,
+      status,
+      totalTokens: allTokens.length,
+      successCount,
+      failureCount,
+      invalidTokensRemoved,
+      sentAt,
     };
   }
 );

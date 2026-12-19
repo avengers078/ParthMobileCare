@@ -10,7 +10,7 @@ import {
   Insets,
 } from 'react-native';
 import { useTheme } from '../context/ThemeContext';
-import { RADIUS, SPACING } from '../theme';
+import { RADIUS } from '../theme';
 
 export interface FilterChipProps {
   label: string;

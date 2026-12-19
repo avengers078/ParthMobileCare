@@ -1,11 +1,11 @@
 import React from 'react';
 import ReactTestRenderer, { act } from 'react-test-renderer';
-import { View, Text, TouchableOpacity, Image } from 'react-native';
+import { Text, TouchableOpacity, Image } from 'react-native';
 import { StorageService } from '../src/services/storageService';
 import { CloudinaryService } from '../src/services/cloudinaryService';
 import { SecondHandService } from '../src/services/secondHandService';
 import { MultiDeviceInspectionCapture } from '../src/components/MultiDeviceInspectionCapture';
-import { evaluateQuality, largestFace } from 'react-native-offline-face-auth/src/qualityGate';
+import { evaluateQuality } from 'react-native-offline-face-auth/src/qualityGate';
 import { DEFAULT_THRESHOLDS } from 'react-native-offline-face-auth/src/config';
 import { SecondHandPurchase, User } from '../src/types';
 
@@ -52,8 +52,12 @@ const mockUser: User = {
   id: 'usr_staff_001',
   name: 'Store Staff',
   email: 'staff@parthmobile.com',
-  mobile: '9876543210',
+  phone: '9876543210',
   role: 'staff',
+  designation: 'Staff',
+  joinedDate: '2026-01-01',
+  basicSalary: 20000,
+  monthlyTarget: 100000,
   isActive: true,
   createdAt: '2026-01-01',
 };
@@ -216,7 +220,7 @@ describe('Parth Mobile Care — Release Acceptance Fixes Verification', () => {
         purchaseAmount: 28000,
         condition: 'Mint',
         customerName: 'Kishan Sharma',
-        customerPhone: '9876543211',
+        phone: '9876543211',
         aadhaarNumber: '123456789012',
         devicePhotos: fourPhotos,
         deviceInspectionPhotos: fourPhotos,

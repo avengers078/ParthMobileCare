@@ -18,12 +18,14 @@ export const FIRESTORE_COLLECTIONS = {
   ATTENDANCE: 'attendance',
   LEADS: 'leads',
   MOBILE_PRICES: 'mobile_prices',
+  MOBILE_PRICES_PUBLIC: 'mobile_prices_public',
   SECOND_HAND_PURCHASES: 'second_hand_purchases',
   SECOND_HAND_SALES: 'second_hand_sales',
   SALES_TARGETS: 'sales_targets',
   SALARY_SLIPS: 'salary_slips',
   NOTIFICATIONS: 'notifications',
   SHOP_CONFIG: 'shop_config',
+  BRANCHES: 'branches',
   DEVICE_CHANGE_REQUESTS: 'device_change_requests',
 } as const;
 

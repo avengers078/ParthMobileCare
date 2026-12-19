@@ -1,11 +1,11 @@
 import { evaluateQuality } from 'react-native-offline-face-auth/src/qualityGate';
 import { DEFAULT_THRESHOLDS } from 'react-native-offline-face-auth/src/config';
-import { verifyMultiFrame, groupTemplates, type MultiFrameMatchConfig } from 'react-native-offline-face-auth/src/matcher';
+import { verifyMultiFrame, type MultiFrameMatchConfig } from 'react-native-offline-face-auth/src/matcher';
 import { transform, type CancelableParams } from 'react-native-offline-face-auth/src/secure/cancelable';
 import { StorageService } from '../src/services/storageService';
 import { CloudinaryService } from '../src/services/cloudinaryService';
 import { SecondHandService } from '../src/services/secondHandService';
-import { CustomerLead, SecondHandPurchase, User } from '../src/types';
+import { SecondHandPurchase, User } from '../src/types';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 jest.mock('../src/services/firebase', () => ({
@@ -51,8 +51,12 @@ const mockStaff: User = {
   id: 'usr_staff_verified',
   name: 'Store Associate',
   email: 'staff@parthmobile.com',
-  mobile: '9876543210',
+  phone: '9876543210',
   role: 'staff',
+  designation: 'Staff',
+  joinedDate: '2026-01-01',
+  basicSalary: 20000,
+  monthlyTarget: 100000,
   isActive: true,
   createdAt: '2026-01-01',
 };
@@ -250,9 +254,10 @@ describe('PARTH MOBILE CARE — FINAL SECURITY & DATA INTEGRITY AUDIT', () => {
   // =========================================================================
   describe('3. In-Memory Cache and Firestore Consistency Audit', () => {
     it('handles simultaneous rapid lead saves without race-condition data loss', async () => {
-      const lead1: CustomerLead = {
+      const lead1: any = {
         id: 'lead_sim_1',
         customerName: 'Customer One',
+        name: 'Customer One',
         phone: '9111111111',
         brand: 'Vivo',
         model: 'V29',
@@ -264,9 +269,10 @@ describe('PARTH MOBILE CARE — FINAL SECURITY & DATA INTEGRITY AUDIT', () => {
         updatedAt: new Date().toISOString(),
       };
 
-      const lead2: CustomerLead = {
+      const lead2: any = {
         id: 'lead_sim_2',
         customerName: 'Customer Two',
+        name: 'Customer Two',
         phone: '9222222222',
         brand: 'Oppo',
         model: 'Reno 10',
@@ -291,13 +297,14 @@ describe('PARTH MOBILE CARE — FINAL SECURITY & DATA INTEGRITY AUDIT', () => {
 
     it('protects local uncommitted updates against stale incoming Firestore snapshots', async () => {
       // Local lead updated with newer status
-      const localLead: CustomerLead = {
+      const localLead: any = {
         id: 'lead_stale_test',
         customerName: 'Pooja Mehta',
+        name: 'Pooja Mehta',
         phone: '9333333333',
         brand: 'Apple',
         model: 'iPhone 15',
-        status: 'converted', // newer local status
+        status: 'purchased', // newer local status
         budget: 70000,
         createdBy: mockStaff.id,
         createdByName: mockStaff.name,
@@ -312,10 +319,11 @@ describe('PARTH MOBILE CARE — FINAL SECURITY & DATA INTEGRITY AUDIT', () => {
         {
           id: 'lead_stale_test',
           customerName: 'Pooja Mehta',
+          name: 'Pooja Mehta',
           phone: '9333333333',
           brand: 'Apple',
           model: 'iPhone 15',
-          status: 'contacted', // older status
+          status: 'follow_up', // older status
           budget: 70000,
           createdBy: mockStaff.id,
           createdByName: mockStaff.name,
@@ -329,17 +337,17 @@ describe('PARTH MOBILE CARE — FINAL SECURITY & DATA INTEGRITY AUDIT', () => {
       const resolvedLeads = await StorageService.getLeads();
       const resolved = resolvedLeads.find(l => l.id === 'lead_stale_test');
       expect(resolved).toBeDefined();
-      expect(resolved?.status).toBe('converted'); // Stale snapshot did NOT overwrite local newer status
+      expect(resolved?.status).toBe('purchased'); // Stale snapshot did NOT overwrite local newer status
     });
 
     it('preserves memoryCache consistency when AsyncStorage disk write fails', async () => {
       // Simulate AsyncStorage write failure (e.g. storage full)
-      const originalSetItem = AsyncStorage.setItem;
       (AsyncStorage.setItem as jest.Mock).mockRejectedValueOnce(new Error('Disk full (ENOSPC)'));
 
-      const testLead: CustomerLead = {
+      const testLead: any = {
         id: 'lead_disk_err_01',
         customerName: 'Resilient Lead',
+        name: 'Resilient Lead',
         phone: '9444444444',
         brand: 'OnePlus',
         model: 'Nord 3',
@@ -355,15 +363,16 @@ describe('PARTH MOBILE CARE — FINAL SECURITY & DATA INTEGRITY AUDIT', () => {
       await StorageService.saveLead(testLead);
 
       const inMemory = await StorageService.getLeads();
-      const found = inMemory.find(l => l.id === 'lead_disk_err_01');
+      const found: any = inMemory.find(l => l.id === 'lead_disk_err_01');
       expect(found).toBeDefined();
-      expect(found?.customerName).toBe('Resilient Lead');
+      expect(found?.customerName || found?.name).toBe('Resilient Lead');
     });
 
     it('invalidates cache correctly upon deletion', async () => {
-      const leadToDelete: CustomerLead = {
+      const leadToDelete: any = {
         id: 'lead_to_delete',
         customerName: 'Temporary Lead',
+        name: 'Temporary Lead',
         phone: '9555555555',
         brand: 'Redmi',
         model: 'Note 13',
@@ -402,7 +411,7 @@ describe('PARTH MOBILE CARE — FINAL SECURITY & DATA INTEGRITY AUDIT', () => {
         purchaseAmount: 48000,
         condition: 'Flawless',
         customerName: 'Rahul Verma',
-        customerPhone: '9888877777',
+        phone: '9888877777',
         devicePhotos: distinctUrls,
         deviceInspectionPhotos: distinctUrls,
       };

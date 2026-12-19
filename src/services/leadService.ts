@@ -1,7 +1,27 @@
 import { CustomerLead, LeadHistoryItem, LeadStatus, User } from '../types';
 import { StorageService } from './storageService';
-import { MESSAGE_TEMPLATES, sendWhatsAppMessage } from '../utils/whatsapp';
 import { getTodayDateString } from '../utils/format';
+
+const toFollowUpUtc = (date?: string, time?: string): string | undefined => {
+  if (!date || !time || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return undefined;
+  const match24 = time.match(/^(\d{2}):(\d{2})$/);
+  const match12 = time.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
+  let hours: number;
+  let minutes: number;
+  if (match24) {
+    hours = Number(match24[1]);
+    minutes = Number(match24[2]);
+  } else if (match12) {
+    hours = Number(match12[1]) % 12 + (match12[3].toUpperCase() === 'PM' ? 12 : 0);
+    minutes = Number(match12[2]);
+  } else {
+    return undefined;
+  }
+  if (hours > 23 || minutes > 59) return undefined;
+  const normalizedTime = `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
+  const parsed = new Date(`${date}T${normalizedTime}:00+05:30`);
+  return Number.isNaN(parsed.getTime()) ? undefined : parsed.toISOString();
+};
 
 export class LeadService {
   /**
@@ -39,7 +59,7 @@ export class LeadService {
     },
     currentUser: User,
     initialStatus: LeadStatus = 'new',
-    triggerWhatsApp: boolean = true
+    _triggerWhatsApp: boolean = false
   ): Promise<CustomerLead> {
     // Duplicate submission guard (<10s window with identical customer phone and name)
     const existingLeads = await StorageService.getLeads();
@@ -64,6 +84,7 @@ export class LeadService {
       createdByName: currentUser.name,
       assignedTo: currentUser.id,
       assignedToName: currentUser.name,
+      followUpAtUtc: toFollowUpUtc(leadData.followUpDate, leadData.followUpTime) || '',
       createdAt: timestamp,
       updatedAt: timestamp,
       history: [
@@ -78,31 +99,14 @@ export class LeadService {
 
     const savedLead = await StorageService.saveLead(newLead);
 
-    // Add In-App Notification
+    // Add In-App Notification (deterministic ID prevents duplicate creation alerts)
     await StorageService.addNotification({
+      id: `notif_lead_new_${newLead.id}`,
       title: 'New Customer Lead',
       body: `${newLead.name} (${newLead.interestedBrand} ${newLead.interestedModel}) registered by ${currentUser.name}`,
       type: 'lead',
       relatedId: newLead.id,
     });
-
-    // Automated Customer Communication (WhatsApp) per PDF page 4
-    if (triggerWhatsApp && newLead.phone) {
-      sendWhatsAppMessage(newLead.phone, MESSAGE_TEMPLATES.LEAD_CREATED).catch(err =>
-        console.log('Automated WhatsApp dispatch handled:', err)
-      );
-    }
-
-    // Schedule Real Follow-up Reminder Notification
-    if (newLead.followUpDate) {
-      const timeDisplay = newLead.followUpTime ? ` at ${newLead.followUpTime}` : '';
-      await StorageService.addNotification({
-        title: 'Follow-Up Scheduled',
-        body: `Follow-up call with ${newLead.name} (${newLead.phone}) scheduled for ${newLead.followUpDate}${timeDisplay}.`,
-        type: 'follow_up',
-        relatedId: newLead.id,
-      });
-    }
 
     return savedLead || newLead;
   }
@@ -133,20 +137,14 @@ export class LeadService {
     const updatedLead: CustomerLead = {
       ...lead,
       status: newStatus,
-      followUpDate: followUpDate || lead.followUpDate,
-      followUpTime: followUpTime || lead.followUpTime,
+      followUpDate: followUpDate ?? lead.followUpDate,
+      followUpTime: followUpTime ?? lead.followUpTime,
+      followUpAtUtc: toFollowUpUtc(followUpDate ?? lead.followUpDate, followUpTime ?? lead.followUpTime) || '',
       updatedAt: timestamp,
       history: [historyItem, ...(lead.history || [])],
     };
 
     await StorageService.saveLead(updatedLead);
-
-    if (newStatus === 'purchased') {
-      // PDF page 4: "Thank you for shopping with Parth Mobile Care. We hope to serve you again."
-      sendWhatsAppMessage(updatedLead.phone, MESSAGE_TEMPLATES.PURCHASE_COMPLETED).catch(
-        err => console.log('WhatsApp purchase alert handled:', err)
-      );
-    }
 
     return updatedLead;
   }
@@ -174,25 +172,12 @@ export class LeadService {
     const updatedLead: CustomerLead = {
       ...lead,
       ...updatedData,
+      followUpAtUtc: toFollowUpUtc(updatedData.followUpDate ?? lead.followUpDate, updatedData.followUpTime ?? lead.followUpTime) || '',
       updatedAt: timestamp,
       history: [historyItem, ...(lead.history || [])],
     };
 
     await StorageService.saveLead(updatedLead);
-
-    // Schedule Follow-Up Notification if date/time changed
-    if (
-      updatedData.followUpDate &&
-      (updatedData.followUpDate !== lead.followUpDate || updatedData.followUpTime !== lead.followUpTime)
-    ) {
-      const timeDisplay = updatedLead.followUpTime ? ` at ${updatedLead.followUpTime}` : '';
-      await StorageService.addNotification({
-        title: 'Follow-Up Rescheduled',
-        body: `Follow-up call with ${updatedLead.name} (${updatedLead.phone}) updated to ${updatedLead.followUpDate}${timeDisplay}.`,
-        type: 'follow_up',
-        relatedId: updatedLead.id,
-      });
-    }
 
     return updatedLead;
   }

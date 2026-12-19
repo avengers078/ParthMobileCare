@@ -13,11 +13,11 @@ jest.mock('../src/services/firebase', () => ({
 import { ReportExportService } from '../src/services/reportExportService';
 import { StorageService } from '../src/services/storageService';
 import { DEFAULT_SHOP_CONFIG } from '../src/constants';
-import { CustomerLead, AttendanceRecord, SecondHandPurchase, SecondHandSale, User } from '../src/types';
+import { CustomerLead, AttendanceRecord } from '../src/types';
 
 describe('ReportExportService - Excel (.xlsx) and PDF Export Tests', () => {
   beforeEach(async () => {
-    await StorageService.seedInitialDataIfNeeded();
+    await StorageService.saveShopConfig(DEFAULT_SHOP_CONFIG);
   });
 
   it('aggregates live report data with accurate financial, lead, and attendance totals', async () => {
