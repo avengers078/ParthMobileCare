@@ -38,6 +38,7 @@ import { NotificationsScreen } from '../screens/NotificationsScreen';
 import { LoginScreen } from '../screens/LoginScreen';
 import { RegisterScreen } from '../screens/RegisterScreen';
 import { RegistrationStatusScreen } from '../screens/RegistrationStatusScreen';
+import { LeadAutomationNavigator } from './LeadAutomationNavigator';
 
 const RootStack = createNativeStackNavigator();
 const rootNavigationRef = createNavigationContainerRef<any>();
@@ -487,6 +488,7 @@ export const RootNavigator: React.FC = () => {
           <RootStack.Screen name="BuySell" component={SecondHandScreen} />
           <RootStack.Screen name="BuySellTab" component={SecondHandScreen} />
           <RootStack.Screen name="Notifications" component={NotificationsScreen} />
+          <RootStack.Screen name="LeadAutomation" component={LeadAutomationNavigator} />
         </RootStack.Navigator>
       </NavigationContainer>
       <InAppNotificationBanner onPressNotification={navigateFromNotification} />

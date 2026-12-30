@@ -626,7 +626,13 @@ service cloud.firestore {
         'id', 'name', 'phone', 'alternatePhone', 'interestedBrand', 'interestedModel',
         'budget', 'remarks', 'status', 'followUpDate', 'followUpTime', 'createdBy',
         'createdByName', 'assignedTo', 'assignedToName', 'createdAt', 'updatedAt',
-        'history', 'inquiryPhotos', 'repairPhotos', '_syncedAt'
+        'history', 'inquiryPhotos', 'repairPhotos', '_syncedAt',
+        // Lead Automation CRM extension fields
+        'businessId', 'normalizedPhone', 'whatsappNumber', 'requirements',
+        'source', 'crmStatus', 'priority', 'notes', 'tags',
+        'whatsappOptIn', 'consentSource', 'consentAt', 'consentWithdrawnAt',
+        'lastContactedAt', 'lastInboundAt', 'lastOutboundAt',
+        'hasUnreadReply', 'unreadReplyCount', 'activeEnrollmentId', 'automationPaused'
       ];
       let required = ['id', 'name', 'phone', 'interestedBrand', 'interestedModel', 'budget', 'remarks', 'status', 'createdBy', 'createdByName', 'createdAt', 'updatedAt', 'history'];
 
@@ -652,6 +658,26 @@ service cloud.firestore {
              data.history is list && data.history.size() <= 100 &&
              (!('inquiryPhotos' in data) || (data.inquiryPhotos is list && data.inquiryPhotos.size() <= 20)) &&
              (!('repairPhotos' in data) || (data.repairPhotos is list && data.repairPhotos.size() <= 20)) &&
+             isValidOptionalString('businessId', data, 1, 64) &&
+             isValidOptionalString('normalizedPhone', data, 7, 20) &&
+             isValidOptionalString('whatsappNumber', data, 7, 20) &&
+             isValidOptionalString('requirements', data, 0, 500) &&
+             isValidOptionalString('source', data, 0, 40) &&
+             (!('crmStatus' in data) || data.crmStatus in ['new', 'contacted', 'interested', 'follow_up_required', 'hot_lead', 'negotiation', 'converted', 'not_interested', 'lost', 'unsubscribed']) &&
+             (!('priority' in data) || data.priority in ['low', 'medium', 'high', 'urgent']) &&
+             isValidOptionalString('notes', data, 0, 1000) &&
+             (!('tags' in data) || (data.tags is list && data.tags.size() <= 20)) &&
+             (!('whatsappOptIn' in data) || data.whatsappOptIn is bool) &&
+             isValidOptionalString('consentSource', data, 0, 50) &&
+             isValidOptionalString('consentAt', data, 0, 50) &&
+             isValidOptionalString('consentWithdrawnAt', data, 0, 50) &&
+             isValidOptionalString('lastContactedAt', data, 0, 50) &&
+             isValidOptionalString('lastInboundAt', data, 0, 50) &&
+             isValidOptionalString('lastOutboundAt', data, 0, 50) &&
+             (!('hasUnreadReply' in data) || data.hasUnreadReply is bool) &&
+             (!('unreadReplyCount' in data) || (data.unreadReplyCount is number && data.unreadReplyCount >= 0)) &&
+             isValidOptionalString('activeEnrollmentId', data, 0, 100) &&
+             (!('automationPaused' in data) || data.automationPaused is bool) &&
              isValidOptionalString('_syncedAt', data, 0, 50);
     }
 
@@ -2127,6 +2153,119 @@ match /users/{userId} {
         isValidOptionalString('readBy', request.resource.data, 0, 100);
 
       allow delete: if isAdmin();
+    }
+
+    // 19. Lead Automation & WhatsApp CRM Multi-Tenant Namespace
+    function isBusinessMember(businessId) {
+      let memberPath = /databases/$(database)/documents/businesses/$(businessId)/members/$(request.auth.uid);
+      return isAuthenticated() && (
+        (exists(memberPath) && get(memberPath).data.get('isActive', false) == true) ||
+        (businessId == 'parth_mobile_care' && isActiveStaffOrAdmin())
+      );
+    }
+
+    function isBusinessAdminOrOwner(businessId) {
+      let memberPath = /databases/$(database)/documents/businesses/$(businessId)/members/$(request.auth.uid);
+      return isAuthenticated() && (
+        (exists(memberPath) &&
+          get(memberPath).data.get('isActive', false) == true &&
+          get(memberPath).data.get('role', '') in ['owner', 'admin']) ||
+        (businessId == 'parth_mobile_care' && isAdmin())
+      );
+    }
+
+    function isBusinessManagerOrAbove(businessId) {
+      let memberPath = /databases/$(database)/documents/businesses/$(businessId)/members/$(request.auth.uid);
+      return isAuthenticated() && (
+        (exists(memberPath) &&
+          get(memberPath).data.get('isActive', false) == true &&
+          get(memberPath).data.get('role', '') in ['owner', 'admin', 'manager']) ||
+        (businessId == 'parth_mobile_care' && isAdmin())
+      );
+    }
+
+    match /businesses/{businessId} {
+      allow read: if isBusinessMember(businessId);
+      allow write: if isBusinessAdminOrOwner(businessId);
+
+      // Memberships
+      match /members/{memberUid} {
+        allow read: if isBusinessAdminOrOwner(businessId) || (isAuthenticated() && request.auth.uid == memberUid);
+        allow write: if isBusinessAdminOrOwner(businessId);
+      }
+
+      // Server-only deduplication & webhook idempotency locks (never client-accessible)
+      match /phoneIndex/{phoneKey} {
+        allow read, write: if false;
+      }
+
+      match /processedWebhookEvents/{eventId} {
+        allow read, write: if false;
+      }
+
+      match /automationEvents/{eventId} {
+        allow read: if isBusinessAdminOrOwner(businessId);
+        allow write: if false;
+      }
+
+      // Automation Workflows
+      match /automationWorkflows/{workflowId} {
+        allow read: if isBusinessMember(businessId);
+        allow create, update, delete: if isBusinessAdminOrOwner(businessId);
+      }
+
+      // Workflow Enrollments (managed primarily by backend Cloud Functions)
+      match /workflowEnrollments/{enrollmentId} {
+        allow read: if isBusinessManagerOrAbove(businessId) ||
+          (isBusinessMember(businessId) && resource.data.enrolledBy == request.auth.uid);
+        allow write: if false;
+      }
+
+      // Scheduled Messages (backend-controlled scheduling; clients read only)
+      match /scheduledMessages/{messageId} {
+        allow read: if isBusinessMember(businessId);
+        allow write: if false;
+      }
+
+      // Message History (minimized metadata; backend writes only)
+      match /messageHistory/{messageId} {
+        allow read: if isBusinessMember(businessId);
+        allow write: if false;
+      }
+
+      // WhatsApp Templates (clients can only manage draft templates as Admin/Owner; cannot self-approve)
+      match /whatsappTemplates/{templateId} {
+        allow read: if isBusinessMember(businessId);
+        allow create: if isBusinessAdminOrOwner(businessId) &&
+          request.resource.data.approvalStatus == 'draft' &&
+          request.resource.data.isMockDraft == true;
+        allow update: if isBusinessAdminOrOwner(businessId) &&
+          request.resource.data.approvalStatus == resource.data.approvalStatus &&
+          request.resource.data.isMockDraft == resource.data.isMockDraft;
+        allow delete: if isBusinessAdminOrOwner(businessId) && resource.data.isMockDraft == true;
+      }
+
+      // Campaigns (created/scheduled through Cloud Functions; members can read)
+      match /campaigns/{campaignId} {
+        allow read: if isBusinessMember(businessId);
+        allow write: if false;
+      }
+
+      // Lead Activities (immutable timeline events; members may append manual note activities)
+      match /leadActivities/{activityId} {
+        allow read: if isBusinessMember(businessId);
+        allow create: if isBusinessMember(businessId) &&
+          request.resource.data.businessId == businessId &&
+          request.resource.data.actorId == request.auth.uid &&
+          request.resource.data.type in ['note_added', 'tag_added', 'tag_removed'];
+        allow update, delete: if false;
+      }
+
+      // Automation Settings (non-secret operational config only; never stores API tokens)
+      match /automationSettings/{settingsId} {
+        allow read: if isBusinessMember(businessId);
+        allow write: if false;
+      }
     }
   }
 }

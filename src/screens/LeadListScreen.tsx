@@ -702,6 +702,23 @@ export const LeadListScreen: React.FC<LeadListScreenProps> = ({ route }) => {
       <AppHeader
         title="Leads"
         subtitle="Customer inquiries & sales"
+        rightAction={
+          <TouchableOpacity
+            onPress={() => navigation.navigate('LeadAutomation')}
+            accessibilityRole="button"
+            accessibilityLabel="Open Lead Automation"
+            style={{
+              backgroundColor: colors.primaryLight,
+              paddingHorizontal: 10,
+              paddingVertical: 6,
+              borderRadius: RADIUS.md,
+            }}
+          >
+            <Text style={{ color: colors.primary, fontSize: 12, fontWeight: '700' }}>
+              Automation
+            </Text>
+          </TouchableOpacity>
+        }
       />
 
       <View style={styles.topFilterSection}>

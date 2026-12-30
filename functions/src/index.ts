@@ -1937,5 +1937,35 @@ export const cleanupOldNotificationRecords = onSchedule(
   }
 );
 
+// Export modular Lead Automation & WhatsApp Cloud API backend functions
+export {
+  initLeadAutomation,
+  createLead,
+  updateLead,
+  deleteLead,
+  importLeads,
+  createWorkflow,
+  updateWorkflow,
+  activateWorkflow,
+  pauseWorkflow,
+  enrollLeadInWorkflowCallable,
+  setLeadAutomationPaused,
+  scheduleWhatsAppMessage,
+  cancelPendingMessages,
+  simulateWhatsAppReply,
+  retryEligibleMessage,
+  createCampaign,
+  scheduleCampaign,
+  pauseCampaign,
+  syncWhatsAppTemplates,
+  updateAutomationSettings,
+  getLeadAnalytics,
+  dispatchScheduledMessageTask,
+  processWorkflowStepTask,
+  reconcileLeadAutomationScheduler,
+  whatsappWebhook,
+} from './leadAutomation';
+
+
 
 

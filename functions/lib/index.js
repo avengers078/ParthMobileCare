@@ -33,7 +33,7 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.sendAdminNotification = exports.getServerTime = exports.correctAttendanceRecord = exports.rejectStaffEnrollment = exports.approveStaffEnrollment = exports.repairStaffProfile = exports.setStaffAccountStatus = exports.resendStaffInvitation = exports.createStaffAccount = void 0;
+exports.whatsappWebhook = exports.reconcileLeadAutomationScheduler = exports.processWorkflowStepTask = exports.dispatchScheduledMessageTask = exports.getLeadAnalytics = exports.updateAutomationSettings = exports.syncWhatsAppTemplates = exports.pauseCampaign = exports.scheduleCampaign = exports.createCampaign = exports.retryEligibleMessage = exports.simulateWhatsAppReply = exports.cancelPendingMessages = exports.scheduleWhatsAppMessage = exports.setLeadAutomationPaused = exports.enrollLeadInWorkflowCallable = exports.pauseWorkflow = exports.activateWorkflow = exports.updateWorkflow = exports.createWorkflow = exports.importLeads = exports.deleteLead = exports.updateLead = exports.createLead = exports.initLeadAutomation = exports.cleanupOldNotificationRecords = exports.reportWhatsAppFailure = exports.dispatchScheduledAnnouncements = exports.processDueLeadFollowUpReminders = exports.sendAdminNotification = exports.getServerTime = exports.correctAttendanceRecord = exports.rejectStaffEnrollment = exports.approveStaffEnrollment = exports.repairStaffProfile = exports.setStaffAccountStatus = exports.resendStaffInvitation = exports.createStaffAccount = void 0;
 exports.normalizePhone = normalizePhone;
 exports.normalizeEmail = normalizeEmail;
 exports.validateCreateStaffInput = validateCreateStaffInput;
@@ -42,8 +42,15 @@ exports.sanitizePushPreview = sanitizePushPreview;
 exports.isUnregisteredTokenError = isUnregisteredTokenError;
 exports.validatePushNotificationInput = validatePushNotificationInput;
 exports.buildFcmMulticastMessage = buildFcmMulticastMessage;
+exports.getIstTodayDateString = getIstTodayDateString;
+exports.parseFollowUpDueUtcMs = parseFollowUpDueUtcMs;
+exports.buildLeadReminderKey = buildLeadReminderKey;
+exports.runDueLeadFollowUpReminders = runDueLeadFollowUpReminders;
+exports.processWhatsAppFailureEvent = processWhatsAppFailureEvent;
+exports.runNotificationRetentionCleanup = runNotificationRetentionCleanup;
 const admin = __importStar(require("firebase-admin"));
 const https_1 = require("firebase-functions/v2/https");
+const scheduler_1 = require("firebase-functions/v2/scheduler");
 const emailService_1 = require("./emailService");
 // Initialize Admin SDK once if not already initialized
 if (!admin.apps.length) {
@@ -784,7 +791,8 @@ function buildFcmMulticastMessage(params) {
         },
         data: {
             notificationId: params.notificationId,
-            type: 'announcement',
+            type: params.type || 'announcement',
+            ...(params.relatedId ? { relatedId: params.relatedId } : {}),
             priority: params.priority,
             sentAt: params.sentAt,
             expiresAt: params.expiresAt,
@@ -792,15 +800,160 @@ function buildFcmMulticastMessage(params) {
             body: params.body,
         },
         android: {
-            priority: isUrgent ? 'high' : 'normal',
+            // Always use high priority for user-visible alerts so Android Doze/background
+            // restrictions do not defer announcements when the app is backgrounded or closed.
+            priority: 'high',
             ttl: params.ttlSeconds * 1000,
             collapseKey: params.notificationId,
             notification: {
                 channelId: 'pmc_alerts_v1',
                 sound: 'default',
                 defaultSound: true,
+                defaultVibrateTimings: true,
+                visibility: 'private',
+                priority: isUrgent ? 'max' : 'high',
             },
         },
+    };
+}
+const IST_OFFSET_MS = 330 * 60 * 1000;
+function getIstTodayDateString(nowMs = Date.now()) {
+    return new Date(nowMs + IST_OFFSET_MS).toISOString().slice(0, 10);
+}
+/**
+ * Parses YYYY-MM-DD and optional hh:mm AM/PM (or HH:mm) in Asia/Kolkata (UTC+05:30)
+ * into a UTC epoch timestamp in milliseconds. Defaults to 10:00 AM IST if time is omitted.
+ */
+function parseFollowUpDueUtcMs(followUpDate, followUpTime) {
+    const dateMatch = String(followUpDate || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!dateMatch)
+        return null;
+    const year = Number(dateMatch[1]);
+    const month = Number(dateMatch[2]);
+    const day = Number(dateMatch[3]);
+    let hours = 10;
+    let minutes = 0;
+    const rawTime = String(followUpTime || '').trim();
+    if (rawTime) {
+        const ampmMatch = rawTime.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
+        const h24Match = rawTime.match(/^(\d{1,2}):(\d{2})$/);
+        if (ampmMatch) {
+            hours = Number(ampmMatch[1]) % 12;
+            if (ampmMatch[3].toUpperCase() === 'PM')
+                hours += 12;
+            minutes = Number(ampmMatch[2]);
+        }
+        else if (h24Match) {
+            hours = Number(h24Match[1]);
+            minutes = Number(h24Match[2]);
+        }
+    }
+    return Date.UTC(year, month - 1, day, hours, minutes, 0, 0) - IST_OFFSET_MS;
+}
+function buildLeadReminderKey(leadId, followUpDate, followUpTime) {
+    const cleanDate = String(followUpDate || '').replace(/[^a-zA-Z0-9_-]/g, '_');
+    const cleanTime = String(followUpTime || '10_00_AM').replace(/[^a-zA-Z0-9_-]/g, '_');
+    return `${leadId}_${cleanDate}_${cleanTime}`;
+}
+async function dispatchPushToUserDocs(params) {
+    const tokenToUids = new Map();
+    for (const userDoc of params.userDocs) {
+        const userData = userDoc.data;
+        if (!userData || userData.isActive === false)
+            continue;
+        const role = String(userData.role || 'staff').toLowerCase();
+        if (!params.allowAdminRecipients && role !== 'staff')
+            continue;
+        const tokens = Array.isArray(userData.fcmTokens) ? userData.fcmTokens : [];
+        for (const rawTok of tokens) {
+            if (typeof rawTok === 'string' && rawTok.trim().length > 10) {
+                const tok = rawTok.trim();
+                if (!tokenToUids.has(tok))
+                    tokenToUids.set(tok, new Set());
+                tokenToUids.get(tok).add(userDoc.id);
+            }
+        }
+    }
+    const allTokens = Array.from(tokenToUids.keys());
+    const sentAt = new Date().toISOString();
+    const expiresAt = params.expiryDate
+        ? `${params.expiryDate}T23:59:59.999Z`
+        : new Date(Date.now() + params.ttlSeconds * 1000).toISOString();
+    if (allTokens.length === 0) {
+        return {
+            status: 'no_tokens',
+            totalTokens: 0,
+            successCount: 0,
+            failureCount: 0,
+            invalidTokensRemoved: 0,
+            sentAt,
+        };
+    }
+    let successCount = 0;
+    let failureCount = 0;
+    let lastError;
+    const invalidTokensByUid = new Map();
+    for (let i = 0; i < allTokens.length; i += 500) {
+        const chunk = allTokens.slice(i, i + 500);
+        const msg = buildFcmMulticastMessage({
+            tokens: chunk,
+            notificationId: params.notificationId,
+            title: sanitizePushPreview(params.title),
+            body: sanitizePushPreview(params.body),
+            priority: params.priority,
+            type: params.type,
+            relatedId: params.relatedId,
+            ttlSeconds: params.ttlSeconds,
+            sentAt,
+            expiresAt,
+        });
+        try {
+            const batchResp = await admin.messaging().sendEachForMulticast(msg);
+            successCount += batchResp.successCount;
+            failureCount += batchResp.failureCount;
+            batchResp.responses.forEach((resp, idx) => {
+                if (!resp.success && isUnregisteredTokenError(resp.error?.code)) {
+                    const badToken = chunk[idx];
+                    const uids = tokenToUids.get(badToken);
+                    uids?.forEach(uid => {
+                        if (!invalidTokensByUid.has(uid))
+                            invalidTokensByUid.set(uid, []);
+                        invalidTokensByUid.get(uid).push(badToken);
+                    });
+                }
+            });
+        }
+        catch (err) {
+            failureCount += chunk.length;
+            lastError = sanitizePushPreview(String(err?.message || 'FCM multicast dispatch failed')).slice(0, 200);
+        }
+    }
+    let invalidTokensRemoved = 0;
+    if (invalidTokensByUid.size > 0) {
+        await Promise.all(Array.from(invalidTokensByUid.entries()).map(([uid, badTokens]) => {
+            invalidTokensRemoved += badTokens.length;
+            return db
+                .collection('users')
+                .doc(uid)
+                .update({
+                fcmTokens: admin.firestore.FieldValue.arrayRemove(...badTokens),
+            })
+                .catch(() => { });
+        }));
+    }
+    const status = successCount === allTokens.length && failureCount === 0
+        ? 'sent'
+        : successCount > 0
+            ? 'partial'
+            : 'failed';
+    return {
+        status,
+        totalTokens: allTokens.length,
+        successCount,
+        failureCount,
+        invalidTokensRemoved,
+        sentAt,
+        ...(lastError ? { error: lastError } : {}),
     };
 }
 /**
@@ -817,135 +970,579 @@ exports.sendAdminNotification = (0, https_1.onCall)({
     }
     await verifyCallerIsActiveAdmin(request.auth.uid, request.auth.token);
     const input = validatePushNotificationInput(request.data);
-    // Resolve recipient active staff documents securely
-    const tokenToUids = new Map();
-    const collectTokens = (uid, userData) => {
-        if (!userData || userData.isActive === false)
-            return;
-        if (String(userData.role || 'staff').toLowerCase() !== 'staff')
-            return;
-        const tokens = Array.isArray(userData.fcmTokens) ? userData.fcmTokens : [];
-        for (const rawTok of tokens) {
-            if (typeof rawTok === 'string' && rawTok.trim().length > 10) {
-                const tok = rawTok.trim();
-                if (!tokenToUids.has(tok))
-                    tokenToUids.set(tok, new Set());
-                tokenToUids.get(tok).add(uid);
+    const forceRetry = Boolean(request.data?.forceRetry);
+    const pushType = request.data?.type === 'follow_up' ||
+        request.data?.type === 'whatsapp_failure' ||
+        request.data?.type === 'attendance' ||
+        request.data?.type === 'lead'
+        ? request.data.type
+        : 'announcement';
+    const relatedId = typeof request.data?.relatedId === 'string' ? request.data.relatedId.trim() : undefined;
+    // Rate-limit rapid accidental Admin broadcasts (max 10 dispatches per 60s per Admin)
+    const rateRef = db.collection('admin_push_rate_limits').doc(request.auth.uid);
+    await db.runTransaction(async (tx) => {
+        const rateSnap = await tx.get(rateRef);
+        const nowMs = Date.now();
+        const windowStartMs = rateSnap.exists ? Number(rateSnap.data()?.windowStartMs || 0) : 0;
+        const count = rateSnap.exists ? Number(rateSnap.data()?.count || 0) : 0;
+        if (nowMs - windowStartMs < 60_000) {
+            if (count >= 10) {
+                throw new https_1.HttpsError('resource-exhausted', 'Too many notification broadcasts in a short window. Please wait a minute and try again.');
+            }
+            tx.set(rateRef, { windowStartMs, count: count + 1, updatedAt: new Date(nowMs).toISOString() });
+        }
+        else {
+            tx.set(rateRef, { windowStartMs: nowMs, count: 1, updatedAt: new Date(nowMs).toISOString() });
+        }
+    });
+    // Idempotency guard: prevent duplicate sends for the same notificationId
+    const notifRef = db.collection('notifications').doc(input.notificationId);
+    const existingDispatch = await db.runTransaction(async (tx) => {
+        const notifSnap = await tx.get(notifRef);
+        const existingPush = notifSnap.exists ? notifSnap.data()?.pushDelivery : null;
+        if (existingPush) {
+            const st = String(existingPush.status || '');
+            const attemptedMs = existingPush.attemptedAt ? Date.parse(String(existingPush.attemptedAt)) : 0;
+            const isStaleInProgress = st === 'in_progress' && attemptedMs > 0 && Date.now() - attemptedMs > 5 * 60 * 1000;
+            if (st === 'sent' ||
+                st === 'no_tokens' ||
+                (st === 'in_progress' && !(forceRetry && isStaleInProgress)) ||
+                (st === 'partial' && !forceRetry)) {
+                return existingPush;
             }
         }
-    };
-    if (input.targetAudience === 'all') {
-        const snap = await db.collection('users').where('role', '==', 'staff').get();
-        snap.forEach(docSnap => collectTokens(docSnap.id, docSnap.data()));
+        tx.set(notifRef, {
+            pushDelivery: {
+                status: 'in_progress',
+                attemptedAt: new Date().toISOString(),
+            },
+        }, { merge: true });
+        return null;
+    });
+    if (existingDispatch) {
+        return {
+            success: existingDispatch.status !== 'failed' && existingDispatch.status !== 'in_progress',
+            notificationId: input.notificationId,
+            status: existingDispatch.status,
+            deduplicated: true,
+            totalTokens: Number(existingDispatch.totalTokens || 0),
+            successCount: Number(existingDispatch.successCount || 0),
+            failureCount: Number(existingDispatch.failureCount || 0),
+            invalidTokensRemoved: Number(existingDispatch.invalidTokensRemoved || 0),
+            sentAt: String(existingDispatch.sentAt || new Date().toISOString()),
+            ...(existingDispatch.error ? { error: String(existingDispatch.error) } : {}),
+        };
     }
-    else {
-        const snaps = await Promise.all(input.targetStaffIds.map(uid => db.collection('users').doc(uid).get()));
-        snaps.forEach(docSnap => {
-            if (docSnap.exists)
-                collectTokens(docSnap.id, docSnap.data());
+    try {
+        // Resolve recipient active staff documents securely from Firestore
+        const userDocs = [];
+        if (input.targetAudience === 'all') {
+            const snap = await db.collection('users').where('role', '==', 'staff').get();
+            snap.forEach(docSnap => userDocs.push({ id: docSnap.id, data: docSnap.data() }));
+        }
+        else {
+            const snaps = await Promise.all(input.targetStaffIds.map(uid => db.collection('users').doc(uid).get()));
+            snaps.forEach(docSnap => {
+                if (docSnap.exists)
+                    userDocs.push({ id: docSnap.id, data: docSnap.data() });
+            });
+        }
+        const delivery = await dispatchPushToUserDocs({
+            userDocs,
+            notificationId: input.notificationId,
+            title: input.title,
+            body: input.body,
+            priority: input.priority,
+            type: pushType,
+            relatedId,
+            ttlSeconds: input.ttlSeconds,
+            expiryDate: input.expiryDate,
         });
+        await notifRef.set({
+            pushDelivery: {
+                status: delivery.status,
+                sentAt: delivery.sentAt,
+                totalTokens: delivery.totalTokens,
+                successCount: delivery.successCount,
+                failureCount: delivery.failureCount,
+                invalidTokensRemoved: delivery.invalidTokensRemoved,
+                ...(delivery.error ? { error: delivery.error } : {}),
+            },
+        }, { merge: true });
+        return {
+            success: delivery.status === 'sent' || delivery.status === 'no_tokens',
+            notificationId: input.notificationId,
+            status: delivery.status,
+            totalTokens: delivery.totalTokens,
+            successCount: delivery.successCount,
+            failureCount: delivery.failureCount,
+            invalidTokensRemoved: delivery.invalidTokensRemoved,
+            sentAt: delivery.sentAt,
+            ...(delivery.error ? { error: delivery.error } : {}),
+        };
     }
-    const allTokens = Array.from(tokenToUids.keys());
-    const sentAt = new Date().toISOString();
-    const expiresAt = input.expiryDate
-        ? `${input.expiryDate}T23:59:59.999Z`
-        : new Date(Date.now() + input.ttlSeconds * 1000).toISOString();
-    if (allTokens.length === 0) {
-        await db
-            .collection('notifications')
-            .doc(input.notificationId)
+    catch (err) {
+        const sentAt = new Date().toISOString();
+        const safeError = sanitizePushPreview(String(err?.message || 'Push dispatch failed')).slice(0, 200);
+        await notifRef
             .set({
             pushDelivery: {
-                status: 'no_tokens',
+                status: 'failed',
                 sentAt,
                 totalTokens: 0,
                 successCount: 0,
                 failureCount: 0,
                 invalidTokensRemoved: 0,
+                error: safeError,
             },
-        }, { merge: true });
+        }, { merge: true })
+            .catch(() => { });
         return {
-            success: true,
+            success: false,
             notificationId: input.notificationId,
-            status: 'no_tokens',
+            status: 'failed',
             totalTokens: 0,
             successCount: 0,
             failureCount: 0,
             invalidTokensRemoved: 0,
             sentAt,
+            error: safeError,
         };
     }
-    let successCount = 0;
-    let failureCount = 0;
-    const invalidTokensByUid = new Map();
-    // FCM sendEachForMulticast supports up to 500 tokens per batch
-    for (let i = 0; i < allTokens.length; i += 500) {
-        const chunk = allTokens.slice(i, i + 500);
-        const msg = buildFcmMulticastMessage({
-            tokens: chunk,
-            notificationId: input.notificationId,
-            title: input.title,
-            body: input.body,
-            priority: input.priority,
-            ttlSeconds: input.ttlSeconds,
-            sentAt,
-            expiresAt,
+});
+/**
+ * Core processor for due lead follow-up reminders (Asia/Kolkata).
+ * Exported for deterministic unit testing and invoked every 5 minutes by Cloud Scheduler.
+ */
+async function runDueLeadFollowUpReminders(nowMs = Date.now()) {
+    const todayIst = getIstTodayDateString(nowMs);
+    const activeStatuses = ['new', 'follow_up', 'interested'];
+    const leadsSnap = await db
+        .collection('leads')
+        .where('status', 'in', activeStatuses)
+        .where('followUpDate', '<=', todayIst)
+        .limit(200)
+        .get();
+    let sentReminders = 0;
+    let cancelledObsolete = 0;
+    for (const leadDoc of leadsSnap.docs) {
+        const lead = leadDoc.data() || {};
+        const leadId = leadDoc.id;
+        const assignedUid = String(lead.assignedTo || lead.createdBy || '').trim();
+        const followUpDate = String(lead.followUpDate || '').trim();
+        const followUpTime = typeof lead.followUpTime === 'string' ? lead.followUpTime.trim() : '';
+        if (lead.isDeleted === true || !assignedUid || !followUpDate) {
+            continue;
+        }
+        const dueUtcMs = parseFollowUpDueUtcMs(followUpDate, followUpTime);
+        if (dueUtcMs === null || dueUtcMs > nowMs) {
+            continue;
+        }
+        const reminderKey = buildLeadReminderKey(leadId, followUpDate, followUpTime);
+        // Cancel any obsolete pending/failed leases for this lead whose follow-up changed
+        const oldLeasesSnap = await db
+            .collection('lead_reminder_leases')
+            .where('leadId', '==', leadId)
+            .limit(10)
+            .get();
+        for (const oldLease of oldLeasesSnap.docs) {
+            const ld = oldLease.data() || {};
+            if (oldLease.id !== reminderKey && (ld.status === 'pending' || ld.status === 'processing' || ld.status === 'failed')) {
+                await oldLease.ref.update({ status: 'cancelled', cancelledAt: new Date(nowMs).toISOString() }).catch(() => { });
+                cancelledObsolete++;
+            }
+        }
+        const leaseRef = db.collection('lead_reminder_leases').doc(reminderKey);
+        const claimResult = await db.runTransaction(async (tx) => {
+            const [freshLeadSnap, leaseSnap] = await Promise.all([tx.get(leadDoc.ref), tx.get(leaseRef)]);
+            if (!freshLeadSnap.exists)
+                return { shouldSend: false };
+            const freshLead = freshLeadSnap.data() || {};
+            const freshStatus = String(freshLead.status || '').toLowerCase();
+            if (freshLead.isDeleted === true ||
+                !activeStatuses.includes(freshStatus) ||
+                String(freshLead.followUpDate || '').trim() !== followUpDate ||
+                String(freshLead.followUpTime || '').trim() !== followUpTime) {
+                if (leaseSnap.exists && leaseSnap.data()?.status !== 'sent') {
+                    tx.update(leaseRef, { status: 'cancelled', cancelledAt: new Date(nowMs).toISOString() });
+                }
+                return { shouldSend: false };
+            }
+            if (leaseSnap.exists) {
+                const leaseData = leaseSnap.data() || {};
+                if (leaseData.status === 'sent' || leaseData.status === 'cancelled') {
+                    return { shouldSend: false };
+                }
+                if (leaseData.status === 'processing' && nowMs - Number(leaseData.leasedAtMs || 0) < 5 * 60 * 1000) {
+                    return { shouldSend: false };
+                }
+                if (Number(leaseData.retryCount || 0) >= 3) {
+                    return { shouldSend: false };
+                }
+            }
+            tx.set(leaseRef, {
+                leadId,
+                assignedStaffId: assignedUid,
+                followUpDate,
+                followUpTime,
+                status: 'processing',
+                leasedAtMs: nowMs,
+                retryCount: leaseSnap.exists ? Number(leaseSnap.data()?.retryCount || 0) : 0,
+            }, { merge: true });
+            return { shouldSend: true, freshLead };
         });
-        const batchResp = await admin.messaging().sendEachForMulticast(msg);
-        successCount += batchResp.successCount;
-        failureCount += batchResp.failureCount;
-        batchResp.responses.forEach((resp, idx) => {
-            if (!resp.success && isUnregisteredTokenError(resp.error?.code)) {
-                const badToken = chunk[idx];
-                const uids = tokenToUids.get(badToken);
-                uids?.forEach(uid => {
-                    if (!invalidTokensByUid.has(uid))
-                        invalidTokensByUid.set(uid, []);
-                    invalidTokensByUid.get(uid).push(badToken);
+        if (!claimResult.shouldSend)
+            continue;
+        const notifId = `notif_followup_due_${reminderKey}`;
+        const leadName = String(claimResult.freshLead?.name || 'Customer');
+        const modelText = [claimResult.freshLead?.interestedBrand, claimResult.freshLead?.interestedModel]
+            .filter(Boolean)
+            .join(' ')
+            .trim();
+        const timeText = followUpTime ? ` at ${followUpTime}` : '';
+        const title = `Follow-Up Reminder: ${leadName}`;
+        const body = modelText
+            ? `Scheduled follow-up for ${modelText} (${followUpDate}${timeText}).`
+            : `Scheduled follow-up due (${followUpDate}${timeText}).`;
+        try {
+            const userSnap = await db.collection('users').doc(assignedUid).get();
+            const userDocs = userSnap.exists ? [{ id: userSnap.id, data: userSnap.data() }] : [];
+            const delivery = await dispatchPushToUserDocs({
+                userDocs,
+                notificationId: notifId,
+                title,
+                body,
+                priority: 'high',
+                type: 'follow_up',
+                relatedId: leadId,
+                ttlSeconds: 86400,
+            });
+            await db.collection('notifications').doc(notifId).set({
+                id: notifId,
+                userId: assignedUid,
+                title,
+                body: sanitizePushPreview(body),
+                type: 'follow_up',
+                priority: 'high',
+                relatedId: leadId,
+                timestamp: new Date(nowMs).toISOString(),
+                read: false,
+                pushDelivery: {
+                    status: delivery.status,
+                    sentAt: delivery.sentAt,
+                    totalTokens: delivery.totalTokens,
+                    successCount: delivery.successCount,
+                    failureCount: delivery.failureCount,
+                    invalidTokensRemoved: delivery.invalidTokensRemoved,
+                },
+            }, { merge: true });
+            await leaseRef.set({
+                status: 'sent',
+                sentAt: delivery.sentAt,
+                notificationId: notifId,
+            }, { merge: true });
+            sentReminders++;
+        }
+        catch (err) {
+            await leaseRef.set({
+                status: 'failed',
+                lastError: err?.message || 'Reminder dispatch failed',
+                retryCount: admin.firestore.FieldValue.increment(1),
+            }, { merge: true });
+        }
+    }
+    return {
+        checkedLeads: leadsSnap.size,
+        sentReminders,
+        cancelledObsolete,
+    };
+}
+exports.processDueLeadFollowUpReminders = (0, scheduler_1.onSchedule)({
+    schedule: 'every 5 minutes',
+    timeZone: 'Asia/Kolkata',
+    region: 'us-central1',
+    maxInstances: 1,
+}, async () => {
+    await runDueLeadFollowUpReminders();
+});
+/**
+ * Publishes and dispatches scheduled Admin announcements whose startDate (Asia/Kolkata) has arrived.
+ */
+exports.dispatchScheduledAnnouncements = (0, scheduler_1.onSchedule)({
+    schedule: 'every 15 minutes',
+    timeZone: 'Asia/Kolkata',
+    region: 'us-central1',
+    maxInstances: 1,
+}, async () => {
+    const todayIst = getIstTodayDateString();
+    const snap = await db
+        .collection('notifications')
+        .where('type', '==', 'announcement')
+        .where('status', '==', 'scheduled')
+        .where('startDate', '<=', todayIst)
+        .limit(50)
+        .get();
+    for (const docSnap of snap.docs) {
+        const data = docSnap.data() || {};
+        const claimed = await db.runTransaction(async (tx) => {
+            const fresh = await tx.get(docSnap.ref);
+            if (!fresh.exists || fresh.data()?.status !== 'scheduled')
+                return false;
+            tx.update(docSnap.ref, { status: 'published', _syncedAt: new Date().toISOString() });
+            return true;
+        });
+        if (!claimed)
+            continue;
+        try {
+            const userDocs = [];
+            if (data.targetAudience === 'specific_staff' && Array.isArray(data.targetStaffIds)) {
+                const snaps = await Promise.all(data.targetStaffIds.map((uid) => db.collection('users').doc(uid).get()));
+                snaps.forEach(s => {
+                    if (s.exists)
+                        userDocs.push({ id: s.id, data: s.data() });
                 });
             }
-        });
-    }
-    let invalidTokensRemoved = 0;
-    if (invalidTokensByUid.size > 0) {
-        await Promise.all(Array.from(invalidTokensByUid.entries()).map(([uid, badTokens]) => {
-            invalidTokensRemoved += badTokens.length;
-            return db
-                .collection('users')
-                .doc(uid)
-                .update({
-                fcmTokens: admin.firestore.FieldValue.arrayRemove(...badTokens),
-            })
+            else {
+                const staffSnap = await db.collection('users').where('role', '==', 'staff').get();
+                staffSnap.forEach(s => userDocs.push({ id: s.id, data: s.data() }));
+            }
+            const delivery = await dispatchPushToUserDocs({
+                userDocs,
+                notificationId: docSnap.id,
+                title: String(data.title || 'Store Announcement'),
+                body: String(data.body || ''),
+                priority: data.priority === 'urgent' || data.priority === 'high' ? data.priority : 'normal',
+                type: 'announcement',
+                ttlSeconds: 86400,
+                expiryDate: typeof data.expiryDate === 'string' ? data.expiryDate : undefined,
+            });
+            await docSnap.ref.set({ pushDelivery: delivery }, { merge: true });
+        }
+        catch (err) {
+            const safeError = sanitizePushPreview(String(err?.message || 'Scheduled push dispatch failed')).slice(0, 200);
+            console.error('[dispatchScheduledAnnouncements] Push failed:', docSnap.id, safeError);
+            await docSnap.ref
+                .set({
+                pushDelivery: {
+                    status: 'failed',
+                    sentAt: new Date().toISOString(),
+                    totalTokens: 0,
+                    successCount: 0,
+                    failureCount: 0,
+                    invalidTokensRemoved: 0,
+                    error: safeError,
+                },
+            }, { merge: true })
                 .catch(() => { });
-        }));
+        }
     }
-    const status = successCount === allTokens.length
-        ? 'sent'
-        : successCount > 0
-            ? 'partial'
-            : 'failed';
-    await db
-        .collection('notifications')
-        .doc(input.notificationId)
-        .set({
-        pushDelivery: {
-            status,
-            sentAt,
-            totalTokens: allTokens.length,
-            successCount,
-            failureCount,
-            invalidTokensRemoved,
-        },
-    }, { merge: true });
-    return {
-        success: successCount > 0 || failureCount === 0,
-        notificationId: input.notificationId,
-        status,
-        totalTokens: allTokens.length,
-        successCount,
-        failureCount,
-        invalidTokensRemoved,
-        sentAt,
-    };
 });
+/**
+ * Future WhatsApp automation integration handler:
+ * - Sends at most ONE initial alert on first failure and ONE escalation alert on retry exhaustion.
+ * - Suppresses alerts on intermediate retries and marks event resolved on retry success.
+ * - Never includes customer phone numbers or message bodies in push payloads.
+ */
+async function processWhatsAppFailureEvent(input) {
+    const eventRef = db.collection('whatsapp_failure_events').doc(input.eventId);
+    const nowIso = new Date().toISOString();
+    if (input.resolved) {
+        await eventRef.set({
+            eventId: input.eventId,
+            leadId: input.leadId,
+            assignedStaffId: input.assignedStaffId,
+            status: 'resolved',
+            resolvedAt: nowIso,
+            updatedAt: nowIso,
+        }, { merge: true });
+        return { status: 'resolved', alertDispatched: 'none' };
+    }
+    const transition = await db.runTransaction(async (tx) => {
+        const snap = await tx.get(eventRef);
+        const prev = snap.exists ? snap.data() || {} : {};
+        const initialSent = Boolean(prev.initialAlertSent);
+        const escalationSent = Boolean(prev.escalationAlertSent);
+        const exhausted = input.attemptCount >= input.maxRetries;
+        let alertType = 'none';
+        if (!initialSent) {
+            alertType = 'initial';
+        }
+        else if (exhausted && !escalationSent) {
+            alertType = 'escalation';
+        }
+        const nextStatus = exhausted ? 'escalated' : 'pending_retry';
+        tx.set(eventRef, {
+            eventId: input.eventId,
+            leadId: input.leadId,
+            assignedStaffId: input.assignedStaffId,
+            failureCategory: input.failureCategory,
+            attemptCount: input.attemptCount,
+            maxRetries: input.maxRetries,
+            status: nextStatus,
+            initialAlertSent: initialSent || alertType === 'initial',
+            escalationAlertSent: escalationSent || alertType === 'escalation',
+            lastAttemptAt: nowIso,
+            updatedAt: nowIso,
+        }, { merge: true });
+        return { alertType, nextStatus };
+    });
+    if (transition.alertType === 'none') {
+        return { status: transition.nextStatus, alertDispatched: 'none' };
+    }
+    const isEscalation = transition.alertType === 'escalation';
+    const notifId = isEscalation
+        ? `notif_wa_fail_final_${input.eventId}`
+        : `notif_wa_fail_init_${input.eventId}`;
+    const title = isEscalation
+        ? 'WhatsApp Delivery Failed (Action Required)'
+        : 'WhatsApp Automation Retry Alert';
+    const body = isEscalation
+        ? `WhatsApp alert failed after ${input.attemptCount} attempts (${input.failureCategory}). Open lead to follow up manually.`
+        : `Initial WhatsApp send failed (${input.failureCategory}). Automatic retries are in progress.`;
+    // Notify assigned staff + active Admins (without customer PII)
+    const [staffSnap, adminsSnap] = await Promise.all([
+        db.collection('users').doc(input.assignedStaffId).get(),
+        db.collection('users').where('role', '==', 'admin').get(),
+    ]);
+    const userDocs = [];
+    if (staffSnap.exists)
+        userDocs.push({ id: staffSnap.id, data: staffSnap.data() });
+    adminsSnap.forEach(a => userDocs.push({ id: a.id, data: a.data() }));
+    const delivery = await dispatchPushToUserDocs({
+        userDocs,
+        notificationId: notifId,
+        title,
+        body,
+        priority: isEscalation ? 'urgent' : 'high',
+        type: 'whatsapp_failure',
+        relatedId: input.leadId,
+        ttlSeconds: 86400,
+        allowAdminRecipients: true,
+    });
+    await db.collection('notifications').doc(notifId).set({
+        id: notifId,
+        userId: input.assignedStaffId,
+        title,
+        body,
+        type: 'whatsapp_failure',
+        priority: isEscalation ? 'urgent' : 'high',
+        relatedId: input.leadId,
+        timestamp: nowIso,
+        read: false,
+        pushDelivery: delivery,
+    }, { merge: true });
+    return { status: transition.nextStatus, alertDispatched: transition.alertType };
+}
+/**
+ * Authorized server-side callable entry point for future WhatsApp automation failure reporting.
+ */
+exports.reportWhatsAppFailure = (0, https_1.onCall)({ region: 'us-central1', maxInstances: 5, cors: true }, async (request) => {
+    if (!request.auth || !request.auth.uid) {
+        throw new https_1.HttpsError('unauthenticated', 'Authentication required.');
+    }
+    await verifyCallerIsActiveAdmin(request.auth.uid, request.auth.token);
+    const data = request.data;
+    if (!data?.eventId || !data?.leadId || !data?.assignedStaffId) {
+        throw new https_1.HttpsError('invalid-argument', 'eventId, leadId, and assignedStaffId are required.');
+    }
+    return processWhatsAppFailureEvent(data);
+});
+/**
+ * Retention cleanup: purges notification & expired reminder lease records older than 90 days
+ * in bounded paginated batches. Never deletes active/pending reminder leases or WhatsApp audit events.
+ */
+async function runNotificationRetentionCleanup(nowMs = Date.now()) {
+    const RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
+    const cutoffMs = nowMs - RETENTION_MS;
+    const cutoffIso = new Date(cutoffMs).toISOString();
+    const MAX_PAGES = 5;
+    const PAGE_SIZE = 200;
+    let deletedNotifications = 0;
+    let lastNotifDoc = null;
+    for (let page = 0; page < MAX_PAGES; page++) {
+        let q = db
+            .collection('notifications')
+            .where('timestamp', '<', cutoffIso)
+            .orderBy('timestamp', 'asc')
+            .limit(PAGE_SIZE);
+        if (lastNotifDoc) {
+            q = q.startAfter(lastNotifDoc);
+        }
+        const snap = await q.get();
+        if (snap.empty)
+            break;
+        const batch = db.batch();
+        snap.docs.forEach(d => batch.delete(d.ref));
+        await batch.commit();
+        deletedNotifications += snap.docs.length;
+        lastNotifDoc = snap.docs[snap.docs.length - 1];
+        if (snap.docs.length < PAGE_SIZE)
+            break;
+    }
+    let deletedLeases = 0;
+    let lastLeaseDoc = null;
+    const terminalLeaseStatuses = new Set(['sent', 'cancelled', 'failed']);
+    for (let page = 0; page < MAX_PAGES; page++) {
+        let q = db
+            .collection('lead_reminder_leases')
+            .where('leasedAtMs', '<', cutoffMs)
+            .orderBy('leasedAtMs', 'asc')
+            .limit(PAGE_SIZE);
+        if (lastLeaseDoc) {
+            q = q.startAfter(lastLeaseDoc);
+        }
+        const snap = await q.get();
+        if (snap.empty)
+            break;
+        const deletableDocs = snap.docs.filter(d => {
+            const status = String(d.data()?.status || '').toLowerCase();
+            return terminalLeaseStatuses.has(status);
+        });
+        if (deletableDocs.length > 0) {
+            const batch = db.batch();
+            deletableDocs.forEach(d => batch.delete(d.ref));
+            await batch.commit();
+            deletedLeases += deletableDocs.length;
+        }
+        lastLeaseDoc = snap.docs[snap.docs.length - 1];
+        if (snap.docs.length < PAGE_SIZE)
+            break;
+    }
+    return { deletedNotifications, deletedLeases };
+}
+exports.cleanupOldNotificationRecords = (0, scheduler_1.onSchedule)({
+    schedule: 'every 24 hours',
+    timeZone: 'Asia/Kolkata',
+    region: 'us-central1',
+    maxInstances: 1,
+}, async () => {
+    await runNotificationRetentionCleanup();
+});
+// Export modular Lead Automation & WhatsApp Cloud API backend functions
+var leadAutomation_1 = require("./leadAutomation");
+Object.defineProperty(exports, "initLeadAutomation", { enumerable: true, get: function () { return leadAutomation_1.initLeadAutomation; } });
+Object.defineProperty(exports, "createLead", { enumerable: true, get: function () { return leadAutomation_1.createLead; } });
+Object.defineProperty(exports, "updateLead", { enumerable: true, get: function () { return leadAutomation_1.updateLead; } });
+Object.defineProperty(exports, "deleteLead", { enumerable: true, get: function () { return leadAutomation_1.deleteLead; } });
+Object.defineProperty(exports, "importLeads", { enumerable: true, get: function () { return leadAutomation_1.importLeads; } });
+Object.defineProperty(exports, "createWorkflow", { enumerable: true, get: function () { return leadAutomation_1.createWorkflow; } });
+Object.defineProperty(exports, "updateWorkflow", { enumerable: true, get: function () { return leadAutomation_1.updateWorkflow; } });
+Object.defineProperty(exports, "activateWorkflow", { enumerable: true, get: function () { return leadAutomation_1.activateWorkflow; } });
+Object.defineProperty(exports, "pauseWorkflow", { enumerable: true, get: function () { return leadAutomation_1.pauseWorkflow; } });
+Object.defineProperty(exports, "enrollLeadInWorkflowCallable", { enumerable: true, get: function () { return leadAutomation_1.enrollLeadInWorkflowCallable; } });
+Object.defineProperty(exports, "setLeadAutomationPaused", { enumerable: true, get: function () { return leadAutomation_1.setLeadAutomationPaused; } });
+Object.defineProperty(exports, "scheduleWhatsAppMessage", { enumerable: true, get: function () { return leadAutomation_1.scheduleWhatsAppMessage; } });
+Object.defineProperty(exports, "cancelPendingMessages", { enumerable: true, get: function () { return leadAutomation_1.cancelPendingMessages; } });
+Object.defineProperty(exports, "simulateWhatsAppReply", { enumerable: true, get: function () { return leadAutomation_1.simulateWhatsAppReply; } });
+Object.defineProperty(exports, "retryEligibleMessage", { enumerable: true, get: function () { return leadAutomation_1.retryEligibleMessage; } });
+Object.defineProperty(exports, "createCampaign", { enumerable: true, get: function () { return leadAutomation_1.createCampaign; } });
+Object.defineProperty(exports, "scheduleCampaign", { enumerable: true, get: function () { return leadAutomation_1.scheduleCampaign; } });
+Object.defineProperty(exports, "pauseCampaign", { enumerable: true, get: function () { return leadAutomation_1.pauseCampaign; } });
+Object.defineProperty(exports, "syncWhatsAppTemplates", { enumerable: true, get: function () { return leadAutomation_1.syncWhatsAppTemplates; } });
+Object.defineProperty(exports, "updateAutomationSettings", { enumerable: true, get: function () { return leadAutomation_1.updateAutomationSettings; } });
+Object.defineProperty(exports, "getLeadAnalytics", { enumerable: true, get: function () { return leadAutomation_1.getLeadAnalytics; } });
+Object.defineProperty(exports, "dispatchScheduledMessageTask", { enumerable: true, get: function () { return leadAutomation_1.dispatchScheduledMessageTask; } });
+Object.defineProperty(exports, "processWorkflowStepTask", { enumerable: true, get: function () { return leadAutomation_1.processWorkflowStepTask; } });
+Object.defineProperty(exports, "reconcileLeadAutomationScheduler", { enumerable: true, get: function () { return leadAutomation_1.reconcileLeadAutomationScheduler; } });
+Object.defineProperty(exports, "whatsappWebhook", { enumerable: true, get: function () { return leadAutomation_1.whatsappWebhook; } });
 //# sourceMappingURL=index.js.map
